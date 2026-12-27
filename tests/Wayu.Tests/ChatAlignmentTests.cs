@@ -145,7 +145,7 @@ public sealed class ChatAlignmentTests
     {
         using var api = new OfflineChatStub();
         List<Message> subtitles = [];
-        var session = new LiveSession(new(), api.Services, subtitles.Add, _ => { }, Assert.Fail, default);
+        var session = new LiveSession(new(), api.Services, subtitles.Add, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         var tracker = new ChatTracker();
         var a = L("hello"); var b = L("ready"); var c = L("wait"); var d = L("cover me");
         void Scan(params ChatLine[] rows) => session.AcceptScan(tracker, rows.Length, rows, 0);
@@ -292,7 +292,7 @@ public sealed class ChatAlignmentTests
     {
         using var api = new OfflineChatStub();
         List<Message> subtitles = [];
-        var session = new LiveSession(new(), api.Services, subtitles.Add, _ => { }, Assert.Fail, default);
+        var session = new LiveSession(new(), api.Services, subtitles.Add, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         var tracker = new ChatTracker();
         void Scan(params ChatLine[] rows) => session.AcceptScan(tracker, rows.Length, rows, 0);
         Scan(L(first));

@@ -123,7 +123,7 @@ public partial class ModelTests
              "PersonalTerms":[{"Chinese":"捷风","English":"ignored-term","Japanese":"ignored-term"}]}
             """);
         settings.JapanMode = japan;
-        var plan = new TranslationPlan(settings);
+        var plan = PhraseFixtures.CloudOnlyPlan(settings);
         string instruction = plan.Instruction(Source.Dictation);
         Assert.DoesNotContain("ignored-prompt", instruction);
         string expected = japan ? "ジェット" : "Jett";
@@ -167,7 +167,7 @@ public partial class ModelTests
         const string line = "我打了捷风120，保住你的狂徒。";
         string reply = japan ? "ジェットに120入れた、ヴァンダルをセーブして。" : "Hit Jett for 120, save your Vandal.";
         string[] expected = japan ? ["ジェット", "ヴァンダル"] : ["Jett", "Vandal"];
-        var plan = new TranslationPlan(new Options { JapanMode = japan });
+        var plan = PhraseFixtures.CloudOnlyPlan(new Options { JapanMode = japan });
         string instruction = plan.Instruction(Source.Dictation);
         Assert.Contains("damage vs HP", instruction);
         var endpoint = ModelEndpoint.Resolve(Preset(provider) with { Model = model }, false);
@@ -225,7 +225,7 @@ public partial class ModelTests
         var messages = new List<Message>();
         var errors = new List<string>();
         var t = new LiveSession(new Options { JapanMode = japan, DictationEnabled = true },
-            services, messages.Add, _ => {}, errors.Add, default).Translator;
+            services, messages.Add, _ => {}, errors.Add, default, PhraseFixtures.CloudOnlyPack).Translator;
         foreach (var _ in invalid)
         {
             await t.DictateAsync(VoiceTests.SyntheticClip(true), presses.Begin());
@@ -275,7 +275,7 @@ public partial class ModelTests
         using var presses = new DictationPresses(clipboard, default);
         var rows = new List<Message>();
         var translator = new Translator(services, rows.Add, Assert.Fail, default)
-            { Plan = new(new Options { JapanMode = japan, TeamVoiceChineseFilter = false }) };
+            { Plan = PhraseFixtures.CloudOnlyPlan(new Options { JapanMode = japan, TeamVoiceChineseFilter = false }) };
         for (int i = 0; i < 2; i++)
             await translator.DictateAsync(VoiceTests.SyntheticClip(true), presses.Begin());
         Assert.Equal(target, clipboard.Written);
@@ -318,7 +318,7 @@ public partial class ModelTests
             $$"""{"TeamVoiceLanguage":"en","HongKongRules":{{legacy}},"JapanRules":{{legacy}}}""");
         settings.JapanMode = japan;
         settings.TextEnabled = settings.TeamVoiceEnabled = settings.DictationEnabled = true;
-        var plan = new TranslationPlan(new Options { JapanMode = japan });
+        var plan = PhraseFixtures.CloudOnlyPlan(new Options { JapanMode = japan });
         var timeline = new Timeline(Timeline.HistoryCapacity);
         var input = new[] { "previousTestCall", japan ? "ジェット one HP" : "Jett 在 heaven", "捷风残血", "watch flank" };
         string outgoing = japan ? "ジェットはロー" : "Jett lit";
@@ -357,7 +357,7 @@ public partial class ModelTests
         var services = new ModelServices(new(mt, "demo-key", textHttp), new(asr, "demo-key", speechHttp));
         var clipboard = new TestClipboard();
         using var presses = new DictationPresses(clipboard, default);
-        var t = new LiveSession(settings, services, msg => timeline.Add(msg), _ => {}, Assert.Fail, default).Translator;
+        var t = new LiveSession(settings, services, msg => timeline.Add(msg), _ => {}, Assert.Fail, default, PhraseFixtures.CloudOnlyPack).Translator;
         for (; step < input.Length; step++)
         {
             captured.Clear();
@@ -511,7 +511,7 @@ public partial class ModelTests
     [Fact]
     public async Task JapanBailianRoutesLanguageHintsAndBothMtDirections()
     {
-        var plan = new TranslationPlan(new Options { JapanMode = true });
+        var plan = PhraseFixtures.CloudOnlyPlan(new Options { JapanMode = true });
         using var http = Http(async req =>
         {
             using var json = JsonDocument.Parse(await req.Content!.ReadAsByteArrayAsync());
@@ -581,7 +581,7 @@ public partial class ModelTests
     public async Task TranslationUsesEachProvidersWireFormatAndBothResourcePrompts(string provider, string uri)
     {
         var endpoint = provider == "bailian" ? QwenMtEndpoint() : Endpoint(provider);
-        var plan = new TranslationPlan();
+        var plan = PhraseFixtures.CloudOnlyPlan();
         int calls = 0;
         using var http = Http(async request =>
         {
@@ -633,7 +633,7 @@ public partial class ModelTests
             new(Endpoint("bailian", true), "demo-voice", http));
         List<Message> messages = [];
         var translator = new Translator(services, messages.Add, Assert.Fail, default)
-            { Plan = new(new Options { ChatChineseFilter = false, TeamVoiceChineseFilter = false }) };
+            { Plan = PhraseFixtures.CloudOnlyPlan(new Options { ChatChineseFilter = false, TeamVoiceChineseFilter = false }) };
         await translator.VoiceAsync(new(1, 100, Clip.EncodeWave([22, -25, 1, 5])));
         await translator.ChatAsync(new("TEAM", "sender", words), 101);
         Assert.Equal(1, recognitions);
@@ -689,7 +689,7 @@ public partial class ModelTests
             using var json = JsonDocument.Parse(await request.Content!.ReadAsByteArrayAsync());
             var root = json.RootElement;
             Assert.Equal("disabled", root.GetProperty("thinking").GetProperty("type").GetString());
-            string prompt = VerifyTranslationMessages(root, endpoint, new TranslationPlan(), "Clove A main", Source.Voice);
+            string prompt = VerifyTranslationMessages(root, endpoint, PhraseFixtures.CloudOnlyPlan(), "Clove A main", Source.Voice);
             Assert.Contains("Clove -> 暮蝶", prompt);
             Assert.DoesNotContain("最近对话", prompt);
             return new { choices = new[] { new { message = new { reasoning_content = "hidden", content = "暮蝶在A大" } } } };
@@ -1152,7 +1152,7 @@ public partial class ModelTests
         const string result = "来商店和我们会合";
         var text = Endpoint(mt);
         var speech = Endpoint(asr, true);
-        var plan = new TranslationPlan();
+        var plan = PhraseFixtures.CloudOnlyPlan();
         int count = 0;
         using var http = Http(async request =>
         {
@@ -1178,7 +1178,7 @@ public partial class ModelTests
         var pair = new ModelServices(new ModelClient(text, "text-secret", http),
             new ModelClient(speech, "voice-secret", http));
         List<Message> rows = [];
-        var translator = new Translator(pair, rows.Add, Assert.Fail, default);
+        var translator = new Translator(pair, rows.Add, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         await translator.VoiceAsync(new Clip(0, 20, Clip.EncodeWave([12, 24, 48])));
         Assert.Equal(2, count);
         Assert.Equal(result, Assert.Single(rows).Chinese);
@@ -1316,7 +1316,7 @@ public partial class ModelTests
             var settings = new Options { JapanMode = japan, TextEnabled = true };
             var session = new LiveSession(settings,
                 new(new(text, "mt-test-key", mt), new(speech, "asr-test-key", asr)),
-                rows.Add, _ => {}, Assert.Fail, default);
+                rows.Add, _ => {}, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
             var clipboard = new TestClipboard();
             using var press = new DictationPresses(clipboard, default);
             var tracker = new ChatTracker();
@@ -1350,7 +1350,7 @@ public partial class ModelTests
     public async Task InstructionEchoNeverGoesToClipboard(string provider, string model, bool japan)
     {
         var endpoint = ModelEndpoint.Resolve(Preset(provider) with { Model = model }, false);
-        var plan = new TranslationPlan(new Options { JapanMode = japan });
+        var plan = PhraseFixtures.CloudOnlyPlan(new Options { JapanMode = japan });
         string echoed = plan.Instruction(Source.Dictation) + (japan ? " ジェットはA。" : " Jett A.");
         using var http = Http(_ => Task.FromResult(Chat(echoed)));
         var client = new ModelClient(endpoint, "demo-key", http);
@@ -1416,7 +1416,7 @@ public partial class ModelTests
     [Fact]
     public async Task NewDomesticModelsSendExpectedThinkingAndTranslationOptions()
     {
-        var plan = new TranslationPlan();
+        var plan = PhraseFixtures.CloudOnlyPlan();
         // Bailian qwen3.7-flash / qwen3.8-flash: enable_thinking=false + LLM prompt
         foreach (string model in new[] { "qwen-flash", "qwen3.7-flash", "qwen3.8-flash" })
         {

@@ -1,5 +1,22 @@
 namespace Wayu;
 
+internal readonly record struct TranslationKey
+{
+    readonly string? block;
+    internal string Body { get; }
+    internal string Block => block ?? "";
+    internal TranslationKey(string body, string? block = null) { Body = body; this.block = string.IsNullOrEmpty(block) ? "" : block; }
+}
+
+internal sealed class TranslationKeyComparer(StringComparer bodyComparer) : IEqualityComparer<TranslationKey>
+{
+    public bool Equals(TranslationKey x, TranslationKey y) =>
+        string.Equals(x.Block, y.Block, StringComparison.Ordinal) && bodyComparer.Equals(x.Body, y.Body);
+
+    public int GetHashCode(TranslationKey obj) =>
+        HashCode.Combine(obj.Body == null ? 0 : bodyComparer.GetHashCode(obj.Body), StringComparer.Ordinal.GetHashCode(obj.Block));
+}
+
 // Owned by one main window. Only completed results can outlive a session.
 internal sealed class TranslationMemory
 {
@@ -10,29 +27,32 @@ internal sealed class TranslationMemory
     internal sealed class Lru(StringComparer comparer)
     {
         const int Capacity = 200;
-        Dictionary<string, LinkedListNode<(string Body, Entry Result)>> index = new(comparer);
-        LinkedList<(string Body, Entry Result)> order = new();
+        Dictionary<TranslationKey, LinkedListNode<(TranslationKey Key, Entry Result)>> index = new(new TranslationKeyComparer(comparer));
+        LinkedList<(TranslationKey Key, Entry Result)> order = new();
         internal int Count => index.Count;
 
-        void Touch(LinkedListNode<(string Body, Entry Result)> node)
+        void Touch(LinkedListNode<(TranslationKey Key, Entry Result)> node)
         {
             if (node == order.Last) return;
             order.Remove(node);
             order.AddLast(node);
         }
 
-        internal Entry? Get(string body)
+        internal Entry? Get(string body) => Get(new TranslationKey(body));
+        internal bool Put(string body, Entry entry) => Put(new TranslationKey(body), entry);
+
+        internal Entry? Get(TranslationKey key)
         {
-            if (!index.TryGetValue(body, out var node)) return null;
+            if (!index.TryGetValue(key, out var node)) return null;
             Touch(node);
             return node.Value.Result;
         }
 
-        internal bool Put(string body, Entry entry)
+        internal bool Put(TranslationKey key, Entry entry)
         {
-            if (index.TryGetValue(body, out var node))
+            if (index.TryGetValue(key, out var node))
             {
-                node.Value = (node.Value.Body, entry);
+                node.Value = (node.Value.Key, entry);
                 Touch(node);
                 return false;
             }
@@ -40,13 +60,13 @@ internal sealed class TranslationMemory
             {
                 // Recycle the oldest node instead of allocating one per miss.
                 node = order.First!;
-                index.Remove(node.Value.Body);
-                node.Value = (body, entry);
+                index.Remove(node.Value.Key);
+                node.Value = (key, entry);
                 Touch(node);
-                index.Add(body, node);
+                index.Add(key, node);
                 return true;
             }
-            index.Add(body, order.AddLast((body, entry)));
+            index.Add(key, order.AddLast((key, entry)));
             return false;
         }
 

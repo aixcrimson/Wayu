@@ -791,7 +791,7 @@ public sealed class AdaptivePauseTests(ITestOutputHelper output)
             var tx = new Translator(new ModelServices("demo", client: http), m => { lock (shown) shown.Add(m); }, _ => { }, default)
             {
                 Log = log,
-                Plan = new(new Options { TeamVoiceChineseFilter = false })
+                Plan = PhraseFixtures.CloudOnlyPlan(new Options { TeamVoiceChineseFilter = false })
             };
 
             byte[] wav = Clip.EncodeWave(VoiceFrames(4));

@@ -24,7 +24,7 @@ public sealed class ChatTailRecoveryTests(ITestOutputHelper output)
         LiveSession.PendingChat? pending;
         long sample;
 
-        internal VisualFrames() => session = new(new(), Api.Services, Captions.Add, _ => { }, Assert.Fail, default);
+        internal VisualFrames() => session = new(new(), Api.Services, Captions.Add, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
 
         internal void Scan(long now, params Crop[] crops)
         {
@@ -152,7 +152,7 @@ public sealed class ChatTailRecoveryTests(ITestOutputHelper output)
         readonly LiveSession session;
 
         internal ChatFrames(ModelServices? services = null) =>
-            session = new(new() { ChatChineseFilter = false }, services ?? new(""), Subtitles.Add, _ => { }, Assert.Fail, default);
+            session = new(new() { ChatChineseFilter = false }, services ?? new(""), Subtitles.Add, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
 
         internal void Scan(params ChatLine[] rows)
         {
@@ -274,7 +274,7 @@ public sealed class ChatTailRecoveryTests(ITestOutputHelper output)
     public void LiveChatDoesNotRepublishClippedOrEqualTail()
     {
         List<Message> subtitles = [];
-        var session = new LiveSession(new() { ChatChineseFilter = false }, new(""), subtitles.Add, _ => { }, Assert.Fail, default);
+        var session = new LiveSession(new() { ChatChineseFilter = false }, new(""), subtitles.Add, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         var tracker = new ChatTracker();
         ChatLine a=L("第一条"), b=L("第二条"), c=L("同文");
         session.AcceptScan(tracker,1,[a],0);

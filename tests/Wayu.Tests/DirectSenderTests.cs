@@ -29,7 +29,7 @@ public partial class VoiceTests
         {
             messages.Add(m);
             trace.Add($"display {m.Id} {clipboard.Writes.Count}");
-        }, _ => { }, Assert.Fail, default)
+        }, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
         {
             ReplySender = new(keys =>
             {
@@ -85,7 +85,7 @@ public partial class VoiceTests
             root.TryGetProperty("data", out _) ? Transcript("等我") : Translated("Wait for me."))));
         List<Message> messages = [];
         List<string> batches = [];
-        var session = new LiveSession(config, new("test", client: http), messages.Add, _ => { }, Assert.Fail, default)
+        var session = new LiveSession(config, new("test", client: http), messages.Add, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
         {
             ReplySender = new(batch => { batches.Add(KeyBatch(batch)); return (uint)batch.Length; },
                 (_, _) => Task.CompletedTask)
@@ -119,7 +119,7 @@ public partial class VoiceTests
         List<bool> results = [];
         LiveSession session = null!;
         session = new LiveSession(new() { DictationEnabled = true, DirectSendEnabled = true },
-            new("test", client: http), messages.Add, _ => { }, Assert.Fail, default)
+            new("test", client: http), messages.Add, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
         {
             ReplySender = new(batch => { batches++; return (uint)batch.Length; }, (ms, _) =>
             {
@@ -153,7 +153,7 @@ public partial class VoiceTests
         List<(long, bool)> results = [];
         int attempts = 0;
         var session = new LiveSession(new() { DictationEnabled = true, DirectSendEnabled = true },
-            new("test", client: http), messages.Add, _ => { }, Assert.Fail, default)
+            new("test", client: http), messages.Add, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
         {
             ReplySender = new(_ =>
             {
@@ -196,7 +196,7 @@ public partial class VoiceTests
         };
         int batches = 0, results = 0;
         List<Message> messages = [];
-        var session = new LiveSession(options, new("test", client: http), messages.Add, _ => { }, _ => { }, default)
+        var session = new LiveSession(options, new("test", client: http), messages.Add, _ => { }, _ => { }, default, PhraseFixtures.CloudOnlyPack)
         {
             ReplySender = new(_ => { batches++; return 0; }, Task.Delay),
             ReplyKeysFinished = (_, _) => results++
@@ -230,7 +230,7 @@ public partial class VoiceTests
         List<Message> messages = [];
         List<string> batches = [];
         var session = new LiveSession(new() { DictationEnabled = true, DirectSendEnabled = true },
-            new("test", client: http), messages.Add, _ => { }, Assert.Fail, stop.Token)
+            new("test", client: http), messages.Add, _ => { }, Assert.Fail, stop.Token, PhraseFixtures.CloudOnlyPack)
         {
             ReplySender = new(keys =>
             {
@@ -273,5 +273,156 @@ public partial class VoiceTests
         Assert.Equal(index + (inserted == 0 ? 1 : 2), batches.Count);
         Assert.All(batches.SelectMany(x => x), input => Assert.Equal(1u, input.Type));
         if (inserted != 0) Assert.Equal(releases, KeyBatch(batches[^1]));
+    }
+
+    sealed class RejectingClipboard : IReplyClipboard
+    {
+        public uint Sequence => 1;
+        public CopyResult TryWrite(string text, uint expected, Action checkCurrent) => CopyResult.Failed;
+    }
+
+    [Theory]
+    [InlineData("send")]
+    [InlineData("retry")]
+    [InlineData("busy")]
+    [InlineData("failed")]
+    [InlineData("changed")]
+    [InlineData("japan")]
+    [InlineData("pause")]
+    [InlineData("new")]
+    [InlineData("toggle")]
+    [InlineData("cancelKeys")]
+    public async Task LocalReplyUsesOriginalClipboardAndDirectSendContract(string mode)
+    {
+        using var stop = new CancellationTokenSource();
+        var clip = new MemoryClipboard { Busy = mode == "retry" ? 4 : mode == "busy" ? 5 : 0 };
+        using var presses = new DictationPresses(mode == "failed" ? new RejectingClipboard() : clip, stop.Token);
+        int asr = 0;
+        using var http = new HttpClient(new Fake((request, root, token) =>
+        {
+            asr++;
+            Assert.True(root.TryGetProperty("data_len", out _));
+            if (mode == "new") presses.Begin();
+            if (mode == "pause") stop.Cancel();
+            return Task.FromResult(Transcript("甲"));
+        }));
+        bool japan = mode == "japan";
+        string output = japan ? "テスト" : "alpha";
+        var config = new Options { DictationEnabled = true, JapanMode = japan, DirectSendEnabled = true };
+        List<string> trace = [], errors = [];
+        List<Message> shown = [];
+        var pack = PhraseFixtures.Pack(["中译英", "甲", "alpha."], ["中译日", "甲", "テスト。"]);
+        LiveSession live = null!;
+        live = new LiveSession(config, new("demo", client: http), message =>
+        {
+            shown.Add(message);
+            trace.Add($"display {clip.Writes.Count}");
+        }, _ => { }, errors.Add, stop.Token, pack)
+        {
+            ReplySender = new(keys => { trace.Add(KeyBatch(keys)); return (uint)keys.Length; }, (ms, _) =>
+            {
+                trace.Add($"wait {ms}");
+                if (mode == "cancelKeys")
+                {
+                    live.DirectSendEnabled = false;
+                    live.DirectSendEnabled = true;
+                }
+                return Task.CompletedTask;
+            }),
+            ReplyKeysFinished = (id, ok) => trace.Add($"done {id} {ok}")
+        };
+        var lane = live.Translator.Memory.Outgoing;
+        lane.Put("甲", new("stale", 1, 1, Source.Dictation));
+        for (int i = 1; i < 200; i++) lane.Put($"older {i}", new("stale", i, 1, Source.Dictation));
+        var request = presses.Begin(1, true, japan ? default : live.DirectSendToken);
+        if (mode == "changed") clip.Sequence++;
+        if (mode == "toggle")
+        {
+            live.DirectSendEnabled = false;
+            live.DirectSendEnabled = true;
+        }
+        await live.TranslateReplyAsync(Spoken(), request).WaitAsync(TimeSpan.FromSeconds(4));
+        Assert.Equal(1, asr);
+        Assert.Empty(errors);
+        Assert.Equal(1, live.Translator.Stats.Calls);
+        Assert.True(lane.Put("added", new("new", 201, 1, Source.Dictation)));
+        Assert.Null(lane.Get("甲"));
+        if (mode is "pause" or "new")
+        {
+            Assert.Empty(trace);
+            Assert.Empty(clip.Writes);
+            Assert.Empty(shown);
+            Assert.EndsWith("local=0", live.Translator.Summary);
+            return;
+        }
+        var message = Assert.Single(shown);
+        Assert.EndsWith("local=1", live.Translator.Summary);
+        Assert.Equal((output, japan, false), (message.Translation, message.JapaneseOutput, message.OriginalOnly));
+        var expected = mode switch
+        {
+            "changed" => CopyResult.Changed, "busy" => CopyResult.Busy, "failed" => CopyResult.Failed, _ => CopyResult.Copied
+        };
+        Assert.Equal(expected, message.Copy);
+        Assert.Equal(mode is "busy" or "retry" ? 5 : 1, request.CopyAttempts);
+        if (expected == CopyResult.Copied) Assert.Equal(output, Assert.Single(clip.Writes));
+        else Assert.Empty(clip.Writes);
+        string[] steps = mode switch
+        {
+            "retry" or "send" => ["display 1", "0D/0 0D/2", "wait 30", "11/0 56/0 56/2 11/2", "wait 20", "0D/0 0D/2", "done 1 True"],
+            "cancelKeys" => ["display 1", "0D/0 0D/2", "wait 30", "done 1 False"],
+            "toggle" or "japan" => ["display 1"],
+            _ => ["display 0"]
+        };
+        Assert.Equal(steps, trace);
+    }
+
+    [Theory]
+    [InlineData("send", false, "ap mark 120")]
+    [InlineData("cancelKeys", false, "ap mark 120")]
+    [InlineData("japan", true, "アルファに120記録")]
+    public async Task CalloutDictationHonorsDirectSendToggleAndJapanGuard(string mode, bool japan, string expected)
+    {
+        var clip = new MemoryClipboard();
+        using var presses = new DictationPresses(clip, default);
+        int asr = 0, mt = 0;
+        using var http = new HttpClient(new Fake((_, root, _) =>
+        {
+            if (root.TryGetProperty("data", out _) || root.TryGetProperty("data_len", out _))
+            {
+                Interlocked.Increment(ref asr);
+                return Task.FromResult(Transcript("甲号标记一百二"));
+            }
+            Interlocked.Increment(ref mt);
+            return Task.FromResult(Translated("unused"));
+        }));
+        List<string> trace = [];
+        List<Message> shown = [];
+        LiveSession live = null!;
+        var options = new Options { JapanMode = japan, TextEnabled = false, DictationEnabled = true, DirectSendEnabled = true };
+        live = new(options, new("test", client: http), m => { shown.Add(m); trace.Add($"display {clip.Writes.Count}"); },
+            _ => { }, Assert.Fail, default, CalloutFixtures.Pack())
+        {
+            ReplySender = new(batch => { trace.Add(KeyBatch(batch)); return (uint)batch.Length; },
+                (ms, _) =>
+                {
+                    trace.Add($"wait {ms}");
+                    if (mode == "cancelKeys") live.DirectSendEnabled = false;
+                    return Task.CompletedTask;
+                }),
+            ReplyKeysFinished = (id, ok) => trace.Add($"done {id} {ok}")
+        };
+        var req = presses.Begin(1, !japan, live.DirectSendToken);
+        await live.TranslateReplyAsync(Spoken(), req);
+        Assert.Equal((1, 0), (asr, mt));
+        Assert.Equal(expected, Assert.Single(clip.Writes));
+        Assert.Equal(expected, Assert.Single(shown).Translation);
+        Assert.EndsWith("local=1", live.Translator.Summary);
+        string[] steps = mode switch
+        {
+            "send" => ["display 1", "0D/0 0D/2", "wait 30", "11/0 56/0 56/2 11/2", "wait 20", "0D/0 0D/2", "done 1 True"],
+            "cancelKeys" => ["display 1", "0D/0 0D/2", "wait 30", "done 1 False"],
+            _ => ["display 1"]
+        };
+        Assert.Equal(steps, trace);
     }
 }

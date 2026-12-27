@@ -44,6 +44,9 @@ internal sealed class SessionDiagnostics
     {
         internal int Messages, Revisions, Asr, Mt, Cached, Joined, Ready, Ignored, Failed, Canceled, BeforeQueue, Overflow;
         internal int AsrFailed, MtFailed, Copied, Rendered, Outside, Skipped, Corrected, Deferred;
+        internal int Local;
+        internal int Callouts;
+        internal int Phonetic;
         internal int CrossSession, CrossSource, JoinOk, JoinFailed, JoinCanceled;
         internal readonly Timing Preparation = new(), Queue = new(), AsrTime = new(), MtTime = new(),
             WorkerQueue = new(), AsrQueue = new(), TranslationQueue = new(), CancelExit = new(),
@@ -53,12 +56,15 @@ internal sealed class SessionDiagnostics
         internal void Report(LogScope log, Source source)
         {
             long lookups = (long)Mt + Cached + Joined;
+            long selected = lookups + Local;
             log.Info("session.source", $"source={source} messages={Messages} revisions={Revisions} asr={Asr} mt={Mt}" +
                 $" cached={Cached} joined={Joined} ready={Ready} ignored={Ignored} failed={Failed} canceled={Canceled}" +
                 $" overflow={Overflow} asrFailed={AsrFailed} mtFailed={MtFailed} copied={Copied} rendered={Rendered}" +
                 $" outside={Outside} skipped={Skipped} corrected={Corrected} deferred={Deferred} beforeQueue={BeforeQueue}" +
-                $" crossSession={CrossSession} crossSource={CrossSource} joinOk={JoinOk} joinFailed={JoinFailed} joinCanceled={JoinCanceled}" +
-                (lookups == 0 ? "" : $" hitPermille={(1000L * Cached + lookups / 2) / lookups}"));
+                $" crossSession={CrossSession} crossSource={CrossSource} joinOk={JoinOk} joinFailed={JoinFailed} joinCanceled={JoinCanceled} local={Local}" +
+                (lookups == 0 ? "" : $" hitPermille={(1000L * Cached + lookups / 2) / lookups}") +
+                (selected == 0 ? "" : $" localPermille={(1000L * Local + selected / 2) / selected}") +
+                $" phonetic={Phonetic} callouts={Callouts}");
             Preparation.Report(log, source, "prepare");
             Queue.Report(log, source, "queue");
             WorkerQueue.Report(log, source, "queue_worker");

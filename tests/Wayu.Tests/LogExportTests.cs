@@ -117,4 +117,34 @@ public sealed class LogExportTests : IDisposable
         await Assert.ThrowsAsync<IOException>(() => Save(0, 1));
         Assert.StartsWith("# ", File.ReadAllText(Destination));
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LocalMetadataSurvivesMarkerExport(bool metadataOnly)
+    {
+        using var writer = new LogWriter(folder.FullName) { Detailed = true };
+        using var api = new OfflineChatStub();
+        List<string> errors = [];
+        List<Message> shown = [];
+        var live = new LiveSession(new(), api.Services, shown.Add, _ => { }, errors.Add, default,
+            PhraseFixtures.Pack(["英译中", "alpha", "甲"])) { Log = writer.NewSession() };
+        writer.Mark();
+        await live.RunAsync(new LiveSession.PreparedInputs());
+        await live.Translator.ChatAsync(new("队伍", "P", "alpha"), 1);
+        live.LogStop();
+        writer.Mark();
+        var marks = writer.Markers();
+        var result = await LogExport.SaveAsync(writer, marks[0], marks[1], metadataOnly, Destination);
+        Assert.False(result.Incomplete);
+        string text = File.ReadAllText(Destination);
+        Assert.DoesNotContain("log.invalid", text);
+        foreach (string field in new[] { "phrases=1", "local=1", "localPermille=1000", "route=local", "translation.local", "session.complete" })
+            Assert.Contains(field, text);
+        Assert.Equal(!metadataOnly, text.Contains("alpha"));
+        Assert.Equal(!metadataOnly, text.Contains("甲"));
+        Assert.Empty(errors);
+        Assert.Empty(api.Prompts);
+        Assert.Single(shown);
+    }
 }

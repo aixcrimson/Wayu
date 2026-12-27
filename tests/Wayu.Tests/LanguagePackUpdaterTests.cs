@@ -14,16 +14,25 @@ public class LanguagePackUpdaterTests
         readonly DirectoryInfo dir = Directory.CreateTempSubdirectory("WayuLanguageUpdate-");
         readonly ECDsa signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         internal string FilePath => Path.Combine(dir.FullName, "Wayu.lang");
-        internal LanguagePack Baseline { get; } = new(LanguagePack.Default.Data with { Revision = 1 });
+        internal LanguagePack Baseline { get; } = new(LanguagePack.Default.Data with { Revision = 1, Phrases = null, Callouts = null });
         internal List<string> Requests { get; } = [];
         internal string[] Files => dir.GetFiles().Select(f => f.Name).Order().ToArray();
         internal (LanguagePack Baseline, byte[] PublicKey) Trust => (Baseline, signer.ExportSubjectPublicKeyInfo());
 
-        internal byte[] Pack(int revision, int schema = 1)
+        internal byte[] Pack(int revision, int schema = 1, string[][]? phrases = null, CalloutData? callouts = null)
         {
-            var resource = Baseline.Data with { Revision = revision, Schema = schema };
+            var resource = Baseline.Data with { Revision = revision, Schema = schema, Phrases = phrases, Callouts = callouts };
             using var buffer = new MemoryStream();
             using (var zip = new GZipStream(buffer, CompressionLevel.Optimal, leaveOpen: true)) JsonSerializer.Serialize(zip, resource);
+            var data = buffer.ToArray();
+            return [.. signer.ExportSubjectPublicKeyInfo(), .. signer.SignData(data, HashAlgorithmName.SHA256), .. data];
+        }
+
+        internal byte[] PackRawJson(byte[] utf8Json)
+        {
+            using var buffer = new MemoryStream();
+            using (var zip = new GZipStream(buffer, CompressionLevel.Optimal, leaveOpen: true))
+                zip.Write(utf8Json, 0, utf8Json.Length);
             var data = buffer.ToArray();
             return [.. signer.ExportSubjectPublicKeyInfo(), .. signer.SignData(data, HashAlgorithmName.SHA256), .. data];
         }
@@ -80,7 +89,7 @@ public class LanguagePackUpdaterTests
     {
         using var ws = new Workspace();
         var r2 = ws.Pack(2);
-        var r3 = ws.Pack(3);
+        var r3 = ws.Pack(3, phrases: [["英译中", "alpha", "甲"]]);
         var manifest = Offer(3, r3);
         File.WriteAllBytes(ws.FilePath, r2);
         using var client = ws.Client((asset, _) => Task.FromResult(asset == "manifest.json" ? Manifest(manifest) : Download(r3)));
@@ -101,6 +110,26 @@ public class LanguagePackUpdaterTests
         Assert.Equal(r3, File.ReadAllBytes(ws.FilePath));
         Assert.Equal(r2, File.ReadAllBytes(ws.FilePath + ".previous"));
         Assert.Equal(["Wayu.lang", "Wayu.lang.previous"], ws.Files);
+    }
+
+    [Theory]
+    [InlineData("absent")]
+    [InlineData("older")]
+    [InlineData("invalid")]
+    public async Task OnlyReplacedValidExternalSnapshotsAreBackedUp(string prior)
+    {
+        using var ws = new Workspace();
+        if (prior != "absent")
+            File.WriteAllBytes(ws.FilePath, prior == "older" ? ws.Pack(1) : ws.Pack(2, phrases: [["英译中", "alpha", ""]]));
+        byte[] packet = ws.Pack(3, phrases: [["英译中", "alpha", "甲"]]);
+        using var client = ws.Client((_, _) => Task.FromResult(Download(packet)));
+        var service = ws.Service(client);
+        var installed = await service.InstallAsync(Offer(3, packet), () => 1, null, default);
+        Assert.True(installed.Pack.Phrases.TryGet(false, Source.Chat, "alpha", out var value));
+        Assert.Equal("甲", value);
+        Assert.Equal(["Wayu.lang"], ws.Files);
+        Assert.Equal(packet, File.ReadAllBytes(ws.FilePath));
+        Assert.Single(ws.Requests);
     }
 
     [Theory]
@@ -141,6 +170,7 @@ public class LanguagePackUpdaterTests
     [InlineData("revision", nameof(LanguageUpdateIssue.Integrity))]
     [InlineData("hash", nameof(LanguageUpdateIssue.Integrity))]
     [InlineData("signature", nameof(LanguageUpdateIssue.Integrity))]
+    [InlineData("phrases", nameof(LanguageUpdateIssue.Integrity))]
     [InlineData("schema", nameof(LanguageUpdateIssue.Integrity))]
     [InlineData("length", nameof(LanguageUpdateIssue.Integrity))]
     [InlineData("stream limit", nameof(LanguageUpdateIssue.Integrity))]
@@ -149,7 +179,8 @@ public class LanguagePackUpdaterTests
         using var ws = new Workspace();
         var old = ws.Pack(3);
         File.WriteAllBytes(ws.FilePath, old);
-        byte[] packet = ws.Pack(4, scenario == "schema" ? 2 : 1);
+        byte[] packet = ws.Pack(4, scenario == "schema" ? 2 : 1,
+            scenario == "phrases" ? [["英译中", "alpha、ALPHA", "甲"]] : null);
         if (scenario == "signature") packet[95] ^= 1;
         if (scenario == "length") packet = packet[..^1];
         var offer = Offer(scenario switch { "lower" => 2, "same" => 3, "revision" => 5, _ => 4 }, packet);
@@ -162,6 +193,7 @@ public class LanguagePackUpdaterTests
         var failure = await Assert.ThrowsAsync<LanguageUpdateException>(() => service.InstallAsync(offer, () => scenario == "active" ? 4 : 1, null, default));
         Assert.Equal(expected, failure.Issue.ToString());
         Assert.Equal(expected == nameof(LanguageUpdateIssue.NotNewer) ? 0 : 1, ws.Requests.Count);
+        Assert.Equal(SHA256.HashData(old), SHA256.HashData(File.ReadAllBytes(ws.FilePath)));
         Assert.Equal(old, File.ReadAllBytes(ws.FilePath));
         Assert.Equal(["Wayu.lang"], ws.Files);
     }
@@ -200,7 +232,7 @@ public class LanguagePackUpdaterTests
         using var ws = new Workspace();
         var old = ws.Pack(2);
         if (replace) File.WriteAllBytes(ws.FilePath, old);
-        var packet = ws.Pack(3);
+        var packet = ws.Pack(3, phrases: [["英译中", "alpha", "甲"]]);
         using var client = ws.Client((_, _) => Task.FromResult(Download(packet)));
         var service = ws.Service(client, verify: _ => new(ws.Baseline, "signature"));
         Assert.Equal(LanguageUpdateIssue.Integrity, (await Assert.ThrowsAsync<LanguageUpdateException>(() =>
@@ -235,5 +267,49 @@ public class LanguagePackUpdaterTests
             ws.Service(manual).InstallAsync(offer, () => 1, null, default))).Issue);
         Assert.Equal(newer, File.ReadAllBytes(ws.FilePath));
         Assert.Equal(["Wayu.lang"], ws.Files);
+    }
+
+    [Fact]
+    public async Task CalloutUpdatesSupportValidMalformedRawJsonAndEmptyDisable()
+    {
+        using var ws = new Workspace();
+        var validCallouts = new CalloutData(
+            new()
+            {
+                ["actor"] = new("glossary", Category: ws.Baseline.Data.Rows[0][0]),
+                ["val"] = new("int", Min: 1, Max: 100, NumberMode: "digits")
+            },
+            [["英译中", "{actor} {val} pt", "{actor}标记{val}"]]);
+
+        // 1. Valid callout pack installs cleanly
+        var r2 = ws.Pack(2, callouts: validCallouts);
+        using (var client = ws.Client((_, _) => Task.FromResult(Download(r2))))
+        {
+            var installed = await ws.Service(client).InstallAsync(Offer(2, r2), () => 1, null, default);
+            Assert.Equal(1, installed.Pack.Callouts.RuleCount);
+        }
+
+        // 2. Malformed raw UTF-8 JSON (float Min: 1.0) is rejected as Integrity without touching Wayu.lang
+        string baseJson = JsonSerializer.Serialize(ws.Baseline.Data with { Revision = 3 });
+        string badRaw = baseJson[..^1] + ",\"Callouts\":{\"Slots\":{\"n\":{\"Kind\":\"int\",\"Min\":1.0,\"Max\":10,\"NumberMode\":\"digits\"}},\"Rules\":[]}}";
+        var badPacket = ws.PackRawJson(System.Text.Encoding.UTF8.GetBytes(badRaw));
+        using (var client = ws.Client((_, _) => Task.FromResult(Download(badPacket))))
+        {
+            var err = await Assert.ThrowsAsync<LanguageUpdateException>(() =>
+                ws.Service(client).InstallAsync(Offer(3, badPacket), () => 2, null, default));
+            Assert.Equal(LanguageUpdateIssue.Integrity, err.Issue);
+        }
+        Assert.Equal(r2, File.ReadAllBytes(ws.FilePath));
+
+        // 3. Higher revision with explicit empty Callouts disables built-in/previous rules cleanly and backs up .previous
+        var r4 = ws.Pack(4, callouts: new CalloutData(new(), []));
+        using (var client = ws.Client((_, _) => Task.FromResult(Download(r4))))
+        {
+            var installed = await ws.Service(client).InstallAsync(Offer(4, r4), () => 2, null, default);
+            Assert.Same(CalloutBook.Empty, installed.Pack.Callouts);
+            Assert.Equal(0, installed.Pack.Callouts.RuleCount);
+        }
+        Assert.Equal(r4, File.ReadAllBytes(ws.FilePath));
+        Assert.Equal(r2, File.ReadAllBytes(ws.FilePath + ".previous"));
     }
 }

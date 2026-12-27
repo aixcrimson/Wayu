@@ -56,7 +56,7 @@ public partial class VoiceTests
             if (!root.TryGetProperty("data_len", out var size))
             {
                 var prompt = root.GetProperty("messages")[0].GetProperty("content").GetString();
-                return Translated(prompt == new TranslationPlan().Compose("go B", Source.Chat).Prompt ? "模拟译文" : "Private reply.");
+                return Translated(prompt == PhraseFixtures.CloudOnlyPlan().Compose("go B", Source.Chat).Prompt ? "模拟译文" : "Private reply.");
             }
             await release.Task.WaitAsync(ct);
             return Transcript(size.GetInt32() == reply.Wav.Length ? "等我一下" : "go B");
@@ -74,7 +74,7 @@ public partial class VoiceTests
                     {
                         messages.Enqueue(message);
                         if (message.Source == Source.Chat) chatReady.TrySetResult();
-                    }, _ => { }, Assert.Fail, default)
+                    }, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
                     { Log = writer.NewSession() };
                 // Audio requests can still be in flight after each key has been released.
                 var team = live.Translator.VoiceAsync(voice);
@@ -147,7 +147,7 @@ public partial class VoiceTests
         Assert.Equal(combined, JsonSerializer.Deserialize<Options>(JsonSerializer.Serialize(combined)));
 
         LiveSession Session(Options options) =>
-            new(options, new(""), _ => Assert.Fail(), _ => { }, Assert.Fail, default);
+            new(options, new(""), _ => Assert.Fail(), _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         var live = Session(solo);
         Assert.True(live.ReadsMicrophone);
         Assert.False(live.ReadsChat);
@@ -247,7 +247,7 @@ public partial class VoiceTests
         Assert.Equal(english, await hub.Translation.TranslateAsync(chinese, default, source: Source.Dictation));
         Assert.Equal(chinese, await hub.Translation.TranslateAsync(english, default, source: Source.Voice));
 
-        var plan = new TranslationPlan();
+        var plan = PhraseFixtures.CloudOnlyPlan();
         Assert.Equal(plan.Compose(chinese, Source.Dictation).Prompt, prompts[0]);
         Assert.Equal(plan.Compose(english, Source.Voice).Prompt, prompts[1]);
     }
@@ -265,8 +265,8 @@ public partial class VoiceTests
             }
             """)!;
         Assert.True(options.DictationEnabled);
-        var plan = new TranslationPlan(options);
-        var defaults = new TranslationPlan();
+        var plan = PhraseFixtures.CloudOnlyPlan(options);
+        var defaults = PhraseFixtures.CloudOnlyPlan();
         foreach (var source in new[] { Source.Chat, Source.Voice, Source.Dictation })
         {
             var text = source == Source.Dictation ? "中路有人" : "Two mid";
@@ -301,13 +301,13 @@ public partial class VoiceTests
         var settings = JsonSerializer.Deserialize<Options>(
             """{"DictationEnabled":true,"EnglishPrompt":"private-style"}""")!;
         var hub = new ModelServices("demo", client: http);
-        Translator Session() => new LiveSession(settings, hub, _ => { }, _ => { }, Assert.Fail, default).Translator;
+        Translator Session() => new LiveSession(settings, hub, _ => { }, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack).Translator;
         var first = Session();
         await first.DictateAsync(Spoken(), presses.Begin());
         await first.DictateAsync(Spoken(), presses.Begin());
         await first.ChatAsync(new("team", "tester", incoming), 1);
         await Session().DictateAsync(Spoken(), presses.Begin());
-        var plan = new TranslationPlan();
+        var plan = PhraseFixtures.CloudOnlyPlan();
         var outgoing = plan.Compose(chinese, Source.Dictation).Prompt;
         Assert.Equal(new[] { outgoing, plan.Compose(incoming, Source.Chat).Prompt, outgoing }, prompts);
         Assert.Equal(new[] { "wait for me mid", "wait for me mid", "wait for me at mid" }, clipboard.Writes);
@@ -340,7 +340,7 @@ public partial class VoiceTests
         try
         {
             using var writer = new LogWriter(temp.FullName) { Detailed = true };
-            var t = new Translator(new("demo", client: http), messages.Add, Assert.Fail, default) { Log = writer.NewSession() };
+            var t = new Translator(new("demo", client: http), messages.Add, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan(), Log = writer.NewSession() };
             await t.VoiceAsync(clip);
             await t.VoiceAsync(clip);
             Assert.Equal(new[] { "队友", "队友" }, messages.Select(m => m.Speaker));
@@ -358,7 +358,7 @@ public partial class VoiceTests
             await t.DictateAsync(clip, presses.Begin());
             await t.DictateAsync(clip, presses.Begin());
             Assert.Equal(6, t.Stats.Calls); // Four ASR calls, one MT and one cache hit per direction.
-            var plan = new TranslationPlan();
+            var plan = PhraseFixtures.CloudOnlyPlan();
             Assert.Equal(new[] { plan.Compose(mixed, Source.Voice).Prompt,
                 plan.Compose(mixed, Source.Dictation).Prompt }, prompts);
             Assert.Equal(new[] { english, english }, clipboard.Writes);
@@ -410,7 +410,7 @@ public partial class VoiceTests
         }));
         List<Message> messages = [];
         var t = new LiveSession(new Options { JapanMode = japan, DictationEnabled = true },
-            new("demo", client: http), messages.Add, _ => { }, Assert.Fail, default).Translator;
+            new("demo", client: http), messages.Add, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack).Translator;
         await t.DictateAsync(Spoken(), presses.Begin());
         var reply = Assert.Single(messages);
         Assert.True(reply.OriginalOnly);
@@ -440,7 +440,7 @@ public partial class VoiceTests
             ? Transcript(input) : Json(new { choices = new[] { new { message = new { content = output }, finish_reason = finish } } }))));
         List<Message> messages = [];
         List<string> errors = [];
-        var t = new Translator(new("demo", client: http), messages.Add, errors.Add, default);
+        var t = new Translator(new("demo", client: http), messages.Add, errors.Add, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         await t.DictateAsync(Spoken(), presses.Begin());
         Assert.Equal(calls, t.Stats.Calls);
         Assert.Empty(messages);
@@ -460,7 +460,7 @@ public partial class VoiceTests
             return Task.FromResult(Translated("Wait for me."));
         }));
         List<Message> messages = [];
-        var t = new Translator(new("demo", client: http), messages.Add, Assert.Fail, default);
+        var t = new Translator(new("demo", client: http), messages.Add, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         await t.DictateAsync(Spoken(), presses.Begin());
         var message = Assert.Single(messages);
         Assert.Equal("Wait for me", message.Translation);
@@ -493,7 +493,7 @@ public partial class VoiceTests
             await release.Task;
             return Translated("Previous.");
         }));
-        var t = new Translator(new("demo", client: http), messages.Add, Assert.Fail, stop.Token);
+        var t = new Translator(new("demo", client: http), messages.Add, Assert.Fail, stop.Token) { Plan = PhraseFixtures.CloudOnlyPlan() };
         var old = t.DictateAsync(Spoken(), presses.Begin());
         Assert.False(old.IsCompleted);
         if (cancel == "new_press") await t.DictateAsync(Spoken(), presses.Begin());
@@ -529,7 +529,7 @@ public partial class VoiceTests
         var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var clipboard = new MemoryClipboard();
         var session = new LiveSession(new Options { DictationEnabled = true, TextEnabled = false, Microphone = "test" },
-            new(""), _ => Assert.Fail(), _ => { }, Assert.Fail, stop.Token)
+            new(""), _ => Assert.Fail(), _ => { }, Assert.Fail, stop.Token, PhraseFixtures.CloudOnlyPack)
         {
             ReplyClipboard = clipboard,
             RunAudio = (_, token) => { waiting.TrySetResult(); return Task.Delay(Timeout.Infinite, token); },
@@ -560,7 +560,7 @@ public partial class VoiceTests
         using var presses = new DictationPresses(clipboard, default);
         List<string> warnings = [];
         List<ReplyPhase> phases = [];
-        var live = new LiveSession(new(), new("demo", client: http), _ => Assert.Fail(), _ => { }, warnings.Add, default)
+        var live = new LiveSession(new(), new("demo", client: http), _ => Assert.Fail(), _ => { }, warnings.Add, default, PhraseFixtures.CloudOnlyPack)
         {
             ReplyPhaseChanged = (_, phase) => phases.Add(phase)
         };

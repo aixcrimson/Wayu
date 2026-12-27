@@ -39,7 +39,7 @@ public partial class VoiceTests
         var clipboard = new MemoryClipboard();
         using var presses = new DictationPresses(clipboard, default);
         ConcurrentQueue<Message> shown = new();
-        var tx = new Translator(new("test", client: http), shown.Enqueue, Assert.Fail, default);
+        var tx = new Translator(new("test", client: http), shown.Enqueue, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         var work = Enumerable.Range(0, 14).Select(i =>
             tx.ChatAsync(new("队伍", "Peer", $"hold site {i}"), i)).ToList();
         async Task Expect(int index, string kind) =>
@@ -93,7 +93,7 @@ public partial class VoiceTests
         {
             using var writer = new LogWriter(folder.FullName) { Detailed = true };
             ConcurrentQueue<string> warnings = new();
-            var live = new LiveSession(new(), new("test", client: http), _ => { }, _ => { }, warnings.Enqueue, default)
+            var live = new LiveSession(new(), new("test", client: http), _ => { }, _ => { }, warnings.Enqueue, default, PhraseFixtures.CloudOnlyPack)
                 { Log = writer.NewSession() };
             var tx = live.Translator;
             var slow = Enumerable.Range(0, 4).Select(i =>
@@ -149,7 +149,7 @@ public partial class VoiceTests
         }));
         var clipboard = new MemoryClipboard();
         using var presses = new DictationPresses(clipboard, default);
-        var tx = new Translator(new("test", client: http), _ => { }, Assert.Fail, default);
+        var tx = new Translator(new("test", client: http), _ => { }, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         var work = Enumerable.Range(0, 4).Select(i =>
             tx.ChatAsync(new("队伍", "Peer", $"watch site {i}"), i)).ToList();
         var latest = Spoken(256);

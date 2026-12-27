@@ -166,7 +166,9 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
             "change" => value is "body" or "identity" or "channel",
             "channel" or "oldChannel" => value is "team" or "all" or "whisper" or "other",
             "identity" or "oldIdentity" => value is "Unknown" or "Color" or "Nickname" or "Label" or "ConflictingTag",
-            "route" => value is "original" or "cache" or "cloud",
+            "phoneticHits" => value.Length == 1 && value[0] is >= '0' and <= '4',
+            "route" => value is "original" or "cache" or "cloud" or "local",
+            "kind" => value is "phrase" or "callout",
             "limit" => value is "jobs" or "waiters" or "replies" or "models",
             "pauseMode" or "shadowMode" => value is "fixed" or "warmup" or "quiet" or "guarded" or "burst",
             "gapSource" => value is "poll" or "qpc" or "arrival",
@@ -200,7 +202,7 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
             "hr" => value.Length == 10 && value.StartsWith("0x") && !value[2..].ContainsAnyExcept(HexUpperChars),
             "type" => value.EndsWith("Exception") && !value.ContainsAnyExcept(TypeNameChars),
             "network" => Enum.TryParse<HttpRequestError>(value, out var error) && value.SequenceEqual(error.ToString()),
-            "revision" or "feishu" or "terms" or "words" or "contextChars" or "hits" or "foreign" or "total"
+            "revision" or "feishu" or "terms" or "words" or "contextChars" or "hits" or "phonetic" or "foreign" or "total"
                 or "request" or "httpSent" or "httpResponses" or "httpFailed" or "httpCanceled" or "usageReports"
                 or "inputTokens" or "outputTokens" or "totalTokens" or "attempts"
                 or "press" or "segment" or "preRollMs" or "tailMs" or "trimMs" or "firstPacketMs" or "heldMs"
@@ -220,7 +222,7 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
                 or "windowMs" or "windowPeak" or "windowRms" or "windowClipped" or "windowVadPeak" or "windowVadRun" or "windowVoiced"
                 or "pendingScan" or "confirmedBy" or "chatCloud" or "correctionCloud" or "correctionLimit" or "joined" or "cached"
                 or "requestSession" or "crossSession" or "crossSource" or "joinOk" or "joinFailed" or "joinCanceled"
-                or "inPeak" or "outPeak" or "inEvicted" or "outEvicted" or "hitPermille"
+                or "inPeak" or "outPeak" or "inEvicted" or "outEvicted" or "hitPermille" or "localPermille" or "phrases" or "local" or "callouts"
                 or "jobs" or "waiters" or "jobsPeak" or "waitersPeak" or "modelPeak" or "allModelPeak" or "otherModelPeak"
                 or "overlapPeak" or "overlapMs"
                 or "jobsDropped" or "waitersDropped" or "replyDropped" or "freeSlots"

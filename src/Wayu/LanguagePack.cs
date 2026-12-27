@@ -2,13 +2,27 @@ using System.IO;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Wayu;
+
+internal sealed record CalloutSlotData(
+    string Kind,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Category = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Min = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Max = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NumberMode = null);
+
+internal sealed record CalloutData(
+    Dictionary<string, CalloutSlotData> Slots,
+    string[][] Rules);
 
 // The executable pins its author's public key. Only data is carried by an update.
 // A session owns one snapshot even when Wayu.lang changes underneath it.
 internal sealed record LanguageData(int Schema, int Revision, int Feishu, string[] Contexts,
-    string[] Prompts, string[][] Rows, Dictionary<string, int>[]? Vocabularies = null);
+    string[] Prompts, string[][] Rows, Dictionary<string, int>[]? Vocabularies = null,
+    string[][]? Phrases = null, CalloutData? Callouts = null,
+    Dictionary<string, string>? PhoneticAliases = null);
 
 internal readonly record struct LanguageSnapshot(LanguagePack Pack, string State)
 {
@@ -19,11 +33,18 @@ internal readonly record struct LanguageSnapshot(LanguagePack Pack, string State
 internal sealed class LanguagePack
 {
     internal const int MaxSpeechWords = 2000;
+    internal const int MaxDecodedBytes = 16 * 1024 * 1024;
+    internal const int MaxCalloutsJsonBytes = 1024 * 1024;
     internal LanguageData Data { get; }
     // Two packs can share a revision yet differ in prompts or terminology.
     string? contentId;
     internal string ContentId => contentId ??= Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(Data)));
+    readonly Lazy<PhoneticMatcher> hongKongPhonetics;
+    internal PhoneticMatcher HongKongPhonetics => hongKongPhonetics.Value;
+    internal bool IsHongKongPhoneticsCreated => hongKongPhonetics.IsValueCreated;
     internal TermBook HongKong { get; }
+    internal PhraseBook Phrases { get; }
+    internal CalloutBook Callouts { get; }
     internal TermBook Japan { get; }
     internal string[] Chinese { get; }
     internal string[] HongKongVoice { get; }
@@ -44,11 +65,17 @@ internal sealed class LanguagePack
         // builds derive neutral hints from the glossary without per-term overrides.
         if (data.Vocabularies is { } lists && (lists.Length != 3 || lists.Any(list =>
             list == null || list.Values.Any(weight => weight <= 0)))) throw new InvalidDataException();
+        if (data.PhoneticAliases is { } aliases)
+            ValidatePhoneticAliases(aliases);
         HongKongVoice = Words(0, 3, 1);
         JapanVoice = Words(1, 5, 3);
         Chinese = Words(2, 1);
         HongKong = new(data.Rows, false);
+        hongKongPhonetics = new(() => PhoneticMatcher.Compile(HongKong, Data.Vocabularies != null ? HongKongVoice : null, Data.PhoneticAliases),
+            LazyThreadSafetyMode.ExecutionAndPublication);
         Japan = new(data.Rows, true);
+        Phrases = PhraseBook.Compile(data.Phrases, Japan, data.Prompts);
+        Callouts = CalloutBook.Compile(data.Callouts, data.Rows, Japan, data.Prompts);
 
         string[] Words(int index, params int[] columns)
         {
@@ -111,6 +138,85 @@ internal sealed class LanguagePack
         return new(pack, state);
     }
     internal static LanguagePack VerifyUpdate(byte[] raw) => Decode(raw, BuiltIn.Value.Key);
+    internal static LanguageData ReadData(Stream stream)
+    {
+        using var buffer = new MemoryStream();
+        byte[] chunk = new byte[16384];
+        int total = 0;
+        while (true)
+        {
+            int read = stream.Read(chunk, 0, Math.Min(chunk.Length, MaxDecodedBytes - total + 1));
+            if (read == 0) break;
+            total += read;
+            if (total > MaxDecodedBytes) throw new InvalidDataException();
+            buffer.Write(chunk, 0, read);
+        }
+        var opts = new JsonDocumentOptions
+        {
+            AllowDuplicateProperties = false,
+            CommentHandling = JsonCommentHandling.Disallow,
+            AllowTrailingCommas = false
+        };
+        using var doc = JsonDocument.Parse(buffer.GetBuffer().AsMemory(0, (int)buffer.Length), opts);
+        var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object) throw new InvalidDataException();
+        foreach (var prop in root.EnumerateObject())
+        {
+            if (string.Equals(prop.Name, "Callouts", StringComparison.OrdinalIgnoreCase))
+            {
+                if (prop.Name != "Callouts") throw new InvalidDataException();
+                if (prop.Value.ValueKind != JsonValueKind.Null)
+                    CalloutBook.ValidateJsonElement(prop.Value);
+            }
+            else if (string.Equals(prop.Name, "PhoneticAliases", StringComparison.OrdinalIgnoreCase))
+            {
+                if (prop.Name != "PhoneticAliases") throw new InvalidDataException();
+                if (prop.Value.ValueKind != JsonValueKind.Null)
+                    ValidatePhoneticAliasesJson(prop.Value);
+            }
+        }
+        return root.Deserialize<LanguageData>() ?? throw new InvalidDataException();
+    }
+
+    internal const int MaxPhoneticAliases = 512;
+
+    static void ValidatePhoneticAliasesJson(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Object) throw new InvalidDataException();
+        int count = 0;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var prop in element.EnumerateObject())
+        {
+            if (++count > MaxPhoneticAliases || prop.Value.ValueKind != JsonValueKind.String)
+                throw new InvalidDataException();
+            string key = prop.Name, target = prop.Value.GetString() ?? "";
+            if (!seen.Add(TermBook.Normalize(key))) throw new InvalidDataException();
+            ValidatePhoneticAliasEntry(key, target);
+        }
+    }
+
+    static void ValidatePhoneticAliases(Dictionary<string, string> aliases)
+    {
+        if (aliases.Count > MaxPhoneticAliases) throw new InvalidDataException();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (key, target) in aliases)
+        {
+            if (key == null || target == null || !seen.Add(TermBook.Normalize(key)))
+                throw new InvalidDataException();
+            ValidatePhoneticAliasEntry(key, target);
+        }
+    }
+
+    static void ValidatePhoneticAliasEntry(string key, string target)
+    {
+        if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(target) ||
+            key != key.Trim() || target != target.Trim() ||
+            PhraseBook.HasForbiddenText(key) || PhraseBook.HasForbiddenText(target) ||
+            !PhoneticMatcher.ValidAliasSource(TermBook.Normalize(key)) ||
+            TermBook.Normalize(target).Length is 0 or > 33)
+            throw new InvalidDataException();
+    }
+
     internal static LanguagePack Decode(byte[] raw, byte[] trustedKey)
     {
         if (raw.Length <= Header || !raw.AsSpan(0, KeyBytes).SequenceEqual(trustedKey))
@@ -120,7 +226,7 @@ internal sealed class LanguagePack
         if (!key.VerifyData(raw.AsSpan(Header), raw.AsSpan(KeyBytes, 64), HashAlgorithmName.SHA256))
             throw new CryptographicException();
         using var gzip = new GZipStream(new MemoryStream(raw, Header, raw.Length - Header), CompressionMode.Decompress);
-        return new(JsonSerializer.Deserialize<LanguageData>(gzip) ?? throw new InvalidDataException());
+        return new(ReadData(gzip));
     }
 
     internal static (LanguagePack Pack, string State) Load(string path)

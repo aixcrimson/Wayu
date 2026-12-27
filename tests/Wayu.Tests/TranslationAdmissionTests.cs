@@ -46,7 +46,7 @@ public partial class VoiceTests
         }));
         Translator Start(ConcurrentQueue<Message> shown, CancellationToken token)
         {
-            var tx = new Translator(new("test", client: http), shown.Enqueue, Assert.Fail, token);
+            var tx = new Translator(new("test", client: http), shown.Enqueue, Assert.Fail, token) { Plan = PhraseFixtures.CloudOnlyPlan() };
             tx.UseMemory(memory, scheduler);
             return tx;
         }
@@ -119,7 +119,7 @@ public partial class VoiceTests
         }));
         ConcurrentQueue<Message> shown = new();
         ConcurrentQueue<string> errors = new();
-        var tx = new Translator(new("test", client: http), shown.Enqueue, errors.Enqueue, default);
+        var tx = new Translator(new("test", client: http), shown.Enqueue, errors.Enqueue, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         var work = Enumerable.Range(0, 16).Select(i =>
             tx.ChatAsync(new("队伍", $"Peer{i}", "hold here"), i)).ToList();
         try
@@ -178,7 +178,7 @@ public partial class VoiceTests
         using var presses = new DictationPresses(clipboard, default);
         ConcurrentQueue<Message> shown = new();
         ConcurrentQueue<string> errors = new();
-        var tx = new Translator(new("test", client: http), shown.Enqueue, errors.Enqueue, default);
+        var tx = new Translator(new("test", client: http), shown.Enqueue, errors.Enqueue, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         tx.Memory.Incoming.Put("move", new("走", 1, 0, Source.Chat));
         var work = new List<Task> { tx.VoiceAsync(team) };
         Task Send(string body, int i) => tx.ChatAsync(new("队伍", $"Peer{i}", body), i);
@@ -242,7 +242,7 @@ public partial class VoiceTests
         using var stop = new CancellationTokenSource();
         ConcurrentQueue<Message> shown = new();
         ConcurrentQueue<string> errors = new();
-        var tx = new Translator(new("test", client: http), shown.Enqueue, errors.Enqueue, stop.Token);
+        var tx = new Translator(new("test", client: http), shown.Enqueue, errors.Enqueue, stop.Token) { Plan = PhraseFixtures.CloudOnlyPlan() };
         var work = Enumerable.Range(0, 4).Select(i =>
             tx.ChatAsync(new("队伍", "Peer", $"hold site {i}"), i)).ToList();
         try
@@ -283,7 +283,7 @@ public partial class VoiceTests
             return Translated("守这里");
         }));
         ConcurrentQueue<Message> shown = new();
-        var tx = new Translator(new("test", client: http), shown.Enqueue, Assert.Fail, default);
+        var tx = new Translator(new("test", client: http), shown.Enqueue, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         tx.Memory.Incoming.Put("move", new("走", 1, 0, Source.Chat));
         var work = Enumerable.Range(0, 4).Select(i =>
             tx.ChatAsync(new("队伍", "Peer", $"hold site {i}"), i)).ToList();
@@ -319,7 +319,7 @@ public partial class VoiceTests
         }));
         ConcurrentQueue<Message> shown = new();
         ConcurrentQueue<string> errors = new();
-        var tx = new Translator(new("test", client: http), shown.Enqueue, errors.Enqueue, default);
+        var tx = new Translator(new("test", client: http), shown.Enqueue, errors.Enqueue, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         var work = Enumerable.Range(0, 15).Select(i =>
             tx.ChatAsync(new("队伍", "Peer", $"hold site {i}"), i)).ToList();
         var author = new ChatAuthor("Leader");
@@ -352,7 +352,7 @@ public partial class VoiceTests
             return Translated("守这里");
         }));
         ConcurrentQueue<string> errors = new();
-        var tx = new Translator(new("test", client: http), _ => { }, errors.Enqueue, default);
+        var tx = new Translator(new("test", client: http), _ => { }, errors.Enqueue, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         var work = Enumerable.Range(0, 17).Select(i =>
             tx.ChatAsync(new("队伍", "Peer", "hold here"), i)).ToArray();
         try
@@ -385,7 +385,7 @@ public partial class VoiceTests
         var clipboard = new MemoryClipboard();
         using var presses = new DictationPresses(clipboard, default);
         ConcurrentQueue<Message> shown = new();
-        var tx = new Translator(new("test", client: http), shown.Enqueue, Assert.Fail, default);
+        var tx = new Translator(new("test", client: http), shown.Enqueue, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         var work = new List<Task>();
         try
         {
@@ -400,5 +400,189 @@ public partial class VoiceTests
         Assert.Single(shown);
         Assert.Contains("canceled=23 pending=0", tx.Summary);
         Assert.Contains("replyDropped=0", tx.SchedulerSummary);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LocalCompletionUnderLoadPreservesBothBudgets(bool speech)
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var recognized = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fourth = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int mt = 0, asr = 0;
+        using var http = new HttpClient(new Fake(async (request, data, ct) =>
+        {
+            if (data.TryGetProperty("data_len", out _))
+            {
+                Interlocked.Increment(ref asr);
+                await recognized.Task.WaitAsync(ct);
+                return Transcript("alpha");
+            }
+            Assert.True(data.TryGetProperty("messages", out _));
+            if (Interlocked.Increment(ref mt) == 4) fourth.TrySetResult();
+            await release.Task.WaitAsync(ct);
+            return Translated("云端");
+        }));
+        ConcurrentQueue<Message> shown = new(), pending = new();
+        ConcurrentQueue<string> errors = new();
+        var tx = new Translator(new("demo", client: http), shown.Enqueue, errors.Enqueue, default)
+            { Plan = new(resources: PhraseFixtures.Pack(["英译中","alpha","甲"])), ShowPending = pending.Enqueue };
+        var voice = speech ? tx.VoiceAsync(Spoken()) : Task.CompletedTask;
+        int count = speech ? 15 : 16;
+        var work = Enumerable.Range(0, count).Select(i => tx.ChatAsync(new("队伍", "P", $"other call {i}"), i)).ToList();
+        var timeout = TimeSpan.FromSeconds(5);
+        try
+        {
+            if (speech)
+            {
+                AssertAdmission(tx, 16, 0);
+                Assert.Equal((1, 3), (asr, mt));
+                recognized.TrySetResult();
+                await voice.WaitAsync(timeout);
+                await fourth.Task.WaitAsync(timeout);
+                AssertAdmission(tx, 15, 0);
+            }
+            else
+            {
+                for (int i = 0; i < 16; i++) work.Add(tx.ChatAsync(new("队伍", "Q", "other call 0"), 20 + i));
+                AssertAdmission(tx, 16, 16);
+                var local = tx.ChatAsync(new("队伍", "R", "alpha"), 50);
+                Assert.True(local.IsCompletedSuccessfully);
+                await local;
+                AssertAdmission(tx, 16, 16);
+            }
+            Assert.Equal(4, mt);
+            Assert.Equal("甲", Assert.Single(shown).Translation);
+            Assert.DoesNotContain(pending, m => m.Source == Source.Voice || m.Original == "alpha");
+            Assert.Contains("jobsDropped=0", tx.SchedulerSummary);
+            Assert.Contains("waitersDropped=0", tx.SchedulerSummary);
+        }
+        finally { recognized.TrySetResult(); release.TrySetResult(); }
+        await Task.WhenAll(work).WaitAsync(timeout);
+        AssertAdmission(tx, 0, 0);
+        Assert.Equal(count, mt);
+        Assert.Equal(speech ? 1 : 0, asr);
+        Assert.Equal(work.Count + 1, shown.Count);
+        Assert.EndsWith("local=1", tx.Summary);
+        Assert.Empty(errors);
+    }
+
+    [Fact]
+    public async Task LocalReplyYieldsItsSlotBeforeBlockingClipboard()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var copying = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fourth = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var timeout = TimeSpan.FromSeconds(5);
+        int mt = 0, asr = 0;
+        var clipboard = new MemoryClipboard { BeforeWrite = () =>
+        {
+            copying.TrySetResult();
+            release.Task.WaitAsync(timeout).GetAwaiter().GetResult();
+        }};
+        using var presses = new DictationPresses(clipboard, default);
+        using var http = new HttpClient(new Fake(async (request, data, ct) =>
+        {
+            if (data.TryGetProperty("data_len", out _))
+            {
+                Interlocked.Increment(ref asr);
+                return Transcript("甲");
+            }
+            Assert.True(data.TryGetProperty("messages", out _));
+            if (Interlocked.Increment(ref mt) == 4) fourth.TrySetResult();
+            await release.Task.WaitAsync(ct);
+            return Translated("云端");
+        }));
+        ConcurrentQueue<Message> shown = new();
+        ConcurrentQueue<string> errors = new();
+        var tx = new Translator(new("demo", client: http), shown.Enqueue, errors.Enqueue, default)
+            { Plan = new(resources: PhraseFixtures.Pack(["中译英","甲","alpha"])) };
+        var tasks = Enumerable.Range(0, 3).Select(i => tx.ChatAsync(new("队伍", "P", $"other call {i}"), i)).ToList();
+        tasks.Add(Task.Run(() => tx.DictateAsync(Spoken(), presses.Begin())));
+        try
+        {
+            await copying.Task.WaitAsync(timeout);
+            tasks.Add(tx.ChatAsync(new("队伍", "P", "fourth call"), 4));
+            await fourth.Task.WaitAsync(timeout);
+            Assert.Empty(clipboard.Writes);
+            Assert.Empty(shown);
+        }
+        finally { release.TrySetResult(); }
+        await Task.WhenAll(tasks).WaitAsync(timeout);
+        Assert.Equal((1, 4), (asr, mt));
+        Assert.Equal("alpha", Assert.Single(clipboard.Writes));
+        Assert.Equal(5, shown.Count);
+        Assert.Empty(errors);
+        AssertAdmission(tx, 0, 0);
+    }
+
+    [Fact]
+    public async Task CalloutChatCompletesWhenFullAndVoiceOrDictationReleaseSlots()
+    {
+        var timeout = TimeSpan.FromSeconds(5);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var copying = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fourth = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clip = new MemoryClipboard
+        {
+            BeforeWrite = () => { copying.TrySetResult(); release.Task.GetAwaiter().GetResult(); }
+        };
+        using var presses = new DictationPresses(clip, default);
+        int asr = 0, mt = 0;
+        using var http = new HttpClient(new Fake(async (_, root, ct) =>
+        {
+            if (root.TryGetProperty("data", out var _) || root.TryGetProperty("data_len", out var _))
+            {
+                int n = Interlocked.Increment(ref asr);
+                return Transcript(n == 1 ? "Alpha 80 pt" : "甲号标记八十");
+            }
+            string prompt = root.GetProperty("messages")[0].GetProperty("content").GetString()!;
+            Interlocked.Increment(ref mt);
+            if (prompt.EndsWith("fourth call")) { fourth.TrySetResult(); return Translated("第四"); }
+            await release.Task.WaitAsync(ct);
+            return Translated("云端");
+        }));
+
+        // 1. 4 running + 12 queued + 16 followers saturated; callout chat still completes inline.
+        ConcurrentQueue<Message> shown = new();
+        var tx = new Translator(new("demo", client: http), shown.Enqueue, Assert.Fail, default)
+            { Plan = new(resources: CalloutFixtures.Pack()) };
+        var saturated = new List<Task>();
+        for (int i = 0; i < 16; i++) saturated.Add(tx.ChatAsync(new("队伍", "P", $"hold site {i}"), i));
+        for (int i = 0; i < 16; i++) saturated.Add(tx.ChatAsync(new("队伍", "Q", $"hold site {i}"), 100 + i));
+        try
+        {
+            AssertAdmission(tx, 16, 16);
+            await tx.ChatAsync(new("队伍", "R", "Alpha 120 pt"), 200).WaitAsync(timeout);
+            Assert.Equal("甲别标记120", Assert.Single(shown).Translation);
+            Assert.Contains("jobsPeak=16 waitersPeak=16", tx.SchedulerSummary);
+            Assert.Contains("jobsDropped=0", tx.SchedulerSummary);
+        }
+        finally { release.TrySetResult(); }
+        await Task.WhenAll(saturated).WaitAsync(timeout);
+        AssertAdmission(tx, 0, 0);
+
+        // 2. Voice callout releases speechJob; dictation callout releases model slot before CopyAsync blocks.
+        release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ConcurrentQueue<Message> shown2 = new();
+        var tx2 = new Translator(new("demo", client: http), shown2.Enqueue, Assert.Fail, default)
+            { Plan = new(resources: CalloutFixtures.Pack()) };
+        await tx2.VoiceAsync(Spoken()).WaitAsync(timeout);
+        Assert.Equal("甲别标记80", Assert.Single(shown2).Translation);
+        AssertAdmission(tx2, 0, 0);
+
+        var tasks2 = Enumerable.Range(0, 3).Select(i => tx2.ChatAsync(new("队伍", "P", $"other {i}"), i)).ToList();
+        tasks2.Add(Task.Run(() => tx2.DictateAsync(Spoken(), presses.Begin())));
+        try
+        {
+            await copying.Task.WaitAsync(timeout);
+            tasks2.Add(tx2.ChatAsync(new("队伍", "P", "fourth call"), 4));
+            await fourth.Task.WaitAsync(timeout);
+        }
+        finally { release.TrySetResult(); }
+        await Task.WhenAll(tasks2).WaitAsync(timeout);
+        Assert.Equal("ap mark 80", Assert.Single(clip.Writes));
+        AssertAdmission(tx2, 0, 0);
     }
 }

@@ -161,7 +161,7 @@ public partial class VoiceTests
         Assert.Equal(config, JsonSerializer.Deserialize<Options>(json));
         config.Apply(new Region(1, 1, 500, 200), 1280, 720);
         Assert.False(config.SizeMatches(1920, 1080));
-        var session = new LiveSession(config, new(""), _ => { }, _ => { }, Assert.Fail, default);
+        var session = new LiveSession(config, new(""), _ => { }, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         Assert.True(session.ReadsVoice);
         Assert.False(session.ReadsChat);
     }
@@ -221,7 +221,7 @@ public partial class VoiceTests
         Assert.Null(AudioChoice.Validate(options, [mic, cable]));
         Assert.Equal(team, AudioChoice.Validate(options, [mic]) != null);
         Assert.Equal(dictation, AudioChoice.Validate(options, [cable]) != null);
-        var live = new LiveSession(options, new(""), _ => Assert.Fail(), _ => { }, Assert.Fail, default);
+        var live = new LiveSession(options, new(""), _ => Assert.Fail(), _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         Assert.Equal(team, live.ReadsCable);
         Assert.Equal(dictation, live.ReadsMicrophone);
         Assert.Equal(team || dictation, live.ReadsVoice);
@@ -249,7 +249,7 @@ public partial class VoiceTests
             var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var session = new LiveSession(new Options
                 { TextEnabled = text, TeamVoiceEnabled = team, DictationEnabled = dictation },
-                new ModelServices(""), _ => Assert.Fail(), _ => { }, _ => warnings++, stop.Token)
+                new ModelServices(""), _ => Assert.Fail(), _ => { }, _ => warnings++, stop.Token, PhraseFixtures.CloudOnlyPack)
             {
                 CreateOcr = () => { ocr++; throw new InvalidOperationException(); },
                 RunAudio = (_, token) => { polls++; waiting.TrySetResult(); return Task.Delay(Timeout.Infinite, token); },
@@ -540,7 +540,7 @@ public partial class VoiceTests
             sent = request.RequestUri!.ToString() + " " + root.GetProperty("messages")[0].GetProperty("content").GetString();
             return Task.FromResult(Translated("等我轉點"));
         }));
-        var translator = new Translator(new ModelServices("demo", client: http), messages.Add, Assert.Fail, default);
+        var translator = new Translator(new ModelServices("demo", client: http), messages.Add, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         var row = Assert.Single(ChatParser.Parse(["(隊伍) 聖祈: wait for me to rotate"]));
         await translator.ChatAsync(row, 123);
         await translator.ChatAsync(row, 200);
@@ -567,7 +567,7 @@ public partial class VoiceTests
             return Task.FromResult(Translated("别探头"));
         }));
         List<Message> messages = [];
-        var tx = new Translator(new("test", client: http), messages.Add, Assert.Fail, default);
+        var tx = new Translator(new("test", client: http), messages.Add, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         Task Chat(string body) => tx.ChatAsync(new("队伍", "测试", body), 1);
         foreach (var text in new[] { "收到", "先别 peek" })
         {
@@ -615,7 +615,7 @@ public partial class VoiceTests
             root.TryGetProperty("data", out _) ? Transcript(transcripts.Dequeue()) : Translated("我来中路"))));
         List<Message> messages = [];
         var tx = new Translator(new("test", client: http), messages.Add, Assert.Fail, default)
-            { Plan = new(new Options { JapanMode = true }) };
+            { Plan = PhraseFixtures.CloudOnlyPlan(new Options { JapanMode = true }) };
         await tx.VoiceAsync(Spoken());
         Assert.Empty(messages);
         await tx.VoiceAsync(Spoken());
@@ -653,7 +653,7 @@ public partial class VoiceTests
             Assert.Equal(clip.Wav, root.GetProperty("data").GetBytesFromBase64());
             return Task.FromResult(Transcript(words[calls++]));
         }));
-        var plan = new TranslationPlan(new Options { TeamVoiceChineseFilter = false });
+        var plan = PhraseFixtures.CloudOnlyPlan(new Options { TeamVoiceChineseFilter = false });
         var t = new Translator(new ModelServices("demo", client: http), messages.Add, Assert.Fail, default) { Plan = plan };
         for (int i = 0; i < words.Length; i++) await t.VoiceAsync(clip);
         Assert.Equal(words.Length, calls);
@@ -688,7 +688,7 @@ public partial class VoiceTests
             Assert.EndsWith("sentence_recognition", req.RequestUri!.AbsolutePath);
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest));
         }));
-        var t = new Translator(new ModelServices("demo", client: http), messages.Add, warnings.Add, default);
+        var t = new Translator(new ModelServices("demo", client: http), messages.Add, warnings.Add, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         await t.VoiceAsync(new(1, 100, new byte[3244]));
         Assert.Empty(messages);
         Assert.Single(warnings);
@@ -707,7 +707,7 @@ public partial class VoiceTests
         }));
         var messages = new List<Message>();
         var t = new Translator(new ModelServices("demo", client: http), messages.Add, Assert.Fail, stop.Token)
-            { Plan = new(new Options { ChatChineseFilter = false }) };
+            { Plan = PhraseFixtures.CloudOnlyPlan(new Options { ChatChineseFilter = false }) };
         var first = t.ChatAsync(new("TEAM", "A", "please wait another minute"), 0);
         await t.ChatAsync(new("TEAM", "B", "等等"), 2);
         Assert.Equal("等等", Assert.Single(messages).Chinese);
@@ -722,7 +722,7 @@ public partial class VoiceTests
         using var http = new HttpClient(new Fake((_, _, _) => Task.FromResult(++requests == 1
             ? new HttpResponseMessage(HttpStatusCode.TooManyRequests) : Translated("模拟译文"))));
         List<Message> rows = []; List<string> warnings = [];
-        var t = new Translator(new ModelServices("demo", client: http), rows.Add, warnings.Add, default);
+        var t = new Translator(new ModelServices("demo", client: http), rows.Add, warnings.Add, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         await t.ChatAsync(new("TEAM", "A", "come and meet me"), 0);
         await t.ChatAsync(new("TEAM", "A", "go B"), 1);
         Assert.Contains("限流", Assert.Single(warnings));

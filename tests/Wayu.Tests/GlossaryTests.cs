@@ -26,6 +26,26 @@ public class GlossaryTests
     [Fact]
     public void EmbeddedSnapshotIsTheReviewedWorkbook()
     {
+        using var embedded = typeof(LanguagePack).Assembly.GetManifestResourceStream("Wayu.Language");
+        if (embedded == null)
+        {
+            Assert.Null(Pack.Data.Phrases);
+            Assert.Equal(0, Pack.Phrases.RowCount);
+            Assert.Null(Pack.Data.Callouts);
+            Assert.Equal(0, Pack.Callouts.RuleCount);
+        }
+        else
+        {
+            Assert.Equal(Pack.Data.Phrases?.Length ?? 0, Pack.Phrases.RowCount);
+            Assert.Equal(Pack.Data.Callouts?.Rules?.Length ?? 0, Pack.Callouts.RuleCount);
+            foreach (var row in Pack.Data.Phrases ?? [])
+            foreach (var source in row[1].Split('、'))
+            {
+                Assert.True(Pack.Phrases.TryGet(row[0] is "日译中" or "中译日",
+                    row[0].StartsWith('中') ? Source.Dictation : Source.Voice, source, out var target));
+                Assert.Equal(row[2], target);
+            }
+        }
         Assert.Equal(LanguageBaseline.Revision, Pack.Data.Revision);
         Assert.Equal(LanguageBaseline.Feishu, Pack.Data.Feishu);
         Assert.Equal(LanguageBaseline.Rows, Pack.Data.Rows.Length);
@@ -127,7 +147,7 @@ public class GlossaryTests
     {
         var data = Pack.Data with
         {
-            Rows = [["点位", "中路", "", "mid", "", "ミッド", ""]],
+            Phrases = null, Callouts = null, Rows = [["点位", "中路", "", "mid", "", "ミッド", ""]],
             Vocabularies = [new() { ["left"] = 2 }, new() { ["右"] = 3 }, new() { ["路口"] = 5 }]
         };
         var plan = new TranslationPlan(new Options { JapanMode = japan }, new LanguagePack(data));
@@ -162,11 +182,11 @@ public class GlossaryTests
     {
         var rows = Enumerable.Range(0, LanguagePack.MaxSpeechWords / 2)
             .Select(i => new[] { "测试", $"词{i}", "", $"Term{i}", "", "テスト", "" }).ToArray();
-        var full = new LanguagePack(Pack.Data with { Rows = rows, Vocabularies = null });
+        var full = new LanguagePack(Pack.Data with { Phrases = null, Callouts = null, Rows = rows, Vocabularies = null });
         Assert.Equal(2000, full.HongKongVoice.Length);
         Assert.Equal(full.HongKongVoice, new TranslationPlan(resources: full).Speech(false).Vocabulary!);
         rows[0][2] = "额外别名";
-        Assert.Throws<InvalidDataException>(() => new LanguagePack(Pack.Data with { Rows = rows, Vocabularies = null }));
+        Assert.Throws<InvalidDataException>(() => new LanguagePack(Pack.Data with { Phrases = null, Callouts = null, Rows = rows, Vocabularies = null }));
     }
 
     [Fact]
@@ -174,7 +194,7 @@ public class GlossaryTests
     {
         var many = Enumerable.Range(0, 420)
             .Select(i => new[] { "测试", $"词{i}", "", $"DistinctWord{i}", "", $"コトバ{i}", "" }).ToArray();
-        var pack = new LanguagePack(Pack.Data with { Rows = many, Vocabularies = null });
+        var pack = new LanguagePack(Pack.Data with { Phrases = null, Callouts = null, Rows = many, Vocabularies = null });
         Assert.Equal(840, pack.HongKongVoice.Length);
         var plan = new TranslationPlan(resources: pack);
         var (prompt, hits) = plan.Compose(string.Join(' ', many.Take(70).Select(r => r[1])), Source.Dictation);
@@ -201,9 +221,9 @@ public class GlossaryTests
         foreach (var invalid in new[] {
             data with { Schema = 2 }, data with { Revision = 0 }, data with { Prompts = ["missing"] },
             data with { Contexts = ["test", "test", new string('x', 401)] },
-            data with { Rows = [["missing columns"]] },
-            data with { Rows = [["x","甲","","a b c d e f g h","","",""]] },
-            data with { Rows = [["x",new string('甲',16),"","word","","",""]] }
+            data with { Phrases = null, Callouts = null, Rows = [["missing columns"]] },
+            data with { Phrases = null, Callouts = null, Rows = [["x","甲","","a b c d e f g h","","",""]] },
+            data with { Phrases = null, Callouts = null, Rows = [["x",new string('甲',16),"","word","","",""]] }
         }) Assert.Throws<InvalidDataException>(() => new LanguagePack(invalid));
     }
 
@@ -222,7 +242,7 @@ public class GlossaryTests
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         using var other = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var trusted = key.ExportSubjectPublicKeyInfo();
-        var data = Pack.Data with { Revision = Pack.Data.Revision + 1, Prompts = ["new","jp","en","ja"],
+        var data = Pack.Data with { Revision = Pack.Data.Revision + 1, Phrases = [["英译中","alpha","甲"]], Callouts = null, Prompts = ["new","jp","en","ja"],
             Vocabularies = [new() { ["new"] = 2 }, new() { ["別"] = 1 }, new() { ["新词"] = 3 }] };
         string path = Path.GetTempFileName();
         (LanguagePack Pack, string State) Load() => LanguagePack.Load(path, Pack, trusted);
@@ -237,6 +257,7 @@ public class GlossaryTests
             Fallback([], "invalid");
             Fallback(Sign(other, data), "invalid");
             Fallback(Sign(key, data with { Schema = 9 }), "invalid");
+            Fallback(Sign(key, data with { Phrases = [["英译中","alpha、ALPHA","甲"]] }), "invalid");
             Fallback(Sign(key, Pack.Data), "older");
             var update = Sign(key, data);
             update[^1] ^= 1;
@@ -248,6 +269,8 @@ public class GlossaryTests
                 Assert.Equal((Pack, "unreadable"), Load());
             var (updated, status) = Load();
             Assert.Equal("updated", status);
+            Assert.True(updated.Phrases.TryGet(false, Source.Chat, "alpha", out var result));
+            Assert.Equal("甲", result);
             var second = new TranslationPlan(resources: updated);
             File.Delete(path);
             Assert.Equal((Pack, "builtin"), Load());

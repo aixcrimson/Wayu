@@ -37,7 +37,7 @@ public class CalloutTests
         using var handler = new Hub(teamWords, otherWords, teamWords);
         using var client = new HttpClient(handler);
         List<Message> messages = [];
-        var t = new Translator(new ModelServices("demo", client: client), messages.Add, Assert.Fail, default);
+        var t = new Translator(new ModelServices("demo", client: client), messages.Add, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
 
         await t.ChatAsync(new("TEAM", "sender", shortText), 10);
         await t.ChatAsync(new("ALL", "second", addressedText), 20);
@@ -46,7 +46,7 @@ public class CalloutTests
         await t.VoiceAsync(new(250, 350, new byte[44 + 3200]));
         await t.ChatAsync(new("ALL", "third", teamWords), 400);
 
-        var plan = new TranslationPlan();
+        var plan = PhraseFixtures.CloudOnlyPlan();
         Assert.Equal(new[]
             {
                 plan.Compose(shortText, Source.Chat).Prompt,
@@ -71,7 +71,7 @@ public class CalloutTests
         var messages = new List<Message>();
         var warnings = new List<string>();
         var t = new Translator(new ModelServices(""), messages.Add, warnings.Add, default)
-            { Plan = new(new Options { ChatChineseFilter = false }) };
+            { Plan = PhraseFixtures.CloudOnlyPlan(new Options { ChatChineseFilter = false }) };
         await t.ChatAsync(new("Team", "sender", "wait"), 0);
         await t.ChatAsync(new("Team", "sender", "???"), 100);
         Assert.True(Assert.Single(messages).OriginalOnly);
@@ -87,13 +87,13 @@ public class CalloutTests
         using var client = new HttpClient(handler);
         var messages = new List<Message>();
         var warnings = new List<string>();
-        var t = new Translator(new ModelServices("demo", client: client), messages.Add, warnings.Add, default);
+        var t = new Translator(new ModelServices("demo", client: client), messages.Add, warnings.Add, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         await t.ChatAsync(new("Team", "first", "go B"), 0);
         Assert.Empty(messages);
         Assert.Single(warnings);
         await t.ChatAsync(new("Team", "second", "go B"), 1);
         await t.ChatAsync(new("All", "third", "go B"), 2);
-        var prompt = new TranslationPlan().Compose("go B", Source.Chat).Prompt;
+        var prompt = PhraseFixtures.CloudOnlyPlan().Compose("go B", Source.Chat).Prompt;
         Assert.Equal(new[] { prompt, prompt }, handler.Prompts);
         Assert.Equal(new[] { "second", "third" }, messages.Select(m => m.Speaker));
         Assert.Equal(new[] { "Team", "All" }, messages.Select(m => m.Channel));
@@ -107,7 +107,7 @@ public class CalloutTests
         using var handler = new Hub();
         using var client = new HttpClient(handler);
         List<Message> messages = [];
-        var t = new Translator(new ModelServices("demo", client: client), messages.Add, Assert.Fail, default);
+        var t = new Translator(new ModelServices("demo", client: client), messages.Add, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
 
         await t.ChatAsync(new("密语", "SecretNick", "private secret"), 1);
         await t.ChatAsync(new("TEAM", "PlayerOne", "here"), 2);

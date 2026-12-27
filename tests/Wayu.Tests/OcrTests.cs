@@ -141,7 +141,7 @@ public class OcrTests(ITestOutputHelper output)
         using var api = new OfflineChatStub();
         List<Message> messages = [];
         var session = new LiveSession(new() { ChatNickname = "測試測試玩家" }, api.Services,
-            messages.Add, _ => {}, Assert.Fail, default);
+            messages.Add, _ => {}, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         using var face = SKTypeface.FromFamilyName("Microsoft YaHei UI");
         using var font = new SKFont(face, 22);
         using var paint = new SKPaint { IsAntialias = true };
@@ -248,7 +248,7 @@ public class OcrTests(ITestOutputHelper output)
             {
                 emitted.Enqueue(message);
                 ready.Release();
-            }, _ => { }, Assert.Fail, default);
+            }, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
             var tracker = new ChatTracker();
             int duplicate = 0, missed = 0, expected = 0;
             foreach (var frameAndTail in new[] { (frame, "1HP"), (shifted, ""), (edited, "2HP") })
@@ -570,7 +570,7 @@ public class OcrTests(ITestOutputHelper output)
         using var face = SKTypeface.FromFamilyName("Microsoft YaHei UI");
         using var paint = new SKPaint { IsAntialias = true };
         using var api = new OfflineChatStub();
-        var session = new LiveSession(new(), api.Services, _ => Assert.Fail(), _ => { }, Assert.Fail, default);
+        var session = new LiveSession(new(), api.Services, _ => Assert.Fail(), _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         foreach (string label in new[] { "所有玩家", "全体玩家", "全體玩家" })
         foreach (int size in new[] { 16, 18, 20, 22, 24 })
         {

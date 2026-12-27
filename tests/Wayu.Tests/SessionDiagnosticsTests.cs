@@ -6,6 +6,97 @@ namespace Wayu.Tests;
 
 public sealed class SessionDiagnosticsTests : IDisposable
 {
+    [Theory]
+    [InlineData(false, "local")]
+    [InlineData(true, "local")]
+    [InlineData(true, "mixed")]
+    [InlineData(false, "original")]
+    public async Task LocalRoutingCountersAndTraceAreExportable(bool detailed, string mode)
+    {
+        using var writer = new LogWriter(folder.FullName) { Detailed = detailed };
+        using var api = new OfflineChatStub();
+        List<Message> shown = [];
+        List<string> errors = [];
+        var live = new LiveSession(new(), api.Services, shown.Add, _ => { }, errors.Add, default,
+            PhraseFixtures.Pack(["英译中","alpha","甲。"])) { Log = writer.NewSession() };
+        await live.RunAsync(new LiveSession.PreparedInputs());
+        var tx = live.Translator;
+        await tx.ChatAsync(new("队伍","P",mode == "original" ? "A 120" : "alpha") { DisplayBody = "display" }, 1);
+        if (mode == "mixed")
+        {
+            await tx.ChatAsync(new("队伍","P","other call"), 2);
+            await tx.ChatAsync(new("队伍","P","other call"), 3);
+        }
+        live.LogStop();
+        var entries = writer.Recent();
+        Assert.Equal(mode == "mixed" ? 1 : 0, api.Prompts.Count);
+        Assert.Equal(mode == "mixed" ? 3 : 1, shown.Count);
+        Assert.Empty(errors);
+        Assert.DoesNotContain(entries, e => e.Code == "log.invalid");
+        Assert.Single(entries, e => e.Code == "language.loaded" && e.Matches("phrases=1"));
+        string local = mode == "original" ? "local=0" : "local=1";
+        Assert.Single(entries, e => e.Code == "session.stop" && e.Matches(local));
+        Assert.Single(entries, e => e.Code == "session.complete" && e.Matches(local));
+        var report = Assert.Single(entries, e => e.Code == "session.source" && e.Matches("source=Chat"));
+        Assert.True(report.Matches(local));
+        Assert.Equal(mode == "mixed", report.Fields.Contains("hitPermille="));
+        Assert.Equal(mode != "original", report.Fields.Contains("localPermille="));
+        if (mode == "mixed") Assert.Contains("hitPermille=500 localPermille=333", report.Fields);
+        if (mode == "local")
+        {
+            Assert.Contains("localPermille=1000", report.Fields);
+            Assert.DoesNotContain(entries, e => e.Code == "session.timing" && (e.Matches("stage=queue_cloud") || e.Matches("stage=translation")));
+            Assert.Single(entries, e => e.Code == "session.timing" && e.Matches("stage=queue_translation"));
+        }
+        if (mode != "original")
+        {
+            var entry = Assert.Single(entries, e => e.Code == "message.ready" && e.Matches("route=local"));
+            Assert.DoesNotContain("request", entry.Fields);
+            Assert.Equal(LogEntry.FormatContent("alpha", "甲。"), entry.Content);
+            Assert.Equal(("display", "甲"), (shown[0].Original, shown[0].Translation));
+        }
+        Assert.Equal(detailed ? 1 : 0, entries.Count(e => e.Code == "translation.local"));
+        foreach (var e in entries.Where(e => e.Code == "translation.local"))
+        {
+            Assert.Empty(e.Content);
+            Assert.DoesNotContain("request", e.Fields);
+            Assert.Contains("queueMs=0", e.Fields);
+        }
+    }
+
+    [Fact]
+    public void JoinedWorkParticipatesInBothRatios()
+    {
+        using var writer = new LogWriter(folder.FullName);
+        new SessionDiagnostics.SourceStats { Mt = 2, Cached = 1, Joined = 1, Local = 2, Callouts = 1 }.Report(writer.NewSession(), Source.Chat);
+        string fields = Assert.Single(writer.Recent()).Fields;
+        Assert.Contains("local=2 hitPermille=250 localPermille=333", fields);
+        Assert.EndsWith("callouts=1", fields);
+    }
+
+    [Fact]
+    public async Task CalloutDiagnosticsRecordCountsKindAndSummaryEnding()
+    {
+        using var writer = new LogWriter(folder.FullName) { Detailed = true };
+        using var api = new OfflineChatStub();
+        List<Message> shown = [];
+        var pack = CalloutFixtures.Pack(phrases: [["英译中", "alpha", "甲"]]);
+        var live = new LiveSession(new(), api.Services, shown.Add, _ => { }, Assert.Fail, default, pack)
+            { Log = writer.NewSession() };
+        await live.RunAsync(new LiveSession.PreparedInputs());
+        await live.Translator.ChatAsync(new("队伍", "P", "alpha"), 1);
+        await live.Translator.ChatAsync(new("队伍", "P", "Alpha 120 pt"), 2);
+        live.LogStop();
+        var entries = writer.Recent();
+        Assert.DoesNotContain(entries, e => e.Code == "log.invalid");
+        Assert.Single(entries, e => e.Code == "language.loaded" && e.Matches("callouts=5"));
+        Assert.Single(entries, e => e.Code == "translation.local" && e.Matches("kind=phrase"));
+        Assert.Single(entries, e => e.Code == "translation.local" && e.Matches("kind=callout"));
+        var chat = Assert.Single(entries, e => e.Code == "session.source" && e.Matches("source=Chat"));
+        Assert.True(chat.Matches("local=2") && chat.Matches("callouts=1"));
+        Assert.EndsWith("local=2", live.Translator.Summary);
+    }
+
     readonly DirectoryInfo folder = Directory.CreateTempSubdirectory("WayuSessionDiagnostics-");
     public void Dispose()
     {
@@ -38,7 +129,7 @@ public sealed class SessionDiagnosticsTests : IDisposable
         using var stop = new CancellationTokenSource();
         using var slow = new Held();
         using var http = new HttpClient(slow);
-        var live = new LiveSession(new(), new("test", client: http), _ => Assert.Fail(), _ => {}, Assert.Fail, stop.Token)
+        var live = new LiveSession(new(), new("test", client: http), _ => Assert.Fail(), _ => {}, Assert.Fail, stop.Token, PhraseFixtures.CloudOnlyPack)
             { Log = writer.NewSession() };
         var sent = live.Translator.ChatAsync(new("队伍", "Player", "wait here"), Environment.TickCount64);
         await slow.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
@@ -85,7 +176,7 @@ public sealed class SessionDiagnosticsTests : IDisposable
     public void CaptionsDifferentiateHistoryEvictionAndReplySuppression()
     {
         using var writer = new LogWriter(folder.FullName);
-        var live = new LiveSession(new(), new(""), _ => {}, _ => {}, Assert.Fail, default) { Log = writer.NewSession() };
+        var live = new LiveSession(new(), new(""), _ => {}, _ => {}, Assert.Fail, default, PhraseFixtures.CloudOnlyPack) { Log = writer.NewSession() };
         var msg = new Message(1, 1, Source.Chat, "PrivateSpeaker", "test", "测试") { Channel = "全体" };
         live.CaptionRendered(msg, -1, true, inHistory: true);
         live.CaptionRendered(msg with { Id = 2 }, -1, false);
@@ -163,7 +254,7 @@ public partial class VoiceTests
                 await release.Task.WaitAsync(ct);
                 return Translated("守这里");
             }));
-            var live = new LiveSession(new(), new("test", client: http), _ => { }, _ => { }, Assert.Fail, default)
+            var live = new LiveSession(new(), new("test", client: http), _ => { }, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
                 { Log = writer.NewSession() };
             using var presses = new DictationPresses(new MemoryClipboard(), default);
             var tx = live.Translator;
@@ -215,7 +306,7 @@ public partial class VoiceTests
             using var presses = new DictationPresses(clipboard, default);
             var request = presses.Begin(7);
             var shown = new System.Collections.Concurrent.ConcurrentQueue<Message>();
-            var live = new LiveSession(new(), new("offline", client: http), shown.Enqueue, _ => {}, Assert.Fail, default)
+            var live = new LiveSession(new(), new("offline", client: http), shown.Enqueue, _ => {}, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
                 { Log = writer.NewSession() };
             List<Task> work = [];
             var voice = new VoiceGate(new Marker(), clip => work.Add(live.SubmitSegment(clip, null, default)),
@@ -279,7 +370,7 @@ public partial class VoiceTests
             using var presses = new DictationPresses(new MemoryClipboard(), stop.Token);
             var first = presses.Begin();
             var second = presses.Begin();
-            var live = new LiveSession(new(), new(""), _ => Assert.Fail(), _ => {}, Assert.Fail, stop.Token)
+            var live = new LiveSession(new(), new(""), _ => Assert.Fail(), _ => {}, Assert.Fail, stop.Token, PhraseFixtures.CloudOnlyPack)
                 { Log = writer.NewSession() };
             await live.SubmitSegment(Spoken() with { Press = 1, Segment = 1 }, first, stop.Token);
             stop.Cancel();
@@ -302,5 +393,67 @@ public partial class VoiceTests
             foreach (var file in folder.GetFiles()) file.Delete();
             folder.Delete();
         }
+    }
+}
+
+public partial class VoiceTests
+{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SameOrderedInputsGiveIndependentPerSourceSavings(bool local)
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            using var writer = new LogWriter(dir.FullName) { Detailed = true };
+            List<string> errors = [];
+            List<Message> shown = [], pending = [];
+            int asr = 0, mt = 0;
+            using var http = new HttpClient(new Fake((request, root, token) =>
+            {
+                if (root.TryGetProperty("data_len", out var size))
+                {
+                    asr++;
+                    return Task.FromResult(Transcript(size.GetInt32() == Spoken().Wav.Length ? "bravo" : "乙"));
+                }
+                mt++;
+                string prompt = root.GetProperty("messages")[0].GetProperty("content").GetString()!;
+                return Task.FromResult(Translated(prompt.EndsWith("乙") ? "echo" : "甲"));
+            }));
+            var pack = local ? PhraseFixtures.Pack(["英译中", "alpha、bravo", "甲"], ["中译英", "乙", "echo"]) : PhraseFixtures.Pack();
+            var live = new LiveSession(new(), new("demo", client: http), shown.Add, _ => { }, errors.Add, default, pack)
+                { Log = writer.NewSession() };
+            await live.RunAsync(new LiveSession.PreparedInputs());
+            var tx = live.Translator;
+            tx.ShowPending = pending.Add;
+            var clipboard = new MemoryClipboard();
+            using var presses = new DictationPresses(clipboard, default);
+            for (int i = 0; i < 10; i++) await tx.ChatAsync(new("队伍", "P", "alpha"), i);
+            await tx.VoiceAsync(Spoken());
+            await tx.DictateAsync(Spoken(256), presses.Begin());
+            live.LogStop();
+            Assert.Empty(errors);
+            Assert.Equal(12, shown.Count);
+            Assert.Equal("echo", Assert.Single(clipboard.Writes));
+            Assert.All(shown.Take(11), m => Assert.Equal("甲", m.Translation));
+            Assert.Equal(local ? 0 : 2, pending.Count);
+            Assert.Equal((2, local ? 0 : 3), (asr, mt));
+            Assert.Equal(asr + mt, tx.Stats.Calls);
+            var entries = writer.Recent();
+            Assert.DoesNotContain(entries, e => e.Code == "log.invalid");
+            foreach (var src in new[] { Source.Chat, Source.Voice, Source.Dictation })
+            {
+                var stats = tx.Diagnostics![src];
+                int count = src == Source.Chat ? 10 : 1;
+                Assert.Equal((count, 0, 0, 0), (stats.Ready, stats.Failed, stats.Overflow, stats.Joined));
+                Assert.Equal(src == Source.Chat ? 0 : 1, stats.Asr);
+                Assert.Equal(local ? (0, 0, count) : (1, count - 1, 0), (stats.Mt, stats.Cached, stats.Local));
+            }
+            var hits = entries.Where(e => e.Code == "message.ready" && e.Matches("route=local")).ToArray();
+            Assert.Equal(local ? 12 : 0, hits.Length);
+            Assert.All(hits, e => Assert.DoesNotContain("request", e.Fields));
+        }
+        finally { dir.Delete(true); }
     }
 }

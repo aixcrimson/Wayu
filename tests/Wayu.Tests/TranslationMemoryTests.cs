@@ -51,6 +51,32 @@ public partial class WindowsTests
 
 public class TranslationMemoryTests
 {
+    [Fact]
+    public void ChangingOnlyTheLocalTargetInvalidatesBothLanesWhileOldPlanStaysStable()
+    {
+        var store = new TranslationMemory();
+        using var api = new OfflineChatStub();
+        Translator Start(string target)
+        {
+            var tx = new Translator(api.Services, _ => Assert.Fail(), Assert.Fail, default)
+                { Plan = new(resources: PhraseFixtures.Pack(["英译中", "alpha", target])) };
+            tx.UseMemory(store);
+            return tx;
+        }
+        var first = Start("甲");
+        first.Memory.Incoming.Put("sentinel", new("旧", 1, 1, Source.Chat));
+        first.Memory.Outgoing.Put("旧", new("sentinel", 2, 1, Source.Dictation));
+        var second = Start("乙");
+        Assert.Equal(first.Plan.Resources.Data.Revision, second.Plan.Resources.Data.Revision);
+        Assert.NotEqual(first.Plan.Resources.ContentId, second.Plan.Resources.ContentId);
+        Assert.Null(second.Memory.Incoming.Get("sentinel"));
+        Assert.Null(second.Memory.Outgoing.Get("旧"));
+        Assert.True(first.Plan.TryTranslateLocal("alpha", Source.Chat, out var old, out _));
+        Assert.True(second.Plan.TryTranslateLocal("alpha", Source.Chat, out var current, out _));
+        Assert.Equal(("甲", "乙"), (old, current));
+        Assert.Empty(api.Prompts);
+    }
+
     static readonly ModelEndpoint Endpoint = ModelEndpoint.Resolve(
         Providers.Tencent.Preset(false) with { Credential = Guid.NewGuid() }, false);
 
@@ -146,7 +172,7 @@ public class TranslationMemoryTests
         var memory = new TranslationMemory();
         async Task Query(TranslationMemory? owner)
         {
-            var translator = new Translator(api.Services, _ => { }, Assert.Fail, default);
+            var translator = new Translator(api.Services, _ => { }, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
             if (owner != null) translator.UseMemory(owner);
             await translator.ChatAsync(new("队伍", "队友", "wait"), 1);
         }
@@ -185,7 +211,7 @@ public partial class VoiceTests
         var clipboard = new MemoryClipboard();
         using var presses = new DictationPresses(clipboard, default);
         var shown = new System.Collections.Concurrent.ConcurrentQueue<Message>();
-        var tx = new Translator(new("test", client: http), shown.Enqueue, Assert.Fail, default);
+        var tx = new Translator(new("test", client: http), shown.Enqueue, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         var work = Enumerable.Range(0, 4).Select(i =>
             tx.ChatAsync(new("队伍", $"Peer{i}", "hold here"), i)).ToList();
         try
@@ -224,7 +250,7 @@ public partial class VoiceTests
         var memory = new TranslationMemory();
         Translator Start()
         {
-            var tx = new Translator(new("demo", client: http), _ => { }, Assert.Fail, default);
+            var tx = new Translator(new("demo", client: http), _ => { }, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
             tx.UseMemory(memory);
             return tx;
         }
@@ -263,7 +289,7 @@ public partial class VoiceTests
             var messages = new List<Message>();
             LiveSession Start(CancellationToken token)
             {
-                var live = new LiveSession(new(), new("demo", client: http), messages.Add, _ => { }, Assert.Fail, token)
+                var live = new LiveSession(new(), new("demo", client: http), messages.Add, _ => { }, Assert.Fail, token, PhraseFixtures.CloudOnlyPack)
                     { Log = writer.NewSession() };
                 live.Translator.UseMemory(memory);
                 return live;
@@ -306,5 +332,39 @@ public partial class VoiceTests
             foreach (var file in folder.GetFiles()) file.Delete();
             folder.Delete();
         }
+    }
+
+    [Fact]
+    public async Task CalloutHitsDoNotTouchLruAndCalloutTargetChangeInvalidatesBothLanes()
+    {
+        var store = new TranslationMemory();
+        using var api = new OfflineChatStub();
+        var shown = new List<Message>();
+        var first = new Translator(api.Services, shown.Add, Assert.Fail, default)
+            { Plan = new(resources: CalloutFixtures.Pack(CalloutFixtures.SyntheticCallouts("{actor}标记{val}"))) };
+        first.UseMemory(store);
+
+        var lane = first.Memory.Incoming;
+        var entry = new TranslationMemory.Entry("cached", 1, 1, Source.Chat);
+        Assert.False(lane.Put("alpha 120 pt", entry));
+        for (int i = 1; i < 200; i++) Assert.False(lane.Put($"key {i}", entry));
+        Assert.Equal(200, lane.Count);
+
+        await first.ChatAsync(new("队伍", "P", "Alpha 120 pt"), 10);
+        Assert.Equal("甲别标记120", Assert.Single(shown).Translation);
+        Assert.Empty(api.Prompts);
+        // Oldest key was NOT refreshed by local callout hit, so inserting key 200 evicts it.
+        Assert.True(lane.Put("key 200", entry));
+        Assert.Null(lane.Get("alpha 120 pt"));
+
+        // Changing only Callouts target at the same revision changes ContentId and invalidates both lanes.
+        first.Memory.Outgoing.Put("旧", new("old", 2, 1, Source.Dictation));
+        var second = new Translator(api.Services, shown.Add, Assert.Fail, default)
+            { Plan = new(resources: CalloutFixtures.Pack(CalloutFixtures.SyntheticCallouts("{actor}记录{val}"))) };
+        second.UseMemory(store);
+        Assert.Equal(first.Plan.Resources.Data.Revision, second.Plan.Resources.Data.Revision);
+        Assert.NotEqual(first.Plan.Resources.ContentId, second.Plan.Resources.ContentId);
+        Assert.Null(second.Memory.Incoming.Get("key 1"));
+        Assert.Null(second.Memory.Outgoing.Get("旧"));
     }
 }

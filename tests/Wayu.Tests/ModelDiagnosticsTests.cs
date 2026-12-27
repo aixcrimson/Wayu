@@ -71,7 +71,7 @@ public class ModelDiagnosticsTests : IDisposable
             : Json(new { choices = new[] { new { message = new { content = "在这里等" } } },
                 usage = new { prompt_tokens = 12, completion_tokens = 3, total_tokens = 15 }, id = "private" }));
         using var http = new HttpClient(handler);
-        var live = new LiveSession(new(), new(Key, client: http), _ => { }, _ => { }, Assert.Fail, default)
+        var live = new LiveSession(new(), new(Key, client: http), _ => { }, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
             { Log = writer.NewSession() };
         await live.Translator.VoiceAsync(new(10, 110, new byte[3244]));
         await live.Translator.ChatAsync(new("队伍", "private-player", "WAIT HERE"), 120);
@@ -99,7 +99,7 @@ public class ModelDiagnosticsTests : IDisposable
             : Json(new { output = new { text = "在这里等" } }));
         using var http = new HttpClient(handler);
         using var presses = new DictationPresses(new FakeClipboard(), default);
-        var live = new LiveSession(new(), new(Key, client: http), _ => { }, _ => { }, Assert.Fail, default)
+        var live = new LiveSession(new(), new(Key, client: http), _ => { }, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
             { Log = writer.NewSession() };
         for (int i = 0; i < 2; i++)
             await live.Translator.DictateAsync(new(10, 110, new byte[3244]), presses.Begin());
@@ -121,7 +121,7 @@ public class ModelDiagnosticsTests : IDisposable
             choices = new[] { new { message = new { content = "等等" } } },
             usage = new { prompt_tokens = -2, completion_tokens = "private", total_tokens = long.MaxValue }
         })));
-        var tx = new Translator(new(Key, client: http), _ => { }, Assert.Fail, default) { Log = writer.NewSession() };
+        var tx = new Translator(new(Key, client: http), _ => { }, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan(), Log = writer.NewSession() };
         await tx.ChatAsync(new("队伍", "private-player", "wait"), 10);
         var entries = Entries();
         Assert.Single(entries, e => e.Code == "message.ready");
@@ -143,7 +143,7 @@ public class ModelDiagnosticsTests : IDisposable
     {
         using var http = new HttpClient(new Stub((_, _) =>
             Task.FromResult(new HttpResponseMessage { Content = new StringContent(payload) })));
-        var tx = new Translator(new(Key, client: http), _ => Assert.Fail(), _ => { }, default) { Log = writer.NewSession() };
+        var tx = new Translator(new(Key, client: http), _ => Assert.Fail(), _ => { }, default) { Plan = PhraseFixtures.CloudOnlyPlan(), Log = writer.NewSession() };
         await tx.ChatAsync(new("队伍", "private-player", "wait"), 10);
         var entries = Entries();
         Assert.Single(entries, e => e.Code == "http.response" && e.Matches("http=200") && e.Matches("request=1"));
@@ -156,7 +156,7 @@ public class ModelDiagnosticsTests : IDisposable
     {
         using var handler = new Stub((_, _) => throw new InvalidOperationException());
         using var http = new HttpClient(handler);
-        var tx = new Translator(new("AKIDprivate", client: http), _ => Assert.Fail(), _ => { }, default) { Log = writer.NewSession() };
+        var tx = new Translator(new("AKIDprivate", client: http), _ => Assert.Fail(), _ => { }, default) { Plan = PhraseFixtures.CloudOnlyPlan(), Log = writer.NewSession() };
         await tx.ChatAsync(new("队伍", "private-player", "wait"), 10);
         var entries = Entries();
         Assert.Equal(0, handler.Calls);
@@ -182,7 +182,7 @@ public class ModelDiagnosticsTests : IDisposable
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests) { Content = new StringContent("private") });
         });
         using var http = new HttpClient(handler);
-        var tx = new Translator(new(Key, client: http), _ => Assert.Fail(), _ => { }, stop.Token) { Log = writer.NewSession() };
+        var tx = new Translator(new(Key, client: http), _ => Assert.Fail(), _ => { }, stop.Token) { Plan = PhraseFixtures.CloudOnlyPlan(), Log = writer.NewSession() };
         await tx.VoiceAsync(new(10, 110, new byte[3244]));
         var entries = Entries();
         Assert.Equal(1, handler.Calls);
@@ -228,7 +228,7 @@ public class ModelDiagnosticsTests : IDisposable
         using var http = new HttpClient(handler);
         List<bool> warnings = [];
         var tx = new Translator(new(Key, client: http), _ => Assert.Fail(), _ => warnings.Add(false), default)
-        { TransientWarning = _ => warnings.Add(true) };
+        { Plan = PhraseFixtures.CloudOnlyPlan(), TransientWarning = _ => warnings.Add(true) };
         await tx.VoiceAsync(new(10, 110, new byte[3244]));
         Assert.Equal(transient, Assert.Single(warnings));
     }
@@ -240,7 +240,7 @@ public class ModelDiagnosticsTests : IDisposable
         using var http = new HttpClient(handler);
         List<bool> warnings = [];
         var tx = new Translator(new(Key, client: http), _ => Assert.Fail(), _ => warnings.Add(false), default)
-        { TransientWarning = _ => warnings.Add(true) };
+        { Plan = PhraseFixtures.CloudOnlyPlan(), TransientWarning = _ => warnings.Add(true) };
         await tx.VoiceAsync(new(10, 110, new byte[3244]));
         Assert.True(Assert.Single(warnings));
     }
@@ -270,7 +270,7 @@ public class ModelDiagnosticsTests : IDisposable
         { Content = new StringContent(payload) }));
         using var http = new HttpClient(handler);
         var tx = new Translator(new(Key, client: http), _ => Assert.Fail(), msg => reported = msg, default)
-        { Log = writer.NewSession() };
+        { Plan = PhraseFixtures.CloudOnlyPlan(), Log = writer.NewSession() };
         await tx.VoiceAsync(new(10, 110, new byte[3244]));
         var entries = Entries();
         Assert.DoesNotContain(entries, e => e.Code == "log.invalid");

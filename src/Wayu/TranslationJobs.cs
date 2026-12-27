@@ -6,8 +6,9 @@ namespace Wayu;
 // Per-session registry. The cache lock makes lookup, admission and ownership
 // changes atomic with completion and with a handoff to the next session.
 internal sealed class TranslationJobs(TranslationMemory.Lru cache, CancellationToken session,
-    ModelTraffic traffic, Func<string, Source, ModelRequest, long, string, Task<string>> fetch)
+    ModelTraffic traffic, Func<IncomingWork, ModelRequest, long, string, Task<string>> fetch)
 {
+    static readonly TranslationKeyComparer KeyComparer = new(StringComparer.OrdinalIgnoreCase);
     const int MaxJobs = 16, MaxWaiters = 16, ChatsPerCorrection = 50;
     internal readonly ModelScheduler.Usage Usage = new();
     ModelScheduler? scheduler;
@@ -21,13 +22,13 @@ internal sealed class TranslationJobs(TranslationMemory.Lru cache, CancellationT
     // A queued job has no request ID and consumes no correction budget. Its
     // followers can change their own readings independently of its owner.
     internal sealed record PendingText(long Request, Lazy<Task<string>> Response);
-    readonly Dictionary<string, PendingText> active = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<TranslationKey, PendingText> active = new(KeyComparer);
     sealed class Group
     {
         internal readonly TaskCompletionSource<PendingText?> Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal int Followers;
     }
-    readonly Dictionary<string, Group> queued = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<TranslationKey, Group> queued = new(KeyComparer);
     int recognizing, waiters, jobsPeak, waitersPeak, jobsDropped, waitersDropped;
     int chatCloudCalls, correctionCloudCalls, joined, cached;
     int Jobs => recognizing + queued.Count + active.Count;
@@ -68,12 +69,12 @@ internal sealed class TranslationJobs(TranslationMemory.Lru cache, CancellationT
     // Under the cache lock. A queued owner changing its reading leaves its
     // reservation to the original readers. Even at capacity, one of them can
     // take over the same key without competing with the owner's new text.
-    void LeaveGroup(string body, Group group, bool joinedJob)
+    void LeaveGroup(TranslationKey key, Group group, bool joinedJob)
     {
         if (!joinedJob) waiters--;
         if (--group.Followers == 0 && group.Ready.Task.IsCompleted &&
-            queued.TryGetValue(body, out var current) && current == group)
-            queued.Remove(body);
+            queued.TryGetValue(key, out var current) && current == group)
+            queued.Remove(key);
     }
 
     internal readonly record struct Choice(Entry? Hit = null, PendingText? Job = null, bool Owner = false,
@@ -93,9 +94,11 @@ internal sealed class TranslationJobs(TranslationMemory.Lru cache, CancellationT
         }
     }
 
-    internal async ValueTask<Choice> SelectAsync(string body, Source source, string trace, long wait,
+    internal async ValueTask<Choice> SelectAsync(IncomingWork workItem, string trace, long wait,
         bool correction, ChatAuthor? author, bool fromSpeech, LogScope log)
     {
+        var key = workItem.Key;
+        var source = workItem.Source;
         Group? retry = null;
         while (true)
         {
@@ -105,20 +108,20 @@ internal sealed class TranslationJobs(TranslationMemory.Lru cache, CancellationT
                 // Transfer an ASR reservation without allowing another caller
                 // to take it between transcription and a new translation.
                 if (fromSpeech) { recognizing--; fromSpeech = false; }
-                if (retry != null) { LeaveGroup(body, retry, false); retry = null; }
+                if (retry != null) { LeaveGroup(key, retry, false); retry = null; }
                 session.ThrowIfCancellationRequested();
-                if (cache.Get(body) is { } hit)
+                if (cache.Get(key) is { } hit)
                 {
                     if (StartReading(author) is { } better) return new(Replacement: better, Wait: wait);
                     cached++;
                     return new(Hit: hit, Wait: wait);
                 }
-                active.TryGetValue(body, out var job);
+                active.TryGetValue(key, out var job);
                 Group? group = null;
-                if (job == null && queued.TryGetValue(body, out group) && group.Ready.Task.IsCompleted)
+                if (job == null && queued.TryGetValue(key, out group) && group.Ready.Task.IsCompleted)
                 {
                     if (correction) return new(Wait: wait, Limit: "models");
-                    queued.Remove(body);
+                    queued.Remove(key);
                     group = null;
                 }
                 if (job != null || group != null)
@@ -148,13 +151,13 @@ internal sealed class TranslationJobs(TranslationMemory.Lru cache, CancellationT
                     if (correction && queued.Count != 0) return new(Wait: wait, Limit: "models");
                     if (Scheduler.TryEnter(session, Usage))
                     {
-                        var immediate = Admit(body, source, trace, wait, correction, author, log);
+                        var immediate = Admit(workItem, trace, wait, correction, author, log);
                         jobsPeak = Math.Max(jobsPeak, Jobs);
                         return immediate;
                     }
                     // A speculative repair may reuse work but never create a backlog.
                     if (correction) return new(Wait: wait, Limit: "models");
-                    queued.Add(body, gate = new());
+                    queued.Add(key, gate = new());
                     jobsPeak = Math.Max(jobsPeak, Jobs);
                 }
             }
@@ -191,8 +194,8 @@ internal sealed class TranslationJobs(TranslationMemory.Lru cache, CancellationT
                 wait += (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 lock (cache)
                 {
-                    choice = Admit(body, source, trace, wait, correction, author, log);
-                    if (choice.Job != null) queued.Remove(body);
+                    choice = Admit(workItem, trace, wait, correction, author, log);
+                    if (choice.Job != null) queued.Remove(key);
                 }
                 return choice;
             }
@@ -213,13 +216,13 @@ internal sealed class TranslationJobs(TranslationMemory.Lru cache, CancellationT
                 }
                 if (follow != null && retry == null)
                 {
-                    lock (cache) LeaveGroup(body, follow, choice.Job != null);
+                    lock (cache) LeaveGroup(key, follow, choice.Job != null);
                 }
                 if (gate != null)
                 {
                     lock (cache)
                     {
-                        if (choice.Job == null && gate.Followers == 0) queued.Remove(body);
+                        if (choice.Job == null && gate.Followers == 0) queued.Remove(key);
                         gate.Ready.TrySetResult(choice.Job);
                     }
                 }
@@ -228,8 +231,10 @@ internal sealed class TranslationJobs(TranslationMemory.Lru cache, CancellationT
     }
 
     // Only the owner transfers a model slot to the shared response.
-    Choice Admit(string body, Source source, string trace, long elapsed, bool correction, ChatAuthor? author, LogScope log)
+    Choice Admit(IncomingWork workItem, string trace, long elapsed, bool correction, ChatAuthor? author, LogScope log)
     {
+        var key = workItem.Key;
+        var source = workItem.Source;
         bool transferred = false;
         try
         {
@@ -248,17 +253,17 @@ internal sealed class TranslationJobs(TranslationMemory.Lru cache, CancellationT
             }
             else if (source == Source.Chat) chatCloudCalls++;
             var request = traffic.Next(log, trace);
-            var job = new PendingText(request.Id, new(() => fetch(body, source, request, elapsed, budget)));
-            active.Add(body, job);
+            var job = new PendingText(request.Id, new(() => fetch(workItem, request, elapsed, budget)));
+            active.Add(key, job);
             transferred = true;
             return new(Job: job, Owner: true, Wait: elapsed);
         }
         finally { if (!transferred) Scheduler.Release(Usage); }
     }
 
-    internal void Complete(string body)
+    internal void Complete(TranslationKey key)
     {
-        lock (cache) active.Remove(body);
+        lock (cache) active.Remove(key);
         Scheduler.Release(Usage);
     }
 }

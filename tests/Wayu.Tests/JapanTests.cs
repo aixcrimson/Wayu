@@ -14,9 +14,9 @@ public partial class VoiceTests
     [InlineData("ナイストライ", "可惜")]
     public void JapaneseDictionaryMatchesWholeTermsOnlyInJapanMode(string line, string target)
     {
-        var japan = new TranslationPlan(new Options { JapanMode = true });
+        var japan = PhraseFixtures.CloudOnlyPlan(new Options { JapanMode = true });
         Assert.Equal((line, target), Assert.Single(japan.Terms.Match(line, false)));
-        Assert.Empty(new TranslationPlan().Terms.Match(line, false));
+        Assert.Empty(PhraseFixtures.CloudOnlyPlan().Terms.Match(line, false));
     }
 
     [Theory]
@@ -29,7 +29,7 @@ public partial class VoiceTests
     [InlineData("NotJettに80入れた", null)]
     public void JapaneseDamageReportsGetLiteralTermsWithoutInferredDamage(string text, string? target)
     {
-        var plan = new TranslationPlan(new Options { JapanMode = true });
+        var plan = PhraseFixtures.CloudOnlyPlan(new Options { JapanMode = true });
         var (prompt, hits) = plan.Compose(text, Source.Voice);
         if (target == null) Assert.Empty(hits);
         else Assert.Contains(hits, hit => hit.Target == target);
@@ -40,7 +40,7 @@ public partial class VoiceTests
     [Fact]
     public void JapaneseModelFormatsUseTheSameInstructionAndDictionary()
     {
-        var plan = new TranslationPlan(new Options { JapanMode = true });
+        var plan = PhraseFixtures.CloudOnlyPlan(new Options { JapanMode = true });
         const string line = "ジェット one HP";
         var domain = plan.Compose(line, Source.Voice, TranslationFormat.QwenMt);
         var plain = plan.Compose(line, Source.Voice);
@@ -59,7 +59,7 @@ public partial class VoiceTests
     {
         var options = new Options { JapanMode = true, TextEnabled = true, TeamVoiceEnabled = true };
         using var http = new HttpClient(new Fake((_, _, _) => throw new InvalidOperationException()));
-        var session = new LiveSession(options, new ModelServices("demo", client: http), _ => Assert.Fail(), _ => {}, Assert.Fail, default)
+        var session = new LiveSession(options, new ModelServices("demo", client: http), _ => Assert.Fail(), _ => {}, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
         {
             CreateOcr = () => throw new InvalidOperationException(),
             FindScreen = _ => throw new InvalidOperationException(),
@@ -90,13 +90,13 @@ public partial class VoiceTests
             return Task.FromResult(Translated(text.EndsWith("等一下") ? "待って！" : "模拟译文。"));
         }));
         var options = new Options { JapanMode = true, TeamVoiceChineseFilter = false };
-        var translator = new LiveSession(options, new("demo", client: http), messages.Add, _ => {}, Assert.Fail, default).Translator;
+        var translator = new LiveSession(options, new("demo", client: http), messages.Add, _ => {}, Assert.Fail, default, PhraseFixtures.CloudOnlyPack).Translator;
         await translator.VoiceAsync(Spoken());
         await translator.VoiceAsync(Spoken());
         await translator.VoiceAsync(Spoken());
         await translator.DictateAsync(Spoken(), presses.Begin());
         await translator.DictateAsync(Spoken(), presses.Begin());
-        var plan = new TranslationPlan(options);
+        var plan = PhraseFixtures.CloudOnlyPlan(options);
         Assert.Equal(new[] {
             plan.Compose("ジェット one HP", Source.Voice).Prompt,
             plan.Compose("two mid", Source.Voice).Prompt,
@@ -127,7 +127,7 @@ public partial class VoiceTests
     [InlineData("<|nospeech|>", ActionKind.Ignore)]
     public void JapanRouting(string text, ActionKind expected)
     {
-        var japan = new TranslationPlan(new Options { JapanMode = true });
+        var japan = PhraseFixtures.CloudOnlyPlan(new Options { JapanMode = true });
         Assert.Equal(expected, Language.ClassifyIncoming(text, Source.Voice, japan, out _, out _, out _));
         Assert.Equal(ActionKind.ShowOriginal,
             Language.ClassifyIncoming("ジェットは A main", Source.Voice, null, out _, out _, out _));
@@ -162,7 +162,7 @@ public partial class VoiceTests
     [Fact]
     public void JapanUsesTheSameNamesForVoiceRecognitionAndBothTranslationDirections()
     {
-        var japan = new TranslationPlan(new Options { JapanMode = true });
+        var japan = PhraseFixtures.CloudOnlyPlan(new Options { JapanMode = true });
         var team = japan.Speech(false);
         Assert.Equal(["ja", "en"], team.Languages!);
         Assert.Contains("ジェット", team.Vocabulary!);
@@ -176,7 +176,7 @@ public partial class VoiceTests
         Assert.Contains("捷风", dictate.Vocabulary!);
         Assert.DoesNotContain("ジェット", dictate.Vocabulary!);
         Assert.Contains(("捷风", "ジェット"), japan.Terms.Match("捷风在中路", true));
-        Assert.Contains(("捷风", "Jett"), new TranslationPlan().Terms.Match("捷风在中路", true));
+        Assert.Contains(("捷风", "Jett"), PhraseFixtures.CloudOnlyPlan().Terms.Match("捷风在中路", true));
     }
 
     [Fact]
@@ -191,8 +191,8 @@ public partial class VoiceTests
               "PersonalTerms": [{ "Chinese": "替代词", "Japanese": "ジェット" }]
             }
             """)!;
-        var plan = new TranslationPlan(options);
-        var expected = new TranslationPlan(new Options { JapanMode = true });
+        var plan = PhraseFixtures.CloudOnlyPlan(options);
+        var expected = PhraseFixtures.CloudOnlyPlan(new Options { JapanMode = true });
         Assert.Equal(expected.Compose("ジェット", Source.Voice).Prompt, plan.Compose("ジェット", Source.Voice).Prompt);
         Assert.Equal(expected.Compose("捷风", Source.Dictation).Prompt, plan.Compose("捷风", Source.Dictation).Prompt);
         Assert.Equal(expected.Speech(false).Context, plan.Speech(false).Context);

@@ -1,14 +1,23 @@
+using System.Collections.Frozen;
 using System.Text;
 using System.Text.RegularExpressions;
 
 namespace Wayu;
 
+internal readonly record struct TermSpan(int Start, int Length, int Row, string Source, string Target);
+internal readonly record struct TermEntry(int Row, string Key, string Source, string Target);
+internal readonly record struct TermAnalysis(string Normalized, IReadOnlyList<TermSpan> Spans,
+    IReadOnlyList<(string Source, string Target)> Hits);
+
 // Rows are category, then the standard name and aliases for zh, en, ja.
-// Only literal matches are supplied to the model. Never rewrite the utterance.
+// Literal matches also protect their original spans from phonetic suggestions.
 internal sealed partial class TermBook
 {
     static string[] Aliases(string[] row, int column) =>
         row[column + 1].Split('、', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+
+    internal static string PreferredTarget(string[] row, int target) =>
+        Aliases(row, target).FirstOrDefault() ?? row[target].Trim();
 
     internal static IEnumerable<string> Names(string[] row, int column) =>
         Aliases(row, column).Prepend(row[column].Trim()).Where(s => s.Length != 0);
@@ -22,10 +31,27 @@ internal sealed partial class TermBook
     readonly Dictionary<char, Entry[]> incoming, outgoing;
     readonly HashSet<string> japanese = new(StringComparer.Ordinal);
 
+    internal TermEntry[] IncomingEntries { get; } = [];
+    internal FrozenSet<string> AllIncomingKeys { get; } = FrozenSet<string>.Empty;
+    internal FrozenSet<string> AmbiguousIncomingKeys { get; } = FrozenSet<string>.Empty;
+    internal Dictionary<char, string[]>? LongAmbiguousKeys { get; }
+    internal bool IncomingOverflow { get; }
+
     internal TermBook(string[][] rows, bool japan)
     {
-        incoming = Index(rows, japan ? [5, 3] : [3], 1);
-        outgoing = Index(rows, [1], japan ? 5 : 3);
+        incoming = Index(rows, japan ? [5, 3] : [3], 1, out var names);
+        outgoing = Index(rows, [1], japan ? 5 : 3, out _);
+        if (!japan)
+        {
+            IncomingOverflow = names.Count > LanguagePack.MaxSpeechWords;
+            if (IncomingOverflow) return;
+            AllIncomingKeys = names.Keys.ToFrozenSet(StringComparer.Ordinal);
+            AmbiguousIncomingKeys = names.Where(x => x.Value == null).Select(x => x.Key).ToFrozenSet(StringComparer.Ordinal);
+            var longer = AmbiguousIncomingKeys.Where(k => k.Count(c => c == ' ') >= 2).ToArray();
+            if (longer.Length > 0) LongAmbiguousKeys = longer.GroupBy(k => k[0]).ToDictionary(g => g.Key, g => g.ToArray());
+            IncomingEntries = names.Values.OfType<Entry>().OrderBy(e => e.Key, StringComparer.Ordinal)
+                .Select(e => new TermEntry(e.Row, e.Key, e.Source, e.Target)).ToArray();
+        }
         if (!japan) return;
         japanese.UnionWith(rows.SelectMany(row => Names(row, 5)).Select(Normalize));
         japanese.ExceptWith(rows.SelectMany(row => Names(row, 1)).Select(Normalize));
@@ -33,12 +59,12 @@ internal sealed partial class TermBook
 
     internal bool JapaneseCall(string text) => japanese.Contains(Normalize(text));
 
-    static Dictionary<char, Entry[]> Index(string[][] rows, int[] columns, int target)
+    static Dictionary<char, Entry[]> Index(string[][] rows, int[] columns, int target, out Dictionary<string, Entry?> unique)
     {
-        var unique = new Dictionary<string, Entry?>(StringComparer.Ordinal);
+        unique = new Dictionary<string, Entry?>(StringComparer.Ordinal);
         for (int i = 0; i < rows.Length; i++)
         {
-            string to = Aliases(rows[i], target).FirstOrDefault() ?? rows[i][target].Trim();
+            string to = PreferredTarget(rows[i], target);
             if (to.Length == 0) continue;
             foreach (var col in columns)
             foreach (var name in Names(rows[i], col))
@@ -54,7 +80,12 @@ internal sealed partial class TermBook
         return unique.Values.OfType<Entry>().GroupBy(e => e.Key[0]).ToDictionary(g => g.Key, g => g.ToArray());
     }
 
-    internal IReadOnlyList<(string Source, string Target)> Match(string raw, bool outgoing)
+    internal IReadOnlyList<(string Source, string Target)> Match(string raw, bool outgoing) =>
+        Scan(raw, outgoing, false).Hits;
+
+    internal TermAnalysis Analyze(string raw, bool outgoing) => Scan(raw, outgoing, true);
+
+    TermAnalysis Scan(string raw, bool outgoing, bool spans)
     {
         string text = Normalize(raw);
         var index = outgoing ? this.outgoing : incoming;
@@ -81,8 +112,10 @@ internal sealed partial class TermBook
             range.Fill(true);
             accepted.Add(hit);
         }
-        return accepted.OrderBy(h => h.Start).DistinctBy(h => h.Entry.Row)
-            .Select(h => (h.Entry.Source, h.Entry.Target)).ToArray();
+        var ordered = accepted.OrderBy(h => h.Start).ToArray();
+        return new(text, spans ? ordered.Select(h => new TermSpan(h.Start, h.Entry.Key.Length, h.Entry.Row,
+            h.Entry.Source, h.Entry.Target)).ToArray() : [], ordered.DistinctBy(h => h.Entry.Row)
+            .Select(h => (h.Entry.Source, h.Entry.Target)).ToArray());
 
         static bool Word(char c) => char.IsAsciiLetterOrDigit(c) || c == '_';
     }

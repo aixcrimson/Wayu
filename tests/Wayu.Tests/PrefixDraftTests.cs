@@ -34,7 +34,7 @@ public sealed class PrefixDraftTests
     {
         using var api = new OfflineChatStub();
         var displayed = new List<Message>();
-        var session = new LiveSession(new(), api.Services, displayed.Add, _ => {}, Assert.Fail, default);
+        var session = new LiveSession(new(), api.Services, displayed.Add, _ => {}, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         var tracker = new ChatTracker();
         foreach (var hint in Hints)
         {
@@ -57,7 +57,7 @@ public sealed class PrefixDraftTests
     {
         using var api = new OfflineChatStub();
         var displayed = new List<Message>();
-        var session = new LiveSession(new(), api.Services, displayed.Add, _ => {}, Assert.Fail, default);
+        var session = new LiveSession(new(), api.Services, displayed.Add, _ => {}, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         var tracker = new ChatTracker();
         var hint = canonical == "队伍" ? ChatHeader.Team : ChatHeader.All;
         void Scan(long at, string text, ChatHeader ink, bool self = false) =>
@@ -79,7 +79,7 @@ public sealed class PrefixDraftTests
         Assert.True(sent.FromSelf);
         Assert.Equal(canonical, ChatLine.NormalizeChannel(sent.Channel!));
         Assert.Equal(1, session.ChatRows);
-        Assert.Equal(new TranslationPlan().Compose("wait: mid", Source.Chat).Prompt, Assert.Single(api.Prompts));
+        Assert.Equal(PhraseFixtures.CloudOnlyPlan().Compose("wait: mid", Source.Chat).Prompt, Assert.Single(api.Prompts));
     }
 
     [Fact]
@@ -91,7 +91,7 @@ public sealed class PrefixDraftTests
         try
         {
             using var log = new LogWriter(directory.FullName) { Detailed = true };
-            var session = new LiveSession(new(), api.Services, displayed.Add, _ => {}, Assert.Fail, default)
+            var session = new LiveSession(new(), api.Services, displayed.Add, _ => {}, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
                 { Log = log.NewSession() };
             var tracker = new ChatTracker();
             OcrRow[] rows = [new("", Ink: new(ChatHeader.System)),
@@ -105,7 +105,7 @@ public sealed class PrefixDraftTests
             Assert.Equal("wait for me", legitimate.Body);
             session.AcceptScan(tracker, rows.Length, parsed, 0);
             Assert.Equal("wait for me", Assert.Single(displayed).Original);
-            Assert.Equal(new TranslationPlan().Compose("wait for me", Source.Chat).Prompt, Assert.Single(api.Prompts));
+            Assert.Equal(PhraseFixtures.CloudOnlyPlan().Compose("wait for me", Source.Chat).Prompt, Assert.Single(api.Prompts));
             Assert.DoesNotContain(log.Recent(), entry => entry.ToString().Contains("DraftSecret") ||
                 entry.ToString().Contains("DraftContinuationSecret"));
         }

@@ -38,7 +38,7 @@ public sealed class ChatCorrectionTests
 
         // Keep all eligible lines visible when testing the tracker's corrections.
         internal Replay(string nickname = "", bool filter = false) => Session = new(new() { ChatNickname = nickname, ChatChineseFilter = filter },
-            Api.Services, m => Timeline.Add(m), _ => { }, Assert.Fail, default) { ChatAuthorChanged = Changed.Add };
+            Api.Services, m => Timeline.Add(m), _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack) { ChatAuthorChanged = Changed.Add };
         internal void Scan(params ChatLine[] rows) =>
             Session.AcceptScan(Tracker, rows.Length, rows, Session.Scans * 220L + 10);
         internal void Frame(params ChatLine[] rows) => Session.ProcessChatScan(Tracker, ref pending,
@@ -612,7 +612,7 @@ public sealed class ChatCorrectionTests
         using var handler = new Deferred(fail, failFirst);
         using var http = new HttpClient(handler);
         ConcurrentQueue<Message> shown = new();
-        var tx = new Translator(new("test", client: http), shown.Enqueue, Assert.Fail, default);
+        var tx = new Translator(new("test", client: http), shown.Enqueue, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         var author = new ChatAuthor("Peer");
         var first = tx.ChatAsync(Read("hell0", 4) with { Author = author }, 20);
         try
@@ -635,7 +635,7 @@ public sealed class ChatCorrectionTests
         using var handler = new Deferred(hold: 4);
         using var http = new HttpClient(handler);
         ConcurrentQueue<Message> shown = new();
-        var tx = new Translator(new("test", client: http), shown.Enqueue, Assert.Fail, default);
+        var tx = new Translator(new("test", client: http), shown.Enqueue, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         var authors = Enumerable.Range(0, 5).Select(i => new ChatAuthor("Peer" + i)).ToArray();
         var tasks = authors.Select((author, i) => tx.ChatAsync(Read(i == 0 ? "hell0" : i < 4 ? $"watch mid {i}" : "walt") with
             { Author = author }, i)).ToArray();
@@ -731,5 +731,181 @@ public sealed class ChatCorrectionTests
         var freshUnknown = Read("hello", sample: 10, name: "Peer", channel: "新标签");
         Assert.Single(tracker.Advance([freshUnknown]));
         Assert.Equal(9, tracker.Count);
+    }
+
+    static LanguagePack Corrections => PhraseFixtures.Pack(["英译中","alpha","甲"], ["英译中","beta","乙"]);
+
+    [Fact]
+    public async Task ReplacementBeforeLocalCommitCountsOnlyTheNewReading()
+    {
+        using var api = new OfflineChatStub();
+        List<Message> shown = [];
+        List<string> errors = [];
+        var tx = new Translator(api.Services, shown.Add, errors.Add, default) { Plan = new(resources: Corrections) };
+        var author = new ChatAuthor("P") { Improved = Read("beta") };
+        await tx.ChatAsync(Read("alpha") with { Author = author }, 42);
+        Assert.Equal("乙", Assert.Single(shown).Translation);
+        Assert.EndsWith("local=1", tx.Summary);
+        Assert.Empty(api.Prompts);
+        Assert.Empty(errors);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task QueuedOwnerCanBecomeLocalBeforePermitsReturn(bool follower)
+    {
+        using var handler = new Deferred(hold: 4);
+        using var http = new HttpClient(handler);
+        ConcurrentQueue<Message> shown = new();
+        ConcurrentQueue<string> errors = new();
+        var tx = new Translator(new("demo", client: http), shown.Enqueue, errors.Enqueue, default) { Plan = new(resources: Corrections) };
+        var tasks = Enumerable.Range(0, 4).Select(i => tx.ChatAsync(Read($"other call {i}"), i)).ToList();
+        var author = new ChatAuthor("P");
+        var owner = tx.ChatAsync(Read("queued body") with { Author = author }, 6);
+        var timeout = TimeSpan.FromSeconds(4);
+        try
+        {
+            if (follower) tasks.Add(tx.ChatAsync(Read("queued body"), 7));
+            Assert.NotNull(author.QueueWait);
+            await tx.CorrectChatAsync(author, Read("alpha"), 9, null).WaitAsync(timeout);
+            await owner.WaitAsync(timeout);
+            Assert.Equal("甲", Assert.Single(shown).Translation);
+            Assert.Equal(4, handler.Calls);
+            Assert.EndsWith("local=1", tx.Summary);
+        }
+        finally { handler.Release.TrySetResult(); }
+        await Task.WhenAll(tasks).WaitAsync(timeout);
+        Assert.Equal(follower ? 5 : 4, handler.Calls);
+        Assert.Equal(tasks.Count + 1, shown.Count);
+        if (follower) Assert.Single(shown, m => m.At == 7 && m.Original == "queued body");
+        Assert.Empty(errors);
+        Assert.Contains("jobs=0", tx.SchedulerSummary);
+        Assert.Contains("waiters=0", tx.SchedulerSummary);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LocalRepairWinsAgainstCompletedOrInFlightCloudAndLeavesBudgetFree(bool inFlight)
+    {
+        var folder = System.IO.Directory.CreateTempSubdirectory();
+        try
+        {
+            using var writer = new LogWriter(folder.FullName) { Detailed = true };
+            using var handler = new Deferred(hold: inFlight ? 1 : 0);
+            using var http = new HttpClient(handler);
+            ConcurrentQueue<Message> shown = new();
+            ConcurrentQueue<string> errors = new();
+            var tx = new Translator(new("demo", client: http), shown.Enqueue, errors.Enqueue, default)
+                { Plan = new(resources: Corrections), Log = writer.NewSession() };
+            var author = new ChatAuthor("P");
+            var first = tx.ChatAsync(Read("old reading") with { Author = author }, 42);
+            var timeout = TimeSpan.FromSeconds(4);
+            List<ChatAuthor> refreshed = [];
+            try
+            {
+                if (!inFlight) await first.WaitAsync(timeout);
+                Assert.Equal(1, handler.Calls);
+                Assert.Contains("chatCloud=1 correctionCloud=0", tx.Summary);
+                await tx.CorrectChatAsync(author, Read("alpha"), 1, refreshed.Add).WaitAsync(timeout);
+                Assert.Equal(inFlight ? 0 : 1, refreshed.Count);
+                if (!inFlight) Assert.Same(author, refreshed[0]);
+                Assert.Contains("chatCloud=1 correctionCloud=0", tx.Summary);
+                Assert.Equal("甲", author.Revision!.Translation);
+            }
+            finally { handler.Release.TrySetResult(); }
+            await first.WaitAsync(timeout);
+            Assert.Equal((1L, 42L, "甲"), (author.Revision!.Id, author.Revision.At, author.Revision.Translation));
+            Assert.Equal(inFlight ? "甲" : "初译", Assert.Single(shown).Translation);
+            Assert.Contains("ready=1", tx.Summary);
+            var events = writer.Recent();
+            var entry = Assert.Single(events, e => e.Code == (inFlight ? "message.ready" : "caption.corrected") && e.Matches("route=local"));
+            Assert.DoesNotContain("request", entry.Fields);
+            if (inFlight) Assert.Single(events, e => e.Code == "translation.superseded" && e.Matches("route=cloud"));
+
+            var next = new ChatAuthor("Q");
+            await tx.ChatAsync(Read("beta") with { Author = next }, 51);
+            await tx.CorrectChatAsync(next, Read("new reading"), 3, refreshed.Add).WaitAsync(timeout);
+            Assert.Equal((2L, 51L, "改译"), (next.Revision!.Id, next.Revision.At, next.Revision.Translation));
+            Assert.Contains("chatCloud=1 correctionCloud=1", tx.Summary);
+            var last = new ChatAuthor("R");
+            await tx.ChatAsync(Read("beta") with { Author = last }, 52);
+            await tx.CorrectChatAsync(last, Read("deferred body"), 4, refreshed.Add).WaitAsync(timeout);
+            Assert.Null(last.Revision);
+            Assert.Equal("乙", shown.Last().Translation);
+            Assert.Single(writer.Recent(), e => e.Code == "correction.deferred");
+            Assert.Equal(2, handler.Calls);
+            Assert.Empty(errors);
+        }
+        finally { folder.Delete(true); }
+    }
+
+    [Fact]
+    public void TrackerDigitRereadBoundariesAndCalloutPostDeliveryCorrection()
+    {
+        // Real ChatTracker boundaries: single-letter typo in entity is BetterBody=true,
+        // digit/letter confusion or number change stays BetterBody=false.
+        Assert.True(ChatTracker.BetterBody(Read("alphx 120 pt", weak: 4, sample: 1), Read("alpha 120 pt", sample: 2)));
+        Assert.False(ChatTracker.BetterBody(Read("alpha l20", weak: 6, sample: 1), Read("alpha 120", sample: 2)));
+        Assert.False(ChatTracker.BetterBody(Read("alpha 120 pt", weak: 7, sample: 1), Read("alpha 150 pt", sample: 2)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CalloutCorrectionSparesQuotaAndSupersedesInFlightCloud(bool inFlight)
+    {
+        var timeout = TimeSpan.FromSeconds(5);
+        var folder = System.IO.Directory.CreateTempSubdirectory("WayuCalloutCorrect-");
+        try
+        {
+            using var writer = new LogWriter(folder.FullName) { Detailed = true };
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int cloudCalls = 0;
+            using var http = new HttpClient(new StubMessageHandler(async _ =>
+            {
+                Interlocked.Increment(ref cloudCalls);
+                started.TrySetResult();
+                if (inFlight) await gate.Task;
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = JsonContent.Create(new { choices = new[] { new { message = new { content = "初译" } } } })
+                };
+            }));
+            List<Message> shown = [];
+            List<ChatAuthor> refreshed = [];
+            var tx = new Translator(new("test", client: http), shown.Add, Assert.Fail, default)
+            {
+                Plan = new(resources: CalloutFixtures.Pack()),
+                Log = writer.NewSession()
+            };
+            var author = new ChatAuthor("P");
+            var first = tx.ChatAsync(Read("alphx 120 pt") with { Author = author }, 42);
+            try
+            {
+                await started.Task.WaitAsync(timeout);
+                if (!inFlight) await first.WaitAsync(timeout);
+                await tx.CorrectChatAsync(author, Read("Alpha 120 pt"), 1, refreshed.Add).WaitAsync(timeout);
+                Assert.Equal(inFlight ? 0 : 1, refreshed.Count);
+                Assert.Contains("chatCloud=1 correctionCloud=0", tx.Summary);
+                Assert.Equal("甲别标记120", author.Revision!.Translation);
+            }
+            finally { gate.TrySetResult(); }
+            await first.WaitAsync(timeout);
+            Assert.Equal((1L, 42L, "甲别标记120"), (author.Revision!.Id, author.Revision.At, author.Revision.Translation));
+            Assert.Equal(inFlight ? "甲别标记120" : "初译", Assert.Single(shown).Translation);
+            var events = writer.Recent();
+            Assert.Single(events, e => e.Code == (inFlight ? "message.ready" : "caption.corrected") && e.Matches("route=local"));
+            if (inFlight) Assert.Single(events, e => e.Code == "translation.superseded" && e.Matches("route=cloud"));
+            Assert.Equal(1, cloudCalls);
+        }
+        finally { folder.Delete(true); }
+    }
+
+    sealed class StubMessageHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> send) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => send(request);
     }
 }

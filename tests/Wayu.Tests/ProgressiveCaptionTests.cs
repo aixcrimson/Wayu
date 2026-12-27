@@ -49,6 +49,7 @@ public sealed class ProgressiveCaptionTests
         List<Message> pending = [], final = [];
         var tx = new Translator(new("demo", client: http), final.Add, Assert.Fail, default)
         {
+            Plan = PhraseFixtures.CloudOnlyPlan(),
             ShowPending = pending.Add
         };
 
@@ -94,6 +95,7 @@ public sealed class ProgressiveCaptionTests
         List<string> warnings = [];
         var tx = new Translator(new("demo", client: http), final.Add, warnings.Add, default)
         {
+            Plan = PhraseFixtures.CloudOnlyPlan(),
             ShowPending = pending.Add
         };
 
@@ -130,6 +132,7 @@ public sealed class ProgressiveCaptionTests
         List<Message> pending = [], final = [];
         var tx = new Translator(new("demo", client: http), final.Add, Assert.Fail, default)
         {
+            Plan = PhraseFixtures.CloudOnlyPlan(),
             ShowPending = pending.Add
         };
         using var presses = new DictationPresses(new StubClipboard(), default);
@@ -266,7 +269,7 @@ public partial class WindowsTests
             Assert.Null(window.Preview.Reply);
 
             // 5. Partial render logging passes metadata validation without log.invalid.
-            var session = new LiveSession(options, new ModelServices("demo"), _ => { }, _ => { }, _ => { }, default)
+            var session = new LiveSession(options, new ModelServices("demo"), _ => { }, _ => { }, _ => { }, default, PhraseFixtures.CloudOnlyPack)
             {
                 Log = writer.NewSession()
             };

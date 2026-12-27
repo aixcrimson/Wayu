@@ -4,6 +4,11 @@ using Entry = Wayu.TranslationMemory.Entry;
 
 namespace Wayu;
 
+internal readonly record struct IncomingWork(string Body, Source Source, VoiceTerms? Terms = null)
+{
+    internal TranslationKey Key => new(Body, Terms?.Block);
+}
+
 public sealed partial class Translator
 {
     readonly ModelTraffic traffic = new();
@@ -78,34 +83,47 @@ public sealed partial class Translator
         }
     }
 
+    internal Action? BeforeVoiceTerms { get; set; }
+
+    IncomingWork PrepareIncoming(string body, Source source, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (source != Source.Voice || Plan.Japan || services.Translation.IncomingHintFormat is not { } format)
+            return new(body, source);
+        BeforeVoiceTerms?.Invoke();
+        ct.ThrowIfCancellationRequested();
+        return new(body, source, Plan.PrepareVoiceTerms(body, format, ct));
+    }
+
     internal async Task<(string? Text, string Route)> IncomingAsync(string body, Source source,
         string trace, long wait, bool correction)
     {
         if (!services.Translation.Configured)
             throw new HubException("请在「模型配置」中设置翻译服务。", reason: "missing_key");
-        var choice = await jobs.SelectAsync(body, source, trace, wait, correction, null, false, Log);
+        var workItem = PrepareIncoming(body, source, session);
+        var choice = await jobs.SelectAsync(workItem, trace, wait, correction, null, false, Log);
         return (await ResolveIncomingAsync(choice, source, trace), choice.Route);
     }
 
-    async Task<string> FetchIncomingAsync(string body, Source source, ModelRequest request, long wait, string budget)
+    async Task<string> FetchIncomingAsync(IncomingWork workItem, ModelRequest request, long wait, string budget)
     {
         var lane = Memory.Incoming;
-        using var exit = TrackCancellation(source, session);
+        using var exit = TrackCancellation(workItem.Source, session);
         try
         {
             session.ThrowIfCancellationRequested();
-            string text = await TranslateCloudAsync(body, source, request, wait, session, budget);
+            string text = await TranslateCloudAsync(workItem.Body, workItem.Source, request, wait, session, budget, workItem.Terms);
             lock (lane)
             {
                 session.ThrowIfCancellationRequested();
-                if (lane.Put(body, new(text, request.Id, Log.Session, source))) inEvicted++;
+                if (lane.Put(workItem.Key, new(text, request.Id, Log.Session, workItem.Source))) inEvicted++;
                 inPeak = Math.Max(inPeak, lane.Count);
             }
             return text;
         }
         finally
         {
-            jobs.Complete(body);
+            jobs.Complete(workItem.Key);
         }
     }
 
@@ -125,7 +143,7 @@ public sealed partial class Translator
     }
 
     async Task<string> TranslateCloudAsync(string body, Source source, ModelRequest request, long wait, CancellationToken ct,
-        string budget = "")
+        string budget = "", VoiceTerms? voiceTerms = null)
     {
         string trace = request.Fields;
         Log.Info("translation.start", $"{trace} queueMs={wait}{budget}");
@@ -134,9 +152,15 @@ public sealed partial class Translator
         Diagnostics?.TranslationStarted(source);
         Diagnostics?[source].CloudQueue.Add(wait);
         string translation = await services.Translation.TranslateAsync(body, ct, plan: Plan, source: source,
-            prepared: (hits, size, structured) => Log.Info("translation.request",
-                $"{trace} model={services.Translation.DiagnosticModel} hits={hits} promptChars={size} structured={structured} ms={timer.ElapsedMilliseconds}"),
-            diagnostics: request);
+            prepared: (hits, size, structured) =>
+            {
+                int phoneticHits = voiceTerms?.Count ?? 0;
+                if (phoneticHits > 0 && Diagnostics != null)
+                    Interlocked.Increment(ref Diagnostics[source].Phonetic);
+                Log.Info("translation.request",
+                $"{trace} model={services.Translation.DiagnosticModel} hits={hits} promptChars={size} structured={structured} ms={timer.ElapsedMilliseconds} phoneticHits={phoneticHits}");
+            },
+            diagnostics: request, voiceTerms: voiceTerms);
         long elapsed = timer.ElapsedMilliseconds;
         Interlocked.Exchange(ref mtMs, elapsed);
         Diagnostics?.TranslationFinished(source, elapsed);

@@ -2,13 +2,29 @@ using System.Diagnostics;
 
 namespace Wayu;
 
-public sealed class LiveSession(Options settings, ModelServices services, Action<Message> show,
-    Action<string> status, Action<string> warn, CancellationToken stop)
+public sealed class LiveSession
 {
-    public Translator Translator { get; } = new(services, show, warn, stop)
+    readonly Options settings;
+    readonly Action<string> status;
+    readonly Action<string> warn;
+    readonly CancellationToken stop;
+    public Translator Translator { get; }
+    volatile CancellationTokenSource? directSend;
+
+    public LiveSession(Options settings, ModelServices services, Action<Message> show,
+        Action<string> status, Action<string> warn, CancellationToken stop)
+        : this(settings, services, show, status, warn, stop, null) { }
+
+    internal LiveSession(Options settings, ModelServices services, Action<Message> show,
+        Action<string> status, Action<string> warn, CancellationToken stop, LanguagePack? resources)
     {
-        Plan = new(settings)
-    };
+        this.settings = settings;
+        this.status = status;
+        this.warn = warn;
+        this.stop = stop;
+        directSend = settings.CanDirectSend ? new() : null;
+        Translator = new(services, show, warn, stop) { Plan = new(settings, resources) };
+    }
     internal LogScope Log { get => Translator.Log; init => Translator.Log = value; }
     public long OcrMs { get; private set; }
     public int Scans { get; private set; }
@@ -277,7 +293,6 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
     internal bool ReadsVoice => ReadsCable || ReadsMicrophone;
     // Each temporary activation owns only the key sequence. Revoking it must
     // leave recognition, the bilingual reply and clipboard copy intact.
-    volatile CancellationTokenSource? directSend = settings.CanDirectSend ? new() : null;
     internal CancellationToken DirectSendToken => directSend?.Token ?? new(canceled: true);
     internal bool DirectSendEnabled
     {
@@ -477,7 +492,7 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         started = Environment.TickCount64;
         var plan = Translator.Plan;
         var data = plan.Resources.Data;
-        string resource = $"pack={plan.State} revision={data.Revision} feishu={data.Feishu} japan={plan.Japan} terms={data.Rows.Length}";
+        string resource = $"pack={plan.State} revision={data.Revision} feishu={data.Feishu} japan={plan.Japan} terms={data.Rows.Length} phrases={data.Phrases?.Length ?? 0} callouts={plan.Resources.Callouts.RuleCount}";
         if (plan.State is "builtin" or "updated") Log.Info("language.loaded", resource);
         else Log.Warn("language.fallback", resource);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop);

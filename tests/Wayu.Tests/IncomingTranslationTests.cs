@@ -42,7 +42,7 @@ public class IncomingTranslationTests : IDisposable
         using var handler = new DeferredFirst();
         using var http = new HttpClient(handler);
         ConcurrentQueue<Message> shown = new();
-        var live = new LiveSession(new(), new("test", client: http), shown.Enqueue, _ => { }, Assert.Fail, default)
+        var live = new LiveSession(new(), new("test", client: http), shown.Enqueue, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
             { Log = writer.NewSession() };
         var tx = live.Translator;
         Task Send(string body, int i) => tx.ChatAsync(new("队伍", $"Peer{i}", body), i);
@@ -84,7 +84,7 @@ public class IncomingTranslationTests : IDisposable
         using var handler = new DeferredFirst(hold: 4);
         using var http = new HttpClient(handler);
         ConcurrentQueue<Message> shown = new();
-        var tx = new Translator(new("test", client: http), shown.Enqueue, Assert.Fail, default);
+        var tx = new Translator(new("test", client: http), shown.Enqueue, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         var active = Enumerable.Range(1, 4).Select(i =>
             tx.ChatAsync(new("队伍", "peer", $"watch site {i}"), i)).ToList();
         var leader = new ChatAuthor("First");
@@ -111,7 +111,7 @@ public class IncomingTranslationTests : IDisposable
         using var handler = new DeferredFirst(hold: 4);
         using var http = new HttpClient(handler);
         ConcurrentQueue<Message> shown = new();
-        var tx = new Translator(new("test", client: http), shown.Enqueue, Assert.Fail, default);
+        var tx = new Translator(new("test", client: http), shown.Enqueue, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         tx.Memory.Incoming.Put("rotate", new("转点", 1, 0, Source.Chat));
         var slow = Enumerable.Range(0, 4).Select(i =>
             tx.ChatAsync(new("队伍", "Peer", $"hold {i}"), i)).ToArray();
@@ -145,7 +145,7 @@ public class IncomingTranslationTests : IDisposable
         using var http = new HttpClient(handler);
         using var stop = new CancellationTokenSource();
         ConcurrentQueue<Message> shown = new();
-        var tx = new Translator(new("test", client: http), shown.Enqueue, Assert.Fail, stop.Token);
+        var tx = new Translator(new("test", client: http), shown.Enqueue, Assert.Fail, stop.Token) { Plan = PhraseFixtures.CloudOnlyPlan() };
         tx.Memory.Incoming.Put("move", new("走", 9, 1, Source.Voice));
         var authors = Enumerable.Range(1, 4).Select(i => new ChatAuthor($"Peer{i}")).ToArray();
         var work = authors.Select((a, i) => tx.ChatAsync(new("队伍", a.Name, $"hold site {i}")
@@ -170,7 +170,7 @@ public class IncomingTranslationTests : IDisposable
     public async Task HotPhrasesSurviveMultipleCapacityBoundariesWithoutGrowingTheTable()
     {
         using var api = new OfflineChatStub();
-        var tx = new Translator(api.Services, _ => { }, Assert.Fail, default);
+        var tx = new Translator(api.Services, _ => { }, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         for (int i = 0; i < 400; i++)
         {
             await tx.ChatAsync(new("队伍", "Peer", $"rotate alpha {i}"), i);
@@ -189,7 +189,7 @@ public class IncomingTranslationTests : IDisposable
         using var handler = new DeferredFirst();
         using var http = new HttpClient(handler);
         ConcurrentQueue<Message> shown = new();
-        var live = new LiveSession(new(), new("test", client: http), shown.Enqueue, _ => { }, Assert.Fail, default)
+        var live = new LiveSession(new(), new("test", client: http), shown.Enqueue, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
             { Log = writer.NewSession() };
         var tx = live.Translator;
         var team = tx.ChatAsync(new("队伍", "我", "wait here"), 10);
@@ -237,7 +237,7 @@ public class IncomingTranslationTests : IDisposable
         using var writer = new LogWriter(folder.FullName);
         using var handler = new DeferredFirst(HttpStatusCode.TooManyRequests);
         using var http = new HttpClient(handler);
-        var tx = new Translator(new("test", client: http), _ => Assert.Fail(), Assert.Fail, default) { Log = writer.NewSession() };
+        var tx = new Translator(new("test", client: http), _ => Assert.Fail(), Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan(), Log = writer.NewSession() };
         var correction = tx.IncomingAsync("wait here", Source.Chat, "msg=1", 0, true);
         await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
         var normal = tx.IncomingAsync("WAIT HERE", Source.Chat, "msg=2", 0, false);
@@ -271,7 +271,7 @@ public class IncomingTranslationTests : IDisposable
     {
         using var writer = new LogWriter(folder.FullName);
         using var api = new OfflineChatStub();
-        var tx = new Translator(api.Services, _ => Assert.Fail(), Assert.Fail, default) { Log = writer.NewSession() };
+        var tx = new Translator(api.Services, _ => Assert.Fail(), Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan(), Log = writer.NewSession() };
         async Task<string?> Repair(int i) =>
             (await tx.IncomingAsync($"repair {i}", Source.Chat, "msg=1 revision=1", 0, true)).Text;
         void CheckDenial(int count) => Assert.Single(writer.Recent(), e => e.Code == "correction.deferred" &&
@@ -310,7 +310,7 @@ public class IncomingTranslationTests : IDisposable
         using var writer = new LogWriter(folder.FullName);
         using var handler = new DeferredFirst(hold: 4);
         using var http = new HttpClient(handler);
-        var tx = new Translator(new("test", client: http), _ => { }, Assert.Fail, default) { Log = writer.NewSession() };
+        var tx = new Translator(new("test", client: http), _ => { }, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan(), Log = writer.NewSession() };
         var authors = Enumerable.Range(1, 5).Select(i => new ChatAuthor("PrivateName" + i)).ToArray();
         var tasks = authors.Select((a, i) => tx.ChatAsync(new("队伍", a.Name, i == 0 ? "wait" : i < 4 ? $"watch mid {i}" : "hidden candidate")
             { Author = a }, i, i + 1)).ToArray();
@@ -342,7 +342,7 @@ public class IncomingTranslationTests : IDisposable
         using var writer = new LogWriter(folder.FullName);
         using var handler = new DeferredFirst(status);
         using var http = new HttpClient(handler);
-        var tx = new Translator(new("test", client: http), _ => { }, Assert.Fail, default) { Log = writer.NewSession() };
+        var tx = new Translator(new("test", client: http), _ => { }, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan(), Log = writer.NewSession() };
         var author = new ChatAuthor("PrivateName");
         var original = tx.ChatAsync(new("队伍", author.Name, "hell0") { Author = author }, 10);
         try
@@ -371,7 +371,7 @@ public class IncomingTranslationTests : IDisposable
         handler.Release.SetResult();
         using var http = new HttpClient(handler);
         var tx = new Translator(new("test", client: http), _ => { }, Assert.Fail, default)
-            { Log = writer.NewSession(), Plan = new(new Options { ChatChineseFilter = false }) };
+            { Log = writer.NewSession(), Plan = PhraseFixtures.CloudOnlyPlan(new Options { ChatChineseFilter = false }) };
         var author = new ChatAuthor("PrivateName");
         await tx.ChatAsync(new("队伍", author.Name, "收到") { Author = author }, 10);
         await tx.CorrectChatAsync(author, new("队伍", author.Name, "wait here"), 2, null);

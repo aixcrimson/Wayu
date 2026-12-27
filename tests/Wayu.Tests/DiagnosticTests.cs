@@ -8,6 +8,35 @@ namespace Wayu.Tests;
 
 public sealed class DiagnosticTests : IDisposable
 {
+    [Theory]
+    [InlineData("local=-1")]
+    [InlineData("local=1.2")]
+    [InlineData("phrases=-1")]
+    [InlineData("phrases=0.5")]
+    [InlineData("localPermille=-1")]
+    [InlineData("localPermille=2.4")]
+    [InlineData("route=unreviewed")]
+    [InlineData("kind=unknown")]
+    [InlineData("callouts=-1")]
+    [InlineData("callouts=1.5")]
+    public void LocalFieldsAreAllowlisted(string fields)
+    {
+        Assert.Equal("log.invalid", LogEntry.Create("test", 1, "INFO", "session.source", fields).Code);
+    }
+
+    [Fact]
+    public void ValidLocalAndFallbackFieldsPassAllowlist()
+    {
+        Assert.Equal("language.fallback", LogEntry.Create("test", 1, "WARN", "language.fallback",
+            "pack=invalid revision=1 feishu=1 japan=False terms=1 phrases=2 callouts=0").Code);
+        Assert.Equal("translation.local", LogEntry.Create("test", 1, "DEBUG", "translation.local",
+            "msg=1 source=Chat kind=callout queueMs=0").Code);
+        Assert.Equal("message.ready", LogEntry.Create("test", 1, "INFO", "message.ready",
+            "msg=1 source=Chat route=local queueMs=0 totalMs=0 prepareMs=0").Code);
+        Assert.Equal("session.source", LogEntry.Create("test", 1, "INFO", "session.source",
+            "source=Chat local=1 localPermille=1000 callouts=1").Code);
+    }
+
     readonly DirectoryInfo folder = Directory.CreateTempSubdirectory("WayuTests-");
     string Latest => Path.Combine(folder.FullName, "wayu.log");
 
@@ -21,7 +50,7 @@ public sealed class DiagnosticTests : IDisposable
     public async Task ChineseFilterRecordsTheDecisionAndSkipWithoutPublishingChatText()
     {
         using var writer = new LogWriter(folder.FullName);
-        var tx = new Translator(new(""), _ => Assert.Fail(), Assert.Fail, default) { Log = writer.NewSession() };
+        var tx = new Translator(new(""), _ => Assert.Fail(), Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan(), Log = writer.NewSession() };
         await tx.ChatAsync(new("队伍", "测试队员", "先别 peek"), 10);
         var entries = writer.Recent();
         Assert.Contains(entries, e => e.Code == "language.decision" && e.Matches("reason=minority"));
@@ -97,7 +126,7 @@ public sealed class DiagnosticTests : IDisposable
         {
             var log = writer.NewSession();
             using var api = new OfflineChatStub();
-            var translator = new Translator(api.Services, result.Add, Assert.Fail, default) { Log = log };
+            var translator = new Translator(api.Services, result.Add, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan(), Log = log };
             for (int i = 0; i < 1500; ++i) log.Info("test.write");
             await translator.ChatAsync(new("队伍", "A", "go B"), 1);
         }
@@ -180,7 +209,7 @@ public sealed class DiagnosticTests : IDisposable
     public async Task MissingTextModelIsIdentifiableWithoutSavingThePath()
     {
         using var writer = new LogWriter(folder.FullName);
-        var session = new LiveSession(new(), new(""), _ => Assert.Fail(), _ => { }, Assert.Fail, default)
+        var session = new LiveSession(new(), new(""), _ => Assert.Fail(), _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
         {
             Log = writer.NewSession(),
             CreateOcr = () => throw new FileNotFoundException("private model path")
@@ -262,7 +291,7 @@ public sealed class DiagnosticTests : IDisposable
     {
         using var writer = new LogWriter(folder.FullName) { Detailed = true };
         using var api = new OfflineChatStub();
-        var session = new LiveSession(new() { ChatNickname = "PrivatePlayer" }, api.Services, _ => {}, _ => {}, Assert.Fail, default)
+        var session = new LiveSession(new() { ChatNickname = "PrivatePlayer" }, api.Services, _ => {}, _ => {}, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
             { Log = writer.NewSession() };
         var tracker = new ChatTracker();
         LiveSession.PendingChat? pending = null;
@@ -304,7 +333,7 @@ public sealed class DiagnosticTests : IDisposable
     {
         using var writer = new LogWriter(folder.FullName);
         using var api = new OfflineChatStub();
-        var session = new LiveSession(new(), api.Services, _ => {}, _ => {}, Assert.Fail, default)
+        var session = new LiveSession(new(), api.Services, _ => {}, _ => {}, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
             { Log = writer.NewSession() };
         var tracker = new ChatTracker();
         var anchor = new ChatLine("队伍", "AnchorPlayer", "hidden history");
@@ -350,7 +379,7 @@ public sealed class DiagnosticTests : IDisposable
     public void DetailedScansDistinguishReopenedHistoryAndChangedTails()
     {
         using var writer = new LogWriter(folder.FullName);
-        var session = new LiveSession(new(), new(""), _ => { }, _ => { }, _ => { }, default)
+        var session = new LiveSession(new(), new(""), _ => { }, _ => { }, _ => { }, default, PhraseFixtures.CloudOnlyPack)
             { Log = writer.NewSession() };
         var tracker = new ChatTracker();
         var a = new ChatLine("队伍", "private", "go B");
@@ -390,7 +419,7 @@ public sealed class DiagnosticTests : IDisposable
         var log = writer.NewSession();
         using var api = new OfflineChatStub();
         List<Message> messages = [];
-        var session = new LiveSession(new() { ChatChineseFilter = false }, api.Services, messages.Add, _ => {}, Assert.Fail, default)
+        var session = new LiveSession(new() { ChatChineseFilter = false }, api.Services, messages.Add, _ => {}, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
             { Log = log };
         var parsed = ChatParser.Parse(new OcrRow[] {
             new("", Ink: new(ChatHeader.Broadcast)),
@@ -419,7 +448,7 @@ public sealed class DiagnosticTests : IDisposable
         using var writer = new LogWriter(folder.FullName) { Detailed = true };
         using var api = new OfflineChatStub();
         var displayed = new List<Message>();
-        var session = new LiveSession(new(), api.Services, displayed.Add, _ => {}, Assert.Fail, default)
+        var session = new LiveSession(new(), api.Services, displayed.Add, _ => {}, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
             {Log = writer.NewSession()};
         var tracker = new ChatTracker();
         var excluded = ChatParser.Parse(["(系統) 我: hidden system", "(廣播) PrivatePlayer: hidden broadcast", "(群組) PrivatePlayer: hidden party"]);
@@ -451,7 +480,7 @@ public sealed class DiagnosticTests : IDisposable
         using var writer = new LogWriter(folder.FullName);
         using var api = new OfflineChatStub();
         List<Message> messages=[];
-        var session=new LiveSession(new() { ChatChineseFilter = false },api.Services,messages.Add,_=>{},Assert.Fail,default)
+        var session=new LiveSession(new() { ChatChineseFilter = false },api.Services,messages.Add,_=>{},Assert.Fail,default, PhraseFixtures.CloudOnlyPack)
             {Log=writer.NewSession()};
         var tracker=new ChatTracker();
         string[] raw=["(队伍) P: wait", "(队伍) P: 111", "(队伍) P: 好的",
@@ -476,7 +505,7 @@ public sealed class DiagnosticTests : IDisposable
         Assert.Contains(writer.Recent(), e => e.Code == "message.ready" && e.Matches("對面在繞後"));
         Assert.Equal(2,writer.Recent().Count(e=>e.Code=="message.ready" && e.Matches("route=cloud")));
         Assert.Equal(2,session.Translator.Stats.Calls);
-        var plan = new TranslationPlan();
+        var plan = PhraseFixtures.CloudOnlyPlan();
         Assert.Equal(new[]
         {
             plan.Compose("wait", Source.Chat).Prompt,
@@ -491,7 +520,7 @@ public sealed class DiagnosticTests : IDisposable
         using var api = new OfflineChatStub();
         List<Message> displayed = [];
         var translator = new Translator(api.Services, displayed.Add, Assert.Fail, default)
-            { Log = writer.NewSession() };
+            { Plan = PhraseFixtures.CloudOnlyPlan(), Log = writer.NewSession() };
 
         await translator.ChatAsync(new("Team", "PrivatePlayer", "等 Jett"), 1);
         await translator.ChatAsync(new("Team", "PrivatePlayer", "等 Jett now!"), 2);
@@ -517,7 +546,7 @@ public sealed class DiagnosticTests : IDisposable
         }
         Assert.Contains(entries, e => e.Code == "message.format" && e.Matches("cleaned=False") && e.Matches("msg=2"));
         Assert.Contains(entries, e => e.Code == "message.ready" && e.Matches("等 Jett now!"));
-        string instruction = new TranslationPlan().Instruction(Source.Chat);
+        string instruction = PhraseFixtures.CloudOnlyPlan().Instruction(Source.Chat);
         Assert.DoesNotContain(entries, e => e.Code == "log.invalid" || e.ToString().Contains(instruction)
             || e.ToString().Contains("捷风") || e.ToString().Contains("PrivatePlayer"));
     }
@@ -528,7 +557,7 @@ public sealed class DiagnosticTests : IDisposable
         using var writer = new LogWriter(folder.FullName) { Detailed = true };
         using var api = new OfflineChatStub();
         var displayed = new List<Message>();
-        var session = new LiveSession(new() { ChatNickname = "private", ChatChineseFilter = false }, api.Services, displayed.Add, _ => { }, Assert.Fail, default)
+        var session = new LiveSession(new() { ChatNickname = "private", ChatChineseFilter = false }, api.Services, displayed.Add, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
             { Log = writer.NewSession() };
         using var frame = new SKBitmap(64, 48, SKColorType.Bgra8888, SKAlphaType.Opaque);
         frame.Erase(SKColors.Black);
@@ -573,7 +602,7 @@ public sealed class DiagnosticTests : IDisposable
         using var writer = new LogWriter(folder.FullName) { Detailed = true };
         using var api = new OfflineChatStub();
         var shown = new List<Message>();
-        var session = new LiveSession(new(), api.Services, shown.Add, _ => { }, Assert.Fail, default)
+        var session = new LiveSession(new(), api.Services, shown.Add, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
             { Log = writer.NewSession() };
         var tracker = new ChatTracker();
         void Scan(string text, long sample)
@@ -608,7 +637,7 @@ public sealed class DiagnosticTests : IDisposable
         using var stop = new CancellationTokenSource();
         using var http = new HttpClient(new Slow());
         var tx = new Translator(new("private", client: http), _ => Assert.Fail(), Assert.Fail, stop.Token)
-            { Log = writer.NewSession() };
+            { Plan = PhraseFixtures.CloudOnlyPlan(), Log = writer.NewSession() };
         var team = tx.ChatAsync(new("队伍", "我", "wait here"), 10);
         var all = tx.ChatAsync(new("全体", "我", "WAIT HERE"), 20);
         stop.Cancel();
@@ -629,7 +658,7 @@ public sealed class DiagnosticTests : IDisposable
         using var writer = new LogWriter(folder.FullName);
         using var stop = new CancellationTokenSource();
         using var http = new HttpClient(new Slow());
-        var session = new LiveSession(new(), new("private", client: http), _ => Assert.Fail(), _ => { }, _ => { }, stop.Token)
+        var session = new LiveSession(new(), new("private", client: http), _ => Assert.Fail(), _ => { }, _ => { }, stop.Token, PhraseFixtures.CloudOnlyPack)
             { Log = writer.NewSession() };
         var tasks = Enumerable.Range(1, 17).Select(i =>
             session.Translator.ChatAsync(new("Team", "private", $"please wait a minute {i}"), i)).ToArray();
@@ -673,7 +702,7 @@ public sealed class DiagnosticTests : IDisposable
             var t = new Translator(new ModelServices("private-key", client: http), messages.Add, warnings.Add, default)
             {
                 Log = writer.NewSession(),
-                Plan = new(new Options { ChatChineseFilter = false, TeamVoiceChineseFilter = false })
+                Plan = PhraseFixtures.CloudOnlyPlan(new Options { ChatChineseFilter = false, TeamVoiceChineseFilter = false })
             };
             foreach (string body in new[] { "go B", "這裡", "秘密 abc", "private chat", "private chat" })
                 await t.ChatAsync(new("队伍", "PrivateSpeaker", body), 1);

@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -5,8 +6,47 @@ namespace Wayu;
 
 internal enum TranslationFormat { Inline, System, QwenMt }
 
+internal enum LocalKind : byte { None, Phrase, Callout }
+
+internal sealed class VoiceTerms(string body, TranslationPlan plan, TranslationFormat format,
+    IReadOnlyList<(string Source, string Target)> hits, IReadOnlyList<string> lines, string block)
+{
+    internal string Body { get; } = body;
+    internal TranslationPlan Plan { get; } = plan;
+    internal TranslationFormat Format { get; } = format;
+    internal IReadOnlyList<(string Source, string Target)> Hits { get; } = hits;
+    internal IReadOnlyList<string> HintLines { get; } = lines;
+    internal string Block { get; } = block;
+    internal int Count => HintLines.Count;
+    internal bool IsValid => Count == 0 ? Block.Length == 0 :
+        Count is >= 1 and <= 4 && Block.Length is > 0 and <= TranslationPlan.MaxPhoneticBlockChars;
+}
+
 internal sealed class TranslationPlan
 {
+    internal const string PhoneticHeader = "Possible ASR mishearings (optional)";
+    internal const string PhoneticGuide = "Use only for similar sounds if context fits. Keep literal terms, numbers and negation.";
+    internal const string PhoneticFooter = "End ASR hints";
+    internal const int MaxPhoneticBlockChars = 384;
+    internal static int FixedHintChars => PhoneticHeader.Length + PhoneticGuide.Length + PhoneticFooter.Length + 3;
+
+    internal VoiceTerms? PrepareVoiceTerms(string body, TranslationFormat format, CancellationToken ct)
+    {
+        if (Japan || format is not (TranslationFormat.Inline or TranslationFormat.System) ||
+            !PhoneticMatcher.ValidInput(body)) return null;
+        var analysis = Terms.Analyze(body, false);
+        if (!PhoneticMatcher.ValidInput(analysis.Normalized)) return null;
+        var matcher = Resources.HongKongPhonetics;
+        ct.ThrowIfCancellationRequested();
+        var picked = matcher.Match(analysis, ct);
+        if (picked.Count == 0) return new(body, this, format, analysis.Hits, [], "");
+        var lines = picked.Select(h => h.Alias is { Length: > 0 }
+            ? $"ASR? {h.Alias} -> {h.Source} = {h.Target}"
+            : $"ASR? {h.Source} = {h.Target}").ToArray();
+        string block = $"{PhoneticHeader}\n{PhoneticGuide}\n{string.Join('\n', lines)}\n{PhoneticFooter}\n";
+        return new(body, this, format, analysis.Hits, lines, block);
+    }
+
     internal bool Japan { get; }
     // The UI can change these independently while the session is running.
     internal volatile bool ChatChineseFilter;
@@ -31,6 +71,44 @@ internal sealed class TranslationPlan
 
     internal LanguageSnapshot Snapshot { get; }
 
+    internal bool TryTranslateLocal(string body, Source source,
+        [NotNullWhen(true)] out string? target, [NotNullWhen(true)] out string? formatted) =>
+        TryTranslateLocal(body, source, null, out target, out formatted, out _);
+
+    internal bool TryTranslateLocal(string body, Source source, string? displayBody,
+        [NotNullWhen(true)] out string? target, [NotNullWhen(true)] out string? formatted, out LocalKind kind)
+    {
+        target = formatted = null;
+        kind = LocalKind.None;
+        bool outgoing = source == Source.Dictation;
+
+        if (Resources.Phrases.TryGet(Japan, source, body, out var phraseRaw))
+        {
+            if (outgoing)
+            {
+                if (!PhraseBook.ValidTarget(true, Japan, body, phraseRaw, out var phraseFmt, Resources.Japan))
+                    return false; // Locked to phrase candidate; never fall through to callout.
+                target = phraseRaw;
+                formatted = phraseFmt;
+                kind = LocalKind.Phrase;
+                return true;
+            }
+            target = phraseRaw;
+            formatted = CaptionText.Format(phraseRaw, CaptionLanguage.Chinese);
+            kind = LocalKind.Phrase;
+            return true;
+        }
+
+        if (!Resources.Callouts.TryTranslate(Japan, source, body, displayBody, out var calloutRaw))
+            return false;
+        if (!PhraseBook.ValidTarget(outgoing, Japan, body, calloutRaw, out var calloutFmt, Resources.Japan))
+            return false;
+        target = calloutRaw;
+        formatted = calloutFmt;
+        kind = LocalKind.Callout;
+        return true;
+    }
+
     internal SpeechHints Speech(bool dictate)
     {
         int index = dictate ? 2 : Japan ? 1 : 0;
@@ -43,13 +121,18 @@ internal sealed class TranslationPlan
         Resources.Data.Prompts[(source == Source.Dictation ? 2 : 0) + (Japan ? 1 : 0)];
 
     internal (string Prompt, IReadOnlyList<(string Source, string Target)> Hits)
-        Compose(string text, Source source, TranslationFormat format = TranslationFormat.Inline)
+        Compose(string text, Source source, TranslationFormat format = TranslationFormat.Inline) =>
+        ComposeCore(text, source, format, null);
+
+    internal (string Prompt, IReadOnlyList<(string Source, string Target)> Hits)
+        ComposeCore(string text, Source source, TranslationFormat format, VoiceTerms? voiceTerms)
     {
-        var hits = Terms.Match(text, source == Source.Dictation);
+        string block = voiceTerms?.Block ?? "";
+        var hits = voiceTerms?.Hits ?? Terms.Match(text, source == Source.Dictation);
         string instruction = Instruction(source);
         if (format == TranslationFormat.QwenMt) return (instruction, hits);
-        if (format == TranslationFormat.System && hits.Count == 0) return (instruction, hits);
-        var prompt = new StringBuilder();
+        if (format == TranslationFormat.System && hits.Count == 0 && block.Length == 0) return (instruction, hits);
+        var prompt = new StringBuilder(block);
         if (hits.Count > 0)
         {
             prompt.Append("Suggested terms\n");

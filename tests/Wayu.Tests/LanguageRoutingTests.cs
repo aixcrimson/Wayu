@@ -31,7 +31,7 @@ public class LanguageRoutingTests
     [InlineData("120", 0, 0, ActionKind.ShowOriginal)]
     public void HongKongUsesTheSameUnitsForTextAndTeamVoice(string body, int foreign, int total, ActionKind expected)
     {
-        var plan = new TranslationPlan();
+        var plan = PhraseFixtures.CloudOnlyPlan();
         foreach (var source in new[] { Source.Chat, Source.Voice })
         {
             var action = Language.ClassifyIncoming(body, source, plan, out var reason, out int f, out int n);
@@ -60,7 +60,7 @@ public class LanguageRoutingTests
     [InlineData("敵発見", 0, 3, ActionKind.ShowOriginal)]
     public void JapanCountsEnglishAndJapaneseWithinTheirOwnBoundaries(string body, int foreign, int total, ActionKind expected)
     {
-        var plan = new TranslationPlan(new Options { JapanMode = true });
+        var plan = PhraseFixtures.CloudOnlyPlan(new Options { JapanMode = true });
         var action = Language.ClassifyIncoming(body, Source.Voice, plan, out _, out int f, out int n);
         Assert.Equal((expected, foreign, total), (action, f, n));
     }
@@ -75,7 +75,7 @@ public class LanguageRoutingTests
     [InlineData("……")]
     public void NonSpeechIsIgnoredBeforeRoutingAndChatReactionsStayVisible(string text)
     {
-        var plan = new TranslationPlan(new Options { JapanMode = true });
+        var plan = PhraseFixtures.CloudOnlyPlan(new Options { JapanMode = true });
         var action = Language.ClassifyIncoming(text, Source.Voice, plan, out var reason, out int f, out int n);
         Assert.Equal((ActionKind.Ignore, "no_words", 0, 0), (action, reason, f, n));
         Assert.Equal(ActionKind.ShowOriginal, Language.Classify("???", Source.Chat));
@@ -102,7 +102,7 @@ public class LanguageRoutingTests
     [InlineData(true, "别拆包", "解除")]
     public void DictationExamplesKeepTheOriginalAndOfferOnlyLiteralCandidates(bool japan, string text, string terms)
     {
-        var plan = new TranslationPlan(new Options { JapanMode = japan });
+        var plan = PhraseFixtures.CloudOnlyPlan(new Options { JapanMode = japan });
         var action = Language.ClassifyIncoming(text, Source.Dictation, plan, out _, out int f, out int n);
         Assert.Equal((ActionKind.Translate, 0, 0), (action, f, n));
         var (prompt, hits) = plan.Compose(text, Source.Dictation);
@@ -184,7 +184,7 @@ public class LanguageRoutingTests
         using var api = new OfflineChatStub();
         List<Message> shown = [];
         var translator = new Translator(api.Services, shown.Add, Assert.Fail, default)
-            { Plan = new(new Options { ChatChineseFilter = false }) };
+            { Plan = PhraseFixtures.CloudOnlyPlan(new Options { ChatChineseFilter = false }) };
         foreach (var row in rows) await translator.ChatAsync(row, 1);
         Assert.Equal("队友说，别冲． 接着等我？", shown[0].Original);
         Assert.Equal("聖祈ff", shown[0].Speaker);
@@ -199,7 +199,7 @@ public class LanguageRoutingTests
         using var api = new OfflineChatStub();
         List<Message> shown = [];
         var translator = new Translator(api.Services, shown.Add, Assert.Fail, default)
-            { Plan = new(new Options { ChatChineseFilter = false }) };
+            { Plan = PhraseFixtures.CloudOnlyPlan(new Options { ChatChineseFilter = false }) };
         await translator.ChatAsync(new("密语", "SyntheticSender", "先等我 go now!"), 0);
         await translator.ChatAsync(new("密语", "SyntheticSender", "等我 go now!"), 1);
         await translator.ChatAsync(new("密语", "SyntheticSender", "快 go now!"), 2);
@@ -224,7 +224,7 @@ public class LanguageRoutingTests
         using var api = new OfflineChatStub();
         List<Message> shown = [];
         var translator = new Translator(api.Services, shown.Add, Assert.Fail, default)
-            { Plan = new(new Options { ChatChineseFilter = true }) };
+            { Plan = PhraseFixtures.CloudOnlyPlan(new Options { ChatChineseFilter = true }) };
         await translator.ChatAsync(new("队伍", "队友", "？"), 0);
         await translator.ChatAsync(new("队伍", "队友", "???"), 1);
         await translator.ChatAsync(new("队伍", "队友", "120"), 2);

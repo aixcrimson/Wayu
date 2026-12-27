@@ -19,7 +19,7 @@ public class ChatTests
         using var api = new OfflineChatStub();
         List<Message> shown = [];
         List<ChatAuthor> updates = [];
-        var live = new LiveSession(new() { ChatNickname = FullName }, api.Services, shown.Add, _ => {}, Assert.Fail, default)
+        var live = new LiveSession(new() { ChatNickname = FullName }, api.Services, shown.Add, _ => {}, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
             { ChatAuthorChanged = updates.Add };
         var tracker = new ChatTracker();
         var full = Said(FullName);
@@ -51,7 +51,7 @@ public class ChatTests
     {
         using var api = new OfflineChatStub();
         List<Message> shown = [];
-        var live = new LiveSession(new() { ChatNickname = FullName }, api.Services, shown.Add, _ => {}, Assert.Fail, default);
+        var live = new LiveSession(new() { ChatNickname = FullName }, api.Services, shown.Add, _ => {}, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         var tracker = new ChatTracker();
         LiveSession.PendingChat? pending = null;
         void Frame(params ChatLine[] rows) => live.ProcessChatScan(tracker, ref pending,
@@ -74,7 +74,7 @@ public class ChatTests
     {
         using var api = new OfflineChatStub();
         List<Message> shown = [];
-        var live = new LiveSession(new() { ChatNickname = FullName }, api.Services, shown.Add, _ => {}, Assert.Fail, default);
+        var live = new LiveSession(new() { ChatNickname = FullName }, api.Services, shown.Add, _ => {}, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         var tracker = new ChatTracker();
         LiveSession.PendingChat? pending = null;
         void Frame(params ChatLine[] rows) => live.ProcessChatScan(tracker, ref pending,
@@ -107,7 +107,7 @@ public class ChatTests
         using var http = new HttpClient(handler);
         var ready = new TaskCompletionSource<Message>(TaskCreationOptions.RunContinuationsAsynchronously);
         var live = new LiveSession(new() { ChatNickname = FullName }, new("test", client: http),
-            m => ready.TrySetResult(m), _ => {}, Assert.Fail, default);
+            m => ready.TrySetResult(m), _ => {}, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         var tracker = new ChatTracker();
         var weak = Said(ShortName) with { Body = "older" };
         live.AcceptScan(tracker, 2, [Anchor, weak], 10);
@@ -129,7 +129,7 @@ public class ChatTests
     {
         using var api = new OfflineChatStub();
         List<Message> shown = [];
-        var live = new LiveSession(new() { ChatNickname = "Nova#A" }, api.Services, shown.Add, _ => {}, Assert.Fail, default);
+        var live = new LiveSession(new() { ChatNickname = "Nova#A" }, api.Services, shown.Add, _ => {}, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         var tracker = new ChatTracker();
         var weak = Said("Other", true);
         var tagged = Said("Other#B", true);
@@ -154,7 +154,7 @@ public class ChatTests
     {
         using var api = new OfflineChatStub();
         List<Message> shown = [];
-        var live = new LiveSession(new() { ChatNickname = FullName }, api.Services, shown.Add, _ => {}, Assert.Fail, default);
+        var live = new LiveSession(new() { ChatNickname = FullName }, api.Services, shown.Add, _ => {}, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         var tracker = new ChatTracker();
         var a = Said(first, color);
         var b = Said(second, color);
@@ -191,7 +191,7 @@ public class ChatTests
         using var cancellation = new CancellationTokenSource();
         var completed = new TaskCompletionSource<Message>(TaskCreationOptions.RunContinuationsAsynchronously);
         var session = new LiveSession(new(), new ModelServices("test-key", client: http),
-            message => completed.TrySetResult(message), _ => {}, Assert.Fail, cancellation.Token);
+            message => completed.TrySetResult(message), _ => {}, Assert.Fail, cancellation.Token, PhraseFixtures.CloudOnlyPack);
         var tracker = new ChatTracker();
         const string body = "older";
         void Scan(long at, params OcrRow[] rows) =>
@@ -241,7 +241,7 @@ public class ChatTests
             }
         }
         var session = new LiveSession(new() { ChatNickname = "Nova#A" }, new("test", client: http),
-            Display, _ => { }, Assert.Fail, default);
+            Display, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         var tracker = new ChatTracker();
         LiveSession.PendingChat? pending = null;
         void Scan(long at, params OcrRow[] rows) => session.ProcessChatScan(tracker, ref pending,
@@ -283,7 +283,7 @@ public class ChatTests
     {
         using var api = new OfflineChatStub();
         List<Message> shown = [];
-        var session = new LiveSession(new() { ChatChineseFilter = false }, api.Services, shown.Add, _ => { }, Assert.Fail, default);
+        var session = new LiveSession(new() { ChatChineseFilter = false }, api.Services, shown.Add, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         var tracker = new ChatTracker();
         LiveSession.PendingChat? pending = null;
         void Scan(params OcrRow[] rows) => session.ProcessChatScan(tracker, ref pending,
@@ -347,7 +347,7 @@ public class ChatTests
     {
         using var api = new OfflineChatStub();
         List<Message> messages = [];
-        var session = new LiveSession(new(),api.Services,messages.Add,_=>{},Assert.Fail,default);
+        var session = new LiveSession(new(),api.Services,messages.Add,_=>{},Assert.Fail,default, PhraseFixtures.CloudOnlyPack);
         var tracker = new ChatTracker();
         void Scan(long time, string text, ChatHeader header) => session.AcceptScan(tracker,1,
             ChatParser.Parse(new OcrRow[] { new(text, Ink: new(header)) }),time);
@@ -413,7 +413,7 @@ public class ChatTests
         using var api = new OfflineChatStub();
         List<Message> messages = [];
         var session = new LiveSession(new() { ChatNickname = nickname, ChatChineseFilter = false }, api.Services, messages.Add,
-            _ => { }, Assert.Fail, default);
+            _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         var tracker = new ChatTracker();
         const string mine = "（隊伍）我 （聖祈）：wait";
         const string chinese = "（隊伍）我 （聖祈）：對面在繞後";
@@ -438,7 +438,7 @@ public class ChatTests
         using var api = new OfflineChatStub();
         List<Message> messages = [];
         var session = new LiveSession(new() { ChatNickname = "Nova" }, api.Services, messages.Add,
-            _ => { }, Assert.Fail, default);
+            _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         var tracker = new ChatTracker();
         var rows = ChatParser.Parse(["(隊伍) NOVA: go B", "(隊伍) Nova2: go B", "(隊伍) NOVA: go B"]);
         session.AcceptScan(tracker, 1, [rows[0]], 10);
@@ -459,7 +459,7 @@ public class ChatTests
         using var api = new OfflineChatStub();
         List<Message> messages = [];
         var session = new LiveSession(new() { ChatNickname = "Nova＃AB12" }, api.Services, messages.Add,
-            _ => { }, Assert.Fail, default);
+            _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         var tracker = new ChatTracker();
         void Scan(long at, params string[] raw) => session.AcceptScan(tracker, raw.Length, ChatParser.Parse(raw), at);
         var first = Assert.Single(ChatParser.Parse(["(隊伍) Ｎｏｖａ #ab12: wait"]));
@@ -491,7 +491,7 @@ public class ChatTests
         using var api = new OfflineChatStub();
         List<Message> messages = [];
         var session = new LiveSession(new() { ChatNickname = nickname ?? "" }, api.Services, messages.Add,
-            _ => { }, Assert.Fail, default);
+            _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         var tracker = new ChatTracker();
         session.AcceptScan(tracker, 1, ChatParser.Parse(["(队伍) 我: wait"]), 0);
         session.AcceptScan(tracker, 1, ChatParser.Parse([peer]), 220);
@@ -505,7 +505,7 @@ public class ChatTests
         using var api = new OfflineChatStub();
         List<Message> messages = [];
         var session = new LiveSession(new() { ChatNickname = "Nova" }, api.Services, messages.Add,
-            _ => { }, Assert.Fail, default);
+            _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         var tracker = new ChatTracker();
         void Scan(long at, params string[] raw) => session.AcceptScan(tracker, raw.Length, ChatParser.Parse(raw), at);
         Scan(0, "(密語) NOVA: Nova, wait");
@@ -522,7 +522,7 @@ public class ChatTests
         Assert.Equal(new[] {"密語","隊伍","全體玩家","队伍","隊伍","所有玩家","ALL"}, messages.Select(m => m.Channel));
         Assert.Equal(new long[] {0,220,330,440,490,550,660}, messages.Select(m => m.At));
         var prompt = Assert.Single(api.Prompts);
-        Assert.Equal(new TranslationPlan().Compose("Nova, wait", Source.Chat).Prompt, prompt);
+        Assert.Equal(PhraseFixtures.CloudOnlyPlan().Compose("Nova, wait", Source.Chat).Prompt, prompt);
         Assert.EndsWith("\nNova, wait", prompt);
         Assert.All(messages, m => Assert.Equal("Nova, wait", m.Original));
     }
@@ -538,7 +538,7 @@ public class ChatTests
         {
             displayed.Add(message);
             timeline.Add(message);
-        }, Assert.Fail, default);
+        }, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         Task older = translator.ChatAsync(new("All", "First", "older"), 10);
         await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
         await translator.ChatAsync(new("Team", "Second", "newer"), 20);
@@ -641,12 +641,12 @@ public class ChatTests
         Assert.Equal("玩家123", line.Speaker);
         List<Message> result = [];
         using var api = new OfflineChatStub();
-        var translator = new Translator(api.Services, result.Add, Assert.Fail, default);
+        var translator = new Translator(api.Services, result.Add, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         await translator.ChatAsync(line, 1);
         Assert.Equal(OfflineChatStub.Translation, Assert.Single(result).Chinese);
         Assert.Equal(1, translator.Stats.Calls);
         var prompt = Assert.Single(api.Prompts);
-        Assert.Equal(new TranslationPlan().Compose(line.Body, Source.Chat).Prompt, prompt);
+        Assert.Equal(PhraseFixtures.CloudOnlyPlan().Compose(line.Body, Source.Chat).Prompt, prompt);
         Assert.DoesNotContain(line.Speaker, prompt);
         Assert.DoesNotContain(line.Channel, prompt);
 
@@ -661,7 +661,7 @@ public class ChatTests
         List<Message> result = [];
         using var api = new OfflineChatStub();
         var t = new Translator(api.Services, result.Add, Assert.Fail, default)
-            { Plan = new(new Options { ChatChineseFilter = false }) };
+            { Plan = PhraseFixtures.CloudOnlyPlan(new Options { ChatChineseFilter = false }) };
         var tracker = new ChatTracker();
         foreach (var row in rows)
             foreach (var line in tracker.Advance([row])) await t.ChatAsync(line, 1);
@@ -709,7 +709,7 @@ public class ChatTests
         using var http = new HttpClient(handler);
         var displayed = new List<Message>();
         var session = new LiveSession(new(), new ModelServices("test-key", client: http), displayed.Add,
-            _ => { }, Assert.Fail, default);
+            _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         var tracker = new ChatTracker();
         var a = Team("we should stick together");
         session.AcceptScan(tracker, 1, [a], 0);
@@ -754,7 +754,7 @@ public class ChatTests
         Assert.Equal(new[] { "系统有问题", "收到" }, valid.Select(row => row.Body));
         using var api = new OfflineChatStub();
         List<Message> messages = [];
-        var session = new LiveSession(new() { ChatChineseFilter = false }, api.Services, messages.Add, _ => {}, Assert.Fail, default);
+        var session = new LiveSession(new() { ChatChineseFilter = false }, api.Services, messages.Add, _ => {}, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         var tracker = new ChatTracker();
         session.AcceptScan(tracker, 1, ChatParser.Parse(raw[..1]), 0);
         session.AcceptScan(tracker, raw.Length, ChatParser.Parse(raw[..^1]), 50);
@@ -821,7 +821,7 @@ public class ChatTests
         var rows = new List<Message>();
         using var api = new OfflineChatStub();
         var tx = new Translator(api.Services, rows.Add, _ => Assert.Fail(), default)
-            { Plan = new(new Options { ChatChineseFilter = false }) };
+            { Plan = PhraseFixtures.CloudOnlyPlan(new Options { ChatChineseFilter = false }) };
         var tracker = new ChatTracker();
         var buffer = new List<string>();
         for (int i = 0; i < 100; i++)
@@ -845,7 +845,7 @@ public class ChatTests
     {
         var messages = new List<Message>();
         using var api = new OfflineChatStub();
-        var tx = new Translator(api.Services, messages.Add, _ => Assert.Fail(), default);
+        var tx = new Translator(api.Services, messages.Add, _ => Assert.Fail(), default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         var parsed = ChatParser.Parse(new OcrRow[]
         {
             new("(所有玩家) 瑟符: GGWP", Ink: new(ChatHeader.All)),

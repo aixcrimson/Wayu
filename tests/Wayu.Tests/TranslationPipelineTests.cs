@@ -20,7 +20,7 @@ public class TranslationPipelineTests(ITestOutputHelper output)
         {
             shown.Enqueue(m);
             if (shown.Count == 18) done.TrySetResult();
-        }, _ => { }, Assert.Fail, default);
+        }, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         var tracker = new ChatTracker();
         LiveSession.PendingChat? candidate = null;
         var rows = new List<OcrRow>();
@@ -84,7 +84,7 @@ public class TranslationPipelineTests(ITestOutputHelper output)
         using var handler = new BlockTranslations(release.Task);
         using var http = new HttpClient(handler);
         ConcurrentQueue<Message> shown = new();
-        var live = new LiveSession(new(), new("test", client: http), shown.Enqueue, _ => { }, Assert.Fail, default);
+        var live = new LiveSession(new(), new("test", client: http), shown.Enqueue, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         var text = live.Translator.ChatAsync(new("队伍", "Peer", "push now"), 1);
         var (audio, voice) = SubmitAudio(live);
         try
@@ -112,7 +112,7 @@ public class TranslationPipelineTests(ITestOutputHelper output)
     {
         using var stub = new OfflineChatStub();
         int shown = 0;
-        var tx = new Translator(stub.Services, _ => shown++, Assert.Fail, default);
+        var tx = new Translator(stub.Services, _ => shown++, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         tx.Memory.Incoming.Put("hold here", new("守这里", 1, 0, Source.Chat));
         var line = new ChatLine("队伍", "Test", "HOLD HERE");
         const int count = 2048, warmup = 100, rounds = 5;

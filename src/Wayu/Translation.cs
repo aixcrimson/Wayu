@@ -51,7 +51,8 @@ public sealed partial class Translator
     int asrCalls, mtCalls, audioMs, failed, overflow, pending, ignored, canceled, ready;
     int Pending => Volatile.Read(ref pending);
     public Metrics Stats => new(asrCalls + mtCalls, audioMs, failed + overflow, asrMs, mtMs, queueMs);
-    internal string Summary => $"asr={asrCalls} mt={mtCalls} ready={ready} ignored={ignored} failed={failed} overflow={overflow} canceled={canceled} pending={Pending} {IncomingSummary}";
+    int localHits;
+    internal string Summary => $"asr={asrCalls} mt={mtCalls} ready={ready} ignored={ignored} failed={failed} overflow={overflow} canceled={canceled} pending={Pending} {IncomingSummary} local={Volatile.Read(ref localHits)}";
 
     // Measure cancellation to actual slot release, including transports that
     // finish late. No registration for cache hits or followers of another call.
@@ -272,9 +273,10 @@ public sealed partial class Translator
                 if (dictation != null) error("未识别到有效短句，未复制。");
                 return;
             }
-            // Finalize the reading only when a cached value, shared job, or
-            // actual request slot is available. Reclassify a queued correction.
+            // Commit a local hit only after checking for a better reading, just like a queued result.
             Choice choice = default;
+            string? local = null, localOutput = null;
+            LocalKind localKind = LocalKind.None;
             ActionKind action;
             string reason;
             int foreign, total;
@@ -283,16 +285,31 @@ public sealed partial class Translator
             long asrWait = wait;
             while (true)
             {
+                stage = "language";
+                choice = default;
+                local = localOutput = null;
+                localKind = LocalKind.None;
                 languageStart = Stopwatch.GetTimestamp();
                 action = Language.ClassifyIncoming(body, source, Plan, out reason, out foreign, out total);
                 languageMs = (long)Stopwatch.GetElapsedTime(languageStart).TotalMilliseconds;
                 ChatLine? better;
-                if (action == ActionKind.Translate && dictation == null && services.Translation.Configured)
+                bool canTranslate = action == ActionKind.Translate && services.Translation.Configured;
+                if (canTranslate && Plan.TryTranslateLocal(body, source, displayBody, out var hitText, out var hitFormatted, out var hitKind) &&
+                    services.Translation.IsLocalOutputAllowed(hitText, hitFormatted, Plan.Instruction(source)))
+                {
+                    local = hitText;
+                    localOutput = hitFormatted;
+                    localKind = hitKind;
+                    better = TranslationJobs.StartReading(reading);
+                }
+                else if (canTranslate && dictation == null)
                 {
                     stage = "queue";
+                    var workItem = PrepareIncoming(body, source, ct);
+                    ct.ThrowIfCancellationRequested();
                     bool transferSpeech = speechJob;
                     speechJob = false;
-                    choice = await jobs.SelectAsync(body, source, trace, wait, correction, reading, transferSpeech, Log);
+                    choice = await jobs.SelectAsync(workItem, trace, wait, correction, reading, transferSpeech, Log);
                     wait = choice.Wait;
                     better = choice.Replacement;
                 }
@@ -356,6 +373,22 @@ public sealed partial class Translator
                 stage = "missing_key";
                 throw new HubException("请在「模型配置」中设置翻译服务。", reason: "missing_key");
             }
+            else if (local != null)
+            {
+                ct.ThrowIfCancellationRequested();
+                dictation?.CheckCurrent();
+                ReleaseSlot();
+                Interlocked.Increment(ref localHits);
+                if (stats != null)
+                {
+                    Interlocked.Increment(ref stats.Local);
+                    if (localKind == LocalKind.Callout) Interlocked.Increment(ref stats.Callouts);
+                    stats.TranslationQueue.Add(wait - asrWait);
+                }
+                if (Log.Detailed) Log.Debug("translation.local", $"{trace} kind={(localKind == LocalKind.Callout ? "callout" : "phrase")} queueMs={wait}");
+                translation = local;
+                route = "local";
+            }
             else if (dictation == null)
             {
                 if (choice.Limit != null) { Overflow(choice.Limit); return; }
@@ -402,7 +435,7 @@ public sealed partial class Translator
             var outputLanguage = action == ActionKind.ShowOriginal ? originalLanguage : dictation == null ?
                 CaptionLanguage.Chinese : Plan.Japan ? CaptionLanguage.Japanese : CaptionLanguage.Neutral;
             string original = CaptionText.Format(presentedSource, originalLanguage);
-            string output = action == ActionKind.ShowOriginal ? original : CaptionText.Format(translation, outputLanguage);
+            string output = action == ActionKind.ShowOriginal ? original : localOutput ?? CaptionText.Format(translation, outputLanguage);
             if (Log.Detailed)
                 Log.Debug("message.format", $"{trace} sourceChars={body.Length} outputChars={output.Length} cleaned={original != body || output != translation}");
             CopyResult? copy = null;

@@ -147,7 +147,7 @@ public class GlobalTests
         var states = new List<string>();
         var frames = new List<(CaptureScreen, Region)>();
         int queries = 0, lanes = 0, opened = 0, disposed = 0;
-        var session = new LiveSession(options, new(""), _ => Assert.Fail(), states.Add, Assert.Fail, stop.Token)
+        var session = new LiveSession(options, new(""), _ => Assert.Fail(), states.Add, Assert.Fail, stop.Token, PhraseFixtures.CloudOnlyPack)
         {
             FindScreen = device => device != screen.Device ? null : ++queries switch
             {

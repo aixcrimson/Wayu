@@ -63,7 +63,7 @@ public class CaptureChatTests(ITestOutputHelper output)
         var audioStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int screen = 0, capture = 0, ocr = 0;
         var session = new LiveSession(new() { TextEnabled = false, TeamVoiceEnabled = true },
-            new(""), _ => Assert.Fail(), _ => { }, Assert.Fail, stop.Token)
+            new(""), _ => Assert.Fail(), _ => { }, Assert.Fail, stop.Token, PhraseFixtures.CloudOnlyPack)
         {
             FindScreen = _ => { screen++; return null; },
             OpenCapture = (_, _) => { capture++; throw new InvalidOperationException(); },
@@ -90,7 +90,7 @@ public class CaptureChatTests(ITestOutputHelper output)
     public void VoicePreparationSkipsDisabledChatAndDoesNotRecord(bool japan, bool text)
     {
         var options = new Options { JapanMode = japan, TextEnabled = text, DictationEnabled = true };
-        var session = new LiveSession(options, new(""), _ => Assert.Fail(), Assert.Fail, Assert.Fail, default)
+        var session = new LiveSession(options, new(""), _ => Assert.Fail(), Assert.Fail, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
         {
             CreateOcr = () => throw new InvalidOperationException(),
             FindScreen = _ => throw new InvalidOperationException(),
@@ -114,7 +114,7 @@ public class CaptureChatTests(ITestOutputHelper output)
         List<string> states = [];
         int vad = 0, ocr = 0, lanes = 0;
         var session = new LiveSession(new() { TeamVoiceEnabled = true }, new(""), _ => Assert.Fail(),
-            states.Add, Assert.Fail, stop.Token)
+            states.Add, Assert.Fail, stop.Token, PhraseFixtures.CloudOnlyPack)
         {
             CreateVoice = () => { vad++; return new(); },
             CreateOcr = () => { ocr++; return new((_, _) => throw new InvalidOperationException()); },
@@ -151,7 +151,7 @@ public class CaptureChatTests(ITestOutputHelper output)
     {
         using var stop = new CancellationTokenSource();
         int reads = 0, closes = 0;
-        var session = new LiveSession(new(), new(""), _ => Assert.Fail(), Assert.Fail, Assert.Fail, stop.Token)
+        var session = new LiveSession(new(), new(""), _ => Assert.Fail(), Assert.Fail, Assert.Fail, stop.Token, PhraseFixtures.CloudOnlyPack)
         {
             CreateVoice = () => throw new InvalidOperationException(),
             CreateOcr = () => new((_, _) => throw new InvalidOperationException()),
@@ -181,7 +181,7 @@ public class CaptureChatTests(ITestOutputHelper output)
             using var log = new LogWriter(folder.FullName);
             var options = new Options { TeamVoiceEnabled = failure is "vad" or "ocr" };
             options.Apply(new(10, 10, 400, 200), 1920, 1080, "private-device");
-            var session = new LiveSession(options, new(""), _ => Assert.Fail(), Assert.Fail, Assert.Fail, default)
+            var session = new LiveSession(options, new(""), _ => Assert.Fail(), Assert.Fail, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
             {
                 Log = log.NewSession(),
                 CreateVoice = () => failure == "vad" ? throw new FileNotFoundException("private-vad") : new(),
@@ -261,7 +261,7 @@ public class CaptureChatTests(ITestOutputHelper output)
         {
             using var log = new LogWriter(folder.FullName) { Detailed = true };
             var session = new LiveSession(options, new("test-key", client: http), subtitles.Enqueue,
-                _ => { }, warnings.Enqueue, stop.Token)
+                _ => { }, warnings.Enqueue, stop.Token, PhraseFixtures.CloudOnlyPack)
             {
                 Log = log.NewSession(),
                 FindScreen = _ => screen,
@@ -352,7 +352,7 @@ public class CaptureChatTests(ITestOutputHelper output)
         {
             using var log = new LogWriter(folder.FullName) { Detailed = true };
             var session = new LiveSession(options, new("test-key", client: http), subtitles.Enqueue,
-                _ => { }, warnings.Enqueue, stop.Token)
+                _ => { }, warnings.Enqueue, stop.Token, PhraseFixtures.CloudOnlyPack)
             {
                 Log = log.NewSession(),
                 FindScreen = _ => screen,
@@ -407,7 +407,7 @@ public class CaptureChatTests(ITestOutputHelper output)
         {
             using var log = new LogWriter(folder.FullName) { Detailed = true };
             var session = new LiveSession(options, new("test-key", client: http), subtitles.Enqueue,
-                _ => { }, warnings.Enqueue, stop.Token)
+                _ => { }, warnings.Enqueue, stop.Token, PhraseFixtures.CloudOnlyPack)
             {
                 Log = log.NewSession(),
                 FindScreen = _ => screen,
@@ -449,7 +449,7 @@ public class CaptureChatTests(ITestOutputHelper output)
         try
         {
             using var log = new LogWriter(folder.FullName) { Detailed = false };
-            var session = new LiveSession(new(), new(""), _ => Assert.Fail(), _ => { }, Assert.Fail, default)
+            var session = new LiveSession(new(), new(""), _ => Assert.Fail(), _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
                 { Log = log.NewSession() };
             var tracker = new ChatTracker();
             LiveSession.PendingChat? pending = null;
@@ -498,7 +498,7 @@ public class CaptureChatTests(ITestOutputHelper output)
         {
             using var log = new LogWriter(folder.FullName) { Detailed = true };
             var session = new LiveSession(options, new("test-key", client: http), subtitles.Enqueue,
-                _ => { }, _ => { }, stop.Token)
+                _ => { }, _ => { }, stop.Token, PhraseFixtures.CloudOnlyPack)
             {
                 Log = log.NewSession(),
                 FindScreen = _ =>

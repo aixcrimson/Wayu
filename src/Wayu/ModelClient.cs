@@ -1,3 +1,4 @@
+using System.Text;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -232,6 +233,14 @@ internal sealed partial class ModelClient
     // and the text forwarded from recognition to another service.
     bool EchoesKey(string? text) => Providers.ContainsKey(text, key);
 
+    internal static bool EchoesPrompt(string? text, string? instruction) =>
+        !string.IsNullOrEmpty(text) && (EchoesInstruction(text, instruction) ||
+            text.TrimStart().StartsWith("Suggested terms", StringComparison.OrdinalIgnoreCase));
+
+    internal bool IsLocalOutputAllowed(string target, string formatted, string? instruction) =>
+        !EchoesKey(target) && !EchoesKey(formatted) &&
+        !EchoesPrompt(target, instruction) && !EchoesPrompt(formatted, instruction);
+
     // Detect a repeated instruction even when the service reformats it or drops punctuation.
     static bool EchoesInstruction(string text, string? instruction)
     {
@@ -270,16 +279,54 @@ internal sealed partial class ModelClient
         _ => TranslationFormat.Inline
     };
 
+    static bool EchoesVoiceHints(string? text, VoiceTerms? voiceTerms)
+    {
+        if (string.IsNullOrEmpty(text) || voiceTerms is not { Count: > 0 }) return false;
+        string normalized;
+        try { normalized = text.Normalize(NormalizationForm.FormKC); }
+        catch (ArgumentException) { normalized = text; }
+        string key = CaptionText.MatchKey(normalized);
+        if (key.Length == 0) return false;
+        if (key.Contains(CaptionText.MatchKey("Possible ASR mishearings"), StringComparison.OrdinalIgnoreCase) ||
+            key.Contains(CaptionText.MatchKey(TranslationPlan.PhoneticFooter), StringComparison.OrdinalIgnoreCase) ||
+            key.Contains(CaptionText.MatchKey("Use only for similar sounds if context fits"), StringComparison.OrdinalIgnoreCase))
+            return true;
+        static string Compact(string s)
+        {
+            var sb = new StringBuilder(s.Length);
+            foreach (char c in s)
+                if (!char.IsWhiteSpace(c) && c is not ('=' or '＝' or '→' or '>' or '-')) sb.Append(c);
+            return sb.ToString();
+        }
+        string compactText = Compact(key);
+        foreach (string line in voiceTerms.HintLines)
+        {
+            string needle = Compact(CaptionText.MatchKey(line.Normalize(NormalizationForm.FormKC)));
+            if (needle.Length > 0 && compactText.Contains(needle, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    internal TranslationFormat? IncomingHintFormat =>
+        !Voice && Configured && TranslationRequestFormat() is var format &&
+        format is TranslationFormat.System or TranslationFormat.Inline ? format : null;
+
     public async Task<string> TranslateAsync(string text, CancellationToken ct, bool toEnglish = false,
         TranslationPlan? plan = null, Source source = Source.Voice, Action<int, int, bool>? prepared = null,
-        ModelRequest? diagnostics = null)
+        ModelRequest? diagnostics = null, VoiceTerms? voiceTerms = null)
     {
         if (Voice) throw new InvalidOperationException();
         var format = TranslationRequestFormat();
         plan ??= new();
         if (toEnglish) source = Source.Dictation;
         bool outgoing = source == Source.Dictation;
-        var (prompt, hits) = plan.Compose(text, source, format);
+        if (voiceTerms != null && (!ReferenceEquals(voiceTerms.Plan, plan) ||
+            !string.Equals(voiceTerms.Body, text, StringComparison.Ordinal) ||
+            source != Source.Voice || plan.Japan || voiceTerms.Format != format ||
+            format is not (TranslationFormat.System or TranslationFormat.Inline) || !voiceTerms.IsValid))
+            throw new InvalidOperationException("VoiceTerms does not match the active translation request.");
+        var (prompt, hits) = plan.ComposeCore(text, source, format, voiceTerms);
         bool separate = format == TranslationFormat.System;
         bool qwenMt = format == TranslationFormat.QwenMt;
         prepared?.Invoke(hits.Count, prompt.Length + (separate ? text.Length : 0), qwenMt);
@@ -320,8 +367,7 @@ internal sealed partial class ModelClient
         using var data = await SendAsync(Target.Request, JsonContent.Create(body), ct, diagnostics).ConfigureAwait(false);
         string? content = ResponseText(data.RootElement);
         if (EchoesKey(content)) throw new HubException("服务返回了敏感信息，已忽略。", reason: "sensitive_echo");
-        if (content != null && (EchoesInstruction(content, plan.Instruction(source)) ||
-            content.TrimStart().StartsWith("Suggested terms", StringComparison.OrdinalIgnoreCase)))
+        if (EchoesPrompt(content, plan.Instruction(source)) || EchoesVoiceHints(content, voiceTerms))
             throw new HubException("翻译模型回显了提示词，未使用该结果。", reason: "instruction_echo");
         if (string.IsNullOrWhiteSpace(content) || content.Length > 500)
             throw new HubException("翻译结果为空或过长。", reason: content == null ? "missing_text" :
