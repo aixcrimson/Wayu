@@ -50,7 +50,8 @@ public sealed partial class Translator
     long id, asrMs, mtMs, queueMs;
     int asrCalls, mtCalls, audioMs, failed, overflow, pending, ignored, canceled, ready;
     int Pending => Volatile.Read(ref pending);
-    public Metrics Stats => new(asrCalls + mtCalls, audioMs, failed + overflow, asrMs, mtMs, queueMs);
+    internal int CloudRequests;
+    public Metrics Stats => new(asrCalls + mtCalls + Volatile.Read(ref CloudRequests), audioMs, failed + overflow, asrMs, mtMs, queueMs);
     int localHits;
     internal string Summary => $"asr={asrCalls} mt={mtCalls} ready={ready} ignored={ignored} failed={failed} overflow={overflow} canceled={canceled} pending={Pending} {IncomingSummary} local={Volatile.Read(ref localHits)}";
 
@@ -115,8 +116,8 @@ public sealed partial class Translator
 
     public Task VoiceAsync(Clip clip) =>
         RunAsync(Source.Voice, "队友", "", clip, clip.Start);
-    internal Task DictateAsync(Clip clip, DictationRequest request, Action<long>? copied = null) =>
-        RunAsync(Source.Dictation, "我", "", clip, clip.Start, dictation: request, copied: copied);
+    internal Task DictateAsync(Clip clip, DictationRequest request, Action<long, string, bool>? outputReady = null) =>
+        RunAsync(Source.Dictation, "我", "", clip, clip.Start, dictation: request, outputReady: outputReady);
 
     internal void CancelSegment(Clip clip, DictationRequest? request)
     {
@@ -127,13 +128,14 @@ public sealed partial class Translator
             Interlocked.Increment(ref stats[source].Canceled);
             Interlocked.Increment(ref stats[source].BeforeQueue);
         }
-        Log.Info("segment.canceled", $"source={source} input={(request == null ? "cable" : "microphone")}{clip.TraceIds}" +
+        Log.Info("segment.canceled", $"source={source} input={(request == null ? "sar_rx" : "microphone")}{clip.TraceIds}" +
             $" stage=queue reason={request?.CancelReason ?? (session.IsCancellationRequested ? "pause" : "canceled")}");
     }
 
     async Task RunAsync(Source source, string speaker, string body, Clip? clip, long at, int scan = 0,
         DictationRequest? dictation = null, string? channel = null, bool teamColor = false, ChatAuthor? author = null,
-        string? displayBody = null, bool correction = false, Action<ChatAuthor>? refresh = null, Action<long>? copied = null)
+        string? displayBody = null, bool correction = false, Action<ChatAuthor>? refresh = null,
+        Action<long, string, bool>? outputReady = null)
     {
         using var work = Diagnostics?.Track();
         if (session.IsCancellationRequested || dictation is { Current: false })
@@ -150,7 +152,7 @@ public sealed partial class Translator
             Log.ChatAccepted(serial, scan, author);
         }
         string capture = source == Source.Chat ? $" scan={scan}" :
-            $" input={(dictation != null ? "microphone" : "cable")}{clip?.TraceIds}";
+            $" input={(dictation != null ? "microphone" : "sar_rx")}{clip?.TraceIds}";
         string trace = $"msg={serial} source={source}{capture}";
         if (correction) trace += " revision=1";
         var stats = Diagnostics?[source];
@@ -469,6 +471,9 @@ public sealed partial class Translator
                 JapaneseOutput = Plan.Japan && dictation != null && action == ActionKind.Translate,
                 OriginalOnly = action == ActionKind.ShowOriginal,
                 OriginalLanguage = originalLanguage,
+                ExpectsVoiceOutput = !Plan.Japan && dictation is { VoiceOutput: true } &&
+                    !dictation.VoiceOutputToken.IsCancellationRequested && copy != CopyResult.Command &&
+                    TtsTextNormalizer.Normalize(output).Length > 0,
                 TranslationLanguage = outputLanguage
             };
             bool repaint = false;
@@ -513,7 +518,7 @@ public sealed partial class Translator
                 Log.Info("message.ready", $"{trace} route={route} queueMs={wait} totalMs={Elapsed()} prepareMs={prepareMs}{RequestField()}", readyContent);
             }
             display(message);
-            if (copy == CopyResult.Copied) copied?.Invoke(message.Id);
+            outputReady?.Invoke(message.Id, output, copy == CopyResult.Command);
         }
         catch (OperationCanceledException) when (session.IsCancellationRequested || dictation is { Current: false })
         {

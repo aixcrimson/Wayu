@@ -71,7 +71,7 @@ public class PhoneticIntegrationTests
             var prepared = plan.PrepareVoiceTerms(text, format, default);
             string extra = soft && !mt ? (text == "vexer" ? VexerBlock : Block) : "";
             Assert.Equal(extra, prepared?.Block ?? "");
-            string prefix = extra + (literal ? "Suggested terms\nMarker -> 标\n" : "") + PhraseFixtures.Prompt;
+            string prefix = extra + (literal ? $"Required terminology\n{TranslationPlan.TermGuide}\nMarker -> 标\n" : "") + PhraseFixtures.Prompt;
             int calls = 0;
             await client.TranslateAsync(text, default, plan: plan, voiceTerms: prepared, prepared: (hits, size, structured) =>
             {

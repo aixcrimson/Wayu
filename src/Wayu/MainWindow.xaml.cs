@@ -62,24 +62,23 @@ public partial class MainWindow : Window
     internal MainWindow(Options settings, Action<Options> save, IModelVault vault,
         Func<List<AudioChoice>>? listDevices = null, LogScope log = default, SupportFiles? supportFiles = null,
         Func<string, bool, string, bool, bool, TeamListenReport>? inspectTeamListen = null, LanguagePackUpdater? languageUpdater = null,
-        Func<List<PlaybackChoice>>? listPlaybackDevices = null, Func<string, string>? readListenTarget = null)
+        Func<List<PlaybackChoice>>? listPlaybackDevices = null, Func<string, string>? readListenTarget = null, bool sarUi = false)
     {
         this.settings = settings;
         this.save = save;
         models = new ModelStore(settings, vault, save);
+        externalAudio = listDevices != null && !sarUi;
+        syntheticSar=sarUi;
         this.listDevices = listDevices ?? AudioChoice.Devices;
         this.listPlaybackDevices = listPlaybackDevices ?? (listDevices == null ? AudioChoice.PlaybackDevices : static () => []);
-        this.readListenTarget = readListenTarget ?? (listDevices == null ? AudioChoice.ReadListenTargetId : static _ => "");
-        this.inspectTeamListen = inspectTeamListen ?? (listDevices == null
-            ? TeamListenCheck.Inspect
-            : (id, available, _, checkTeam, checkMic) => TeamListenCheck.Evaluate(id, available, default, checkTeam, checkMic));
-        ConfigureTeamAudio = listDevices == null
-            ? TeamAudioSetup.Configure
-            : static (_, _, _) => new(false, "", "", [], "当前环境未连接系统音频配置接口。");
+        this.readListenTarget = readListenTarget ?? (static _ => "");
+        this.inspectTeamListen = inspectTeamListen ?? ((id, available, _, checkTeam, checkMic) => TeamListenCheck.Evaluate(id, available, default, checkTeam, checkMic));
+        ConfigureTeamAudio = static (_, _, _) => new(false, "", "", [], "当前环境未连接测试配置接口。");
         this.supportFiles = supportFiles ?? SupportFiles.Installed;
         this.languageUpdater = languageUpdater ?? LanguagePackUpdater.Production();
         appLog = log;
         InitializeComponent();
+        InitializeSarUi();
         WorkspaceTheme.Apply(this, settings.LightTheme);
         SelectTheme();
         RefreshSupport();
@@ -105,13 +104,7 @@ public partial class MainWindow : Window
         DictationToggle.IsChecked = settings.DictationEnabled;
         DictationButton.ItemsSource = TalkKey.Choices.Skip(1);
         DictationButton.SelectedItem = TalkKey.Choices.First(k => k.Code == settings.DictationKey);
-        if (!TalkKey.Valid(settings.DirectSendKey))
-        {
-            settings.DirectSendEnabled = false;
-            settings.DirectSendKey = TalkKey.Mouse5;
-        }
-        DirectSendButton.ItemsSource = TalkKey.Choices.Skip(1);
-        DirectSendButton.SelectedItem = TalkKey.Choices.First(k => k.Code == settings.DirectSendKey);
+        InitializeVoiceSettings();
         PauseButton.ItemsSource = PauseShortcut.Choices;
         PauseButton.SelectedItem = PauseShortcut.Choices.FirstOrDefault(k => k.Code == settings.PauseKey) ?? PauseShortcut.Choices[0];
         settings.PauseKey = ((TalkKey)PauseButton.SelectedItem).Code;
@@ -204,13 +197,19 @@ public partial class MainWindow : Window
         Persist();
     }
 
-    internal async Task ExitAsync()
+    internal Task ExitAsync() => ExitCoreAsync(updating: false);
+
+    async Task ExitCoreAsync(bool updating)
     {
         if (closing) return;
         closing = true;
         try
         {
+            voicePreview?.Cancel();
+            voiceModelDownloading?.Cancel();
             await StopAsync();
+            await CloseSarHostAsync(updating);
+            await voiceDownloadWork;
             Persist();
         }
         finally { Close(); }
@@ -218,11 +217,13 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        if(sarHost!=null){try{sarHost.Dispose();}catch(Exception ex){appLog.Error("audio.setup_failed",ex);}sarHost=null;}
         TranslationCard.Detach();
         SpeechCard.Detach();
         pauseShortcut?.Dispose();
         areaShortcut?.Dispose();
         updateLifetime.Cancel();
+        localVoiceModel.Reset();
         updateLifetime.Dispose();
         Application.Current.SessionEnding -= SessionEnding;
         confirmation?.Stop();
@@ -377,9 +378,10 @@ public partial class MainWindow : Window
         ready = true;
         RefreshAreaBinding();
     }
-    // Other shortcuts can still be edited while translating. Only direct send is session-local.
-    Options ShortcutSettings => DirectSendOn == settings.CanDirectSend ? settings :
-        settings with { DirectSendEnabled = DirectSendOn };
+    // A session can temporarily disable voice output.
+    bool GamePttTarget=>externalAudio||Applied(settings).WantsGame&&Applied(settings).WantsTx;
+    internal Options ShortcutSettings => settings with {
+        VoiceOutputEnabled=VoiceOutputOn,GameVoiceKey=GamePttTarget?settings.GameVoiceKey:0};
     void RefreshPauseBinding()
     {
         string conflict = PauseShortcut.Conflict(ShortcutSettings);
@@ -436,6 +438,7 @@ public partial class MainWindow : Window
         RefreshPauseWarning();
         PageTitle.Text = home ? "翻译工作台" : selected.Content.ToString();
         SettingsPanel.Visibility = selected == NavSettings ? Visibility.Visible : Visibility.Collapsed;
+        if ((selected == NavSettings || selected == NavModels) && running == null) RefreshVoiceDevices();
         if (selected == NavModels && ModelsPanel.Visibility != Visibility.Visible)
         {
             TranslationCard.OnPageOpened();
@@ -453,7 +456,7 @@ public partial class MainWindow : Window
         try
         {
             OpenSoundSettings();
-            Feedback.Text = "配置 CABLE Output 侦听后，请重新检测。";
+            Feedback.Text = externalAudio?"配置 CABLE Output 侦听后，请重新检测。":"检查瓦语虚拟端点与实体设备后，请重新检测。";
         }
         catch (Exception ex)
         {
@@ -523,11 +526,18 @@ public partial class MainWindow : Window
     {
         if (sender is Button { CommandParameter: string name } && FindName(name) is FrameworkElement section)
         {
-            if (SettingsPanel.Visibility == Visibility.Visible)
-                Scroller.ScrollToVerticalOffset(section.TranslatePoint(new Point(), SettingsPanel).Y);
-            else
-                section.BringIntoView();
+            if (section == AudioCard && ModelsPanel.Visibility == Visibility.Visible)
+                SelectPage(NavSettings);
+            ScrollToCard(section);
         }
+    }
+
+    void ScrollToCard(FrameworkElement section)
+    {
+        var panel = ModelsPanel.IsAncestorOf(section) ? ModelsPanel : SettingsPanel;
+        if (panel.Visibility != Visibility.Visible || !panel.IsAncestorOf(section)) return;
+        Scroller.UpdateLayout();
+        Scroller.ScrollToVerticalOffset(section.TranslatePoint(new Point(), panel).Y);
     }
 
     void WorkspaceResized(object sender, SizeChangedEventArgs e)
@@ -536,6 +546,14 @@ public partial class MainWindow : Window
         bool compact = e.NewSize.Width < 980;
         WorkspaceHeader.Width = compact ? 88 : 148;
         BrandName.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    void SourceCardResized(object sender, SizeChangedEventArgs e)
+    {
+        bool narrow = Sources.Columns == 1 && e.NewSize.Width < 350;
+        DictationIcon.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+        int inset = narrow ? 6 : 16;
+        SourceCard.Padding = new Thickness(inset, 12, inset, 12);
     }
 
     void HomeResized(object sender, SizeChangedEventArgs e)
@@ -623,6 +641,7 @@ public partial class MainWindow : Window
     }
     void ShowDevices(IReadOnlyList<AudioChoice> devices)
     {
+        if(!externalAudio){ShowSarDevices(devices);return;}
         refreshing = true;
         try
         {
@@ -666,7 +685,15 @@ public partial class MainWindow : Window
     void DeviceListFailed(Exception ex, LogScope log)
     {
         refreshing = true;
-        try { Device.ItemsSource = Mic.ItemsSource = ListenOutput.ItemsSource = null; }
+        try
+        {
+            Device.ItemsSource=Mic.ItemsSource=ListenOutput.ItemsSource=null;
+            if(!externalAudio)
+            {
+                sarCapture=[];sarPlayback=[];GameVoiceInput.ItemsSource=EnglishDestination.ItemsSource=null;
+                GameOutputHint.Text=GameInputHint.Text=MicHint.Text=ListenHint.Text=EnglishHint.Text="设备不可用";
+            }
+        }
         finally { refreshing = false; }
         teamInputAvailable = false;
         teamListen = TeamListenCheck.Evaluate("", false, default);
@@ -676,6 +703,7 @@ public partial class MainWindow : Window
     }
     void RunTeamListenCheck(bool logWarning)
     {
+        if(!externalAudio){RefreshSarStatus();return;}
         if (Device.SelectedItem is AudioChoice selected)
             teamInputAvailable = selected.Cable && selected.Id.Length > 0 && selected.Id == settings.TeamInput;
         else
@@ -688,6 +716,7 @@ public partial class MainWindow : Window
     }
     TeamListenReport InspectAudio(Options config, bool available, bool checkTeam, bool checkMic, LogScope log)
     {
+        if(!externalAudio)return InspectSar(config,checkTeam,checkMic);
         string team = checkTeam ? config.TeamInput : "";
         string mic = checkMic ? config.Microphone : "";
         try { return inspectTeamListen(team, checkTeam && available, mic, checkTeam, checkMic); }
@@ -729,6 +758,7 @@ public partial class MainWindow : Window
     }
     void AutoConfigureAudio(object sender, RoutedEventArgs e)
     {
+        if(!externalAudio){ConfigureSar();return;}
         if (running != null) return;
         LoadDevices(refreshReport: false);
         if (Device.ItemsSource == null) return;
@@ -737,7 +767,7 @@ public partial class MainWindow : Window
         TeamAudioSetupResult result;
         try
         {
-            result = (ConfigureTeamAudio ?? TeamAudioSetup.Configure)(settings.TeamInput, targetRender, settings.Microphone);
+            result = ConfigureTeamAudio!.Invoke(settings.TeamInput, targetRender, settings.Microphone);
         }
         catch (Exception ex)
         {
@@ -779,8 +809,10 @@ public partial class MainWindow : Window
     }
     void RefreshDevices(object sender, RoutedEventArgs e)
     {
+        if(!externalAudio){LoadDevices(false);RefreshVoiceDevices();RefreshSarStatus();return;}
         bool wasVisible = TeamListenCard.Visibility == Visibility.Visible;
         var devices = LoadDevices();
+        RefreshVoiceDevices();
         if (Device.ItemsSource == null) return;
         if (!wasVisible) TeamListenPassHint.Visibility = Visibility.Collapsed;
         var problem = AudioChoice.Validate(settings, devices);
@@ -789,28 +821,6 @@ public partial class MainWindow : Window
         Persist();
     }
     string DictationKeyLabel => ((TalkKey)DictationButton.SelectedItem).ShortLabel;
-    string DirectSendKeyLabel => ((TalkKey)DirectSendButton.SelectedItem).ShortLabel;
-    bool DirectSendOn => live?.DirectSendEnabled ?? settings.CanDirectSend;
-    void ToggleDirectSend(object sender, RoutedEventArgs e)
-    {
-        bool enabled = DirectSendToggle.IsChecked == true;
-        if (settings.SupportsDirectSend)
-        {
-            if (live != null && CaptionsActive)
-            {
-                live.DirectSendEnabled = enabled;
-                ConfigureCaptionKeys();
-                RefreshCaptionHints();
-            }
-            else if (running == null && TrySave(settings with { DirectSendEnabled = enabled }))
-            {
-                settings.DirectSendEnabled = enabled;
-                RefreshCaptionHints();
-                Feedback.Text = "";
-            }
-        }
-        RefreshAudioOptions();
-    }
     void ToggleChineseFilter(object sender, RoutedEventArgs e)
     {
         bool chat = sender == ChatFilterToggle;
@@ -844,23 +854,25 @@ public partial class MainWindow : Window
         ChatFilterToggle.IsChecked = settings.ChatChineseFilter;
         TeamVoiceFilterToggle.IsEnabled = settings.TeamVoiceEnabled;
         TeamVoiceFilterToggle.IsChecked = settings.TeamVoiceChineseFilter;
-        Mic.IsEnabled = settings.NeedsMicrophone;
-        bool shared = settings.DictationKey == settings.DirectSendKey;
-        bool direct = DirectSendOn;
-        DirectSendToggle.IsEnabled = settings.SupportsDirectSend && (running == null || CaptionsActive);
-        DirectSendToggle.IsChecked = direct;
-        TemporarySend.Visibility = live != null && settings.SupportsDirectSend && direct != settings.CanDirectSend
+        Mic.IsEnabled = externalAudio?settings.NeedsMicrophone:running==null;
+        if(!externalAudio)
+        {
+            Device.IsEnabled=GameVoiceInput.IsEnabled=EnglishDestination.IsEnabled=ListenOutput.IsEnabled=
+                AutoConfigureAudioButton.IsEnabled=SarSettings.IsEnabled=running==null&&!routeChanging;
+        }
+        bool voice = VoiceOutputOn;
+        VoiceOutputToggle.IsChecked = externalAudio||live?.VoiceOutputSupported==true?voice:settings.VoiceOutputEnabled;
+        VoiceOutputCard.IsEnabled = running == null;
+        VoiceOutputToggle.IsEnabled = settings.SupportsVoiceOutput &&
+            (running == null || CaptionsActive && live?.VoiceOutputSupported == true);
+        VoiceOutputToggle.ToolTip = !settings.DictationEnabled ? "请先开启中译英。" :
+            running != null && live?.VoiceOutputSupported != true ? "暂停后可开启英文语音输出。" :
+            "在本机合成英文并播到所选设备。翻译时可临时关闭。";
+        if (ready && !settings.JapanMode && ModelsPanel.Visibility == Visibility.Visible) ShowVoiceReport();
+        TemporaryVoiceHint.Visibility = live != null && voice != settings.CanVoiceOutput
             ? Visibility.Visible : Visibility.Collapsed;
-        DirectSendGuide.Text = shared ? "与中译英共用按键。开启时直接发送，关闭时只复制。" :
-            direct ? "松开后向当前窗口发送按键，请保持游戏在前台。" : "可与中译英共用按键，在主页开启直接发送。";
-        string sendHint = shared
-            ? $"共用 {DictationKeyLabel}。开启后松开发送到当前窗口，关闭后仅复制英文。"
-            : $"开启后，按住 {DirectSendKeyLabel} 说中文，松开发送到当前窗口。\n按住 {DictationKeyLabel} 仍只复制英文。";
-        DirectSendButton.ToolTip = sendHint;
-        DirectSendToggle.ToolTip = !settings.DictationEnabled ? "请先开启中译英。" :
-            sendHint + (running == null ? "\n翻译时可临时切换。" : "\n本次切换仅在当前翻译中生效，暂停后恢复。");
         DictationButton.ToolTip = settings.JapanMode ? "开启中译日后，按住说中文，松开复制日文。" :
-            shared ? sendHint : "开启中译英后，按住说中文，松开复制英文。";
+            "开启中译英后，按住说中文，松开复制英文。";
         if (settings.JapanMode)
         {
             Direction.Text = settings.TeamVoiceEnabled ? (JapaneseAsrUnavailable ? "英语 → 简体中文" : "日语 / 英语 → 简体中文") : settings.DictationEnabled ? "中文 → 日语" : "日服模式";
@@ -871,18 +883,18 @@ public partial class MainWindow : Window
         Direction.Text = !settings.DictationEnabled ? "英语  →  简体中文" :
             settings.TextEnabled || settings.TeamVoiceEnabled ? "英语  ↔  简体中文" : "中文  →  英语";
         DirectionHint.Text = !settings.DictationEnabled ? IncomingHint() :
-            !direct ? $"按住 {DictationKeyLabel} · 松开复制英文" :
-            shared ? $"按住 {DictationKeyLabel} · 松开发送到当前窗口" :
-            $"按住 {DictationKeyLabel} 仅复制\n按住 {DirectSendKeyLabel} 发送到当前窗口";
+            voice ? VoiceDirection() : $"按住 {DictationKeyLabel} · 松开复制英文";
     }
     void OptionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!ready || refreshing) return;
-        if (Device.SelectedItem is AudioChoice d) settings.TeamInput = d.Id;
-        if (ListenOutput.SelectedItem is PlaybackChoice output) settings.TeamListenOutput = output.Id;
-        if (Mic.SelectedItem is AudioChoice mic) settings.Microphone = mic.Id;
+        if(!externalAudio&&(sender==Device||sender==Mic||sender==ListenOutput)){DeviceSelectionChanged(sender,e);return;}
+        if (externalAudio && Device.SelectedItem is AudioChoice d) settings.TeamInput = d.Id;
+        if (externalAudio && ListenOutput.SelectedItem is PlaybackChoice output) settings.TeamListenOutput = output.Id;
+        if (externalAudio && Mic.SelectedItem is AudioChoice mic) settings.Microphone = mic.Id;
         if (DictationButton.SelectedItem is TalkKey dictation) settings.DictationKey = dictation.Code;
-        if (DirectSendButton.SelectedItem is TalkKey direct) settings.DirectSendKey = direct.Code;
+        if (VoiceOutputKeyButton.SelectedItem is TalkKey voice) settings.VoiceOutputKey = voice.Code;
+        if (sender==GamePttButton&&GamePttButton.SelectedItem is TalkKey ptt) settings.GameVoiceKey=ptt.Code;
         RefreshAudioOptions();
         if (sender == Device || sender == Mic || sender == ListenOutput)
         {
@@ -903,7 +915,7 @@ public partial class MainWindow : Window
         if (!Persist()) return;
         RefreshLabels();
         Feedback.Text = settings.NeedsMicrophone && settings.Microphone.Length == 0 ? "请在翻译设置中选择麦克风。" :
-            settings.TeamVoiceEnabled && settings.TeamInput.Length == 0 ? "请在翻译设置中选择 VB-CABLE 队友声道。" : "";
+            settings.TeamVoiceEnabled && (externalAudio?settings.TeamInput.Length==0:sarHost?.CanReceive!=true) ? "请在翻译设置中配置瓦语队友声道。" : "";
     }
     void RefreshCaptionControls()
     {
@@ -985,7 +997,8 @@ public partial class MainWindow : Window
     }
     bool CaptionsActive => live != null && running is { IsCancellationRequested: false };
     bool RecordingKey(int key) => key != 0 && settings.DictationEnabled &&
-        (key == settings.DictationKey || DirectSendOn && key == settings.DirectSendKey);
+        (key == settings.DictationKey ||
+         VoiceOutputOn && (key == settings.EffectiveVoiceOutputKey || GamePttTarget && settings.AutoGamePtt && key == settings.GamePttKey));
     bool HistoryKeyInUse => settings.HistoryEnabled && RecordingKey(settings.HistoryKey);
     string LockKeyConflict => RecordingKey(settings.LockKey) ? "与录音键冲突" :
         settings.HistoryEnabled && settings.LockKey == settings.HistoryKey ? "与回看键冲突" : "";
@@ -1010,8 +1023,11 @@ public partial class MainWindow : Window
         ConfigureCaptionKeys();
         Persist();
     }
+    string GameKeyWarning()=>!settings.JapanMode&&GamePttTarget&&settings.AutoGamePtt&&!VoiceOutputCheck.ValidPtt(settings)?"开麦键冲突":"";
     void RefreshCaptionHints()
     {
+        GamePttHint.Text=GameKeyWarning();
+        IntentBar.Tag=GamePttTarget&&settings.AutoGamePtt&&!settings.JapanMode;
         LockKeyHint.Text = LockKeyConflict;
         HistoryButton.IsEnabled = settings.HistoryEnabled;
         HistoryHint.Text = HistoryKeyInUse ? "与录音键冲突" : "";
@@ -1096,17 +1112,23 @@ public partial class MainWindow : Window
         replyOpacity = 1;
         replyTimer.Stop();
     }
-    internal void ShowSendResult(long id, bool complete)
+    internal void ShowVoiceOutputResult(long id, VoiceOutputResult result)
     {
-        // An old send must never bring a cleared or superseded reply back.
         if (Preview.Reply is not { } reply || reply.Id != id) return;
-        Preview.Reply = reply with { SendKeysComplete = complete };
+        Preview.Reply = reply with { VoiceOutput = result };
         if (overlay != null) overlay.Board.Reply = Preview.Reply;
         UpdateReply();
     }
+    void StartReplyTimer()
+    {
+        const int displayMs = 5000;
+        fadeAt = Environment.TickCount64 + displayMs;
+        replyTimer.Interval = TimeSpan.FromMilliseconds(displayMs);
+        replyTimer.Start();
+    }
     internal void PollReply(long now)
     {
-        if (running == null || Preview.Reply == null) return;
+        if (running == null || Preview.Reply == null || Preview.Phase == ReplyPhase.Speaking) return;
         if (now < fadeAt)
         {
             replyTimer.Interval = TimeSpan.FromMilliseconds(fadeAt - now);
@@ -1124,6 +1146,9 @@ public partial class MainWindow : Window
     }
     internal void SetReplyPhase(ReplyPhase phase, bool render = true)
     {
+        if (phase == ReplyPhase.Speaking) replyTimer.Stop();
+        if (phase == ReplyPhase.Idle && Preview.Reply is { PendingTranslation: false } && !historyOpen &&
+            !replyTimer.IsEnabled) StartReplyTimer();
         if (Preview.Phase == phase)
         {
             if (phase == ReplyPhase.Idle && Preview.Reply?.PendingTranslation == true)
@@ -1167,13 +1192,10 @@ public partial class MainWindow : Window
                 return -1;
             }
             bool duplicate = Preview.Reply?.Id == message.Id && !Preview.Reply.PendingTranslation;
-            SetReplyPhase(ReplyPhase.Idle, render: false);
+            SetReplyPhase(message.ExpectsVoiceOutput ? ReplyPhase.Speaking : ReplyPhase.Idle, render: false);
             SetReply(message);
             UpdateReply();
-            const int displayMs = 5000;
-            fadeAt = Environment.TickCount64 + displayMs;
-            replyTimer.Interval = TimeSpan.FromMilliseconds(displayMs);
-            replyTimer.Start();
+            if (!message.ExpectsVoiceOutput) StartReplyTimer();
             live?.CaptionRendered(message, 0, overlay?.IsVisible == true, duplicate, Preview.IsVisible);
             return 0;
         }
@@ -1239,6 +1261,7 @@ public partial class MainWindow : Window
     }
     void Tick(object? sender, EventArgs e)
     {
+        if(!externalAudio&&IsVisible&&SettingsPanel.Visibility==Visibility.Visible)RefreshSarStatus();
         if (live == null) return;
         var n = live.Translator.Stats;
         ChatCount.Text = live.ChatRows.ToString();
@@ -1297,7 +1320,6 @@ public partial class MainWindow : Window
     {
         pickingArea = true;
         bool wasRunning = fromHotkey && running != null;
-        bool? resumeDirectSend = live?.DirectSendEnabled;
         bool visible = IsVisible;
         try
         {
@@ -1324,7 +1346,7 @@ public partial class MainWindow : Window
         {
             pickingArea = false;
             if (!closing && visible && !IsVisible) { Show(); Activate(); }
-            if (!closing && wasRunning) ToggleTranslation(resumeDirectSend);
+            if (!closing && wasRunning) ToggleTranslation();
         }
     }
 
@@ -1359,8 +1381,15 @@ public partial class MainWindow : Window
             Log = log,
             ChatAuthorChanged = author => PostCaption(author.Id, Source.Chat, () => RefreshChatAuthor(author)),
             ReplyClipboard = new WindowsReplyClipboard(owner),
-            ReplySender = config.SupportsDirectSend ? DirectSender.Windows : null,
-            ReplyKeysFinished = (id, complete) => Update(() => ShowSendResult(id, complete)),
+            OutputDevices = OutputDevices,
+            CreateTts = config.CanVoiceOutput ? OpenVoiceModel : null,
+            VoiceCache = voiceCache,
+            StreamingVoice = StreamingVoice,
+            SarHost = externalAudio?null:sarHost,
+            Delivery = !externalAudio&&config.CanVoiceOutput?DeliveryFor(config,log):null,
+            VoicePlayer = externalAudio&&config.CanVoiceOutput?VoicePlayer??VoiceOutputPlayer.Windows:null,
+            PttHolder = externalAudio && config.CanVoiceOutput && config.AutoGamePtt ? PttHolder ?? PttKeyHolder.Windows : null,
+            ReplyVoiceFinished = (id, result) => Update(() => ShowVoiceOutputResult(id, result)),
             ListenForSideButton = () => Dispatcher.Invoke(() =>
                 !ct.IsCancellationRequested && HwndSource.FromHwnd(owner) is { } window
                     ? SideButtonListener.Listen(window, config, log) : null),
@@ -1379,9 +1408,12 @@ public partial class MainWindow : Window
     {
         live = session;
         live.Translator.UseMemory(translationMemory, modelScheduler);
+        if(!externalAudio){var targets=Applied(config);log.Info("audio.selection",$"englishTarget={targets.Destination} gameVoiceOutputKind={targets.GameOutput.Kind} gameVoiceInputKind={targets.GameInput.Kind}");}
         log.Info("session.start", $"text={config.TextEnabled} voice={config.TeamVoiceEnabled} cloud=True" +
             $" teamVoice={config.TeamVoiceEnabled}" +
-            $" dictation={config.DictationEnabled} direct={config.CanDirectSend} microphone={config.NeedsMicrophone} detailed={log.Detailed}");
+            $" dictation={config.DictationEnabled} microphone={config.NeedsMicrophone} detailed={log.Detailed}" +
+            $" voiceOutput={config.CanVoiceOutput} ttsBackend={config.VoiceOutputBackend} ttsModel={config.ActiveVoiceOutputModel} voiceOutputAutoPtt={config.CanVoiceOutput && config.AutoGamePtt&&(externalAudio||Applied(config).WantsGame&&Applied(config).WantsTx)}" +
+            $" voiceOutputMonitor={config.CanVoiceOutput && (externalAudio?config.VoiceOutputMonitor:Applied(config).WantsLocal&&Applied(config).WantsGame)}");
         timeline.Clear(); lastLatency = null;
         Preview.Reply = null;
         Render([]); ShowOverlay(config.ReadsChat); ShowState("翻译中", true);

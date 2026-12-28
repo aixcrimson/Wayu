@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants>$(DefineConstants);WAYU_AUDIO_HOST</DefineConstants>
+    <DefineConstants Condition="'$(WayuAudioFixture)' == 'true'">$(DefineConstants);WAYU_AUDIO_FIXTURE</DefineConstants>
+    <ApplicationManifest>host.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="NAudio.Wasapi" Version="3.0.1" />
+    <Compile Include="../Wayu/SarDriver.cs;../Wayu/SarWindowsIdentity.cs;../Wayu/SarAudioBuffers.cs;../Wayu/SarAudioHost.cs;../Wayu/SarMicrophone.cs;../Wayu/WasapiInput.cs;../Wayu/AudioRouting.cs;../Wayu/PttKeyHolder.cs;../Wayu/TalkKey.cs;../Wayu/SarIpc.cs;../Wayu/AudioHostStartup.cs" Link="Shared/%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

@@ -1,3 +1,5 @@
+using System.Net.Http;
+
 namespace Wayu;
 
 internal sealed class ModelStore
@@ -87,6 +89,165 @@ internal sealed class ModelStore
         catch (Exception) { throw new HubException("配置保存失败，原配置仍然有效。"); }
         options.Services = accounts;
         options.SavedModels = updated;
+    }
+
+    internal ModelProfile CurrentVoiceSynthesis => options.VoiceSynthesis ?? BailianTtsEndpoint.DefaultProfile();
+
+    internal BailianTtsSynthesizer? CreateBailianTts(HttpClient? client = null)
+    {
+        if (options.VoiceOutputBackend is not (VoiceTtsBackends.Bailian or VoiceTtsBackends.Local)) return null;
+        var profile = CurrentVoiceSynthesis;
+        if (profile.Credential == Guid.Empty) return null;
+        var endpoint = new BailianTtsEndpoint(profile);
+        string key = vault.Read(endpoint.Target(profile.Credential)) ?? "";
+        if (key.Length == 0) return null;
+        endpoint.ValidateCredential(key);
+        return new(endpoint, key, client);
+    }
+
+    internal ModelProfile CurrentExternalVoiceSynthesis(string provider) =>
+        options.ExternalVoiceSynthesis?.GetValueOrDefault(provider)??ExternalVoiceEndpoint.DefaultProfile(provider);
+
+    internal ICloudSpeechSynthesizer? CreateCloudVoiceSynthesis(HttpClient? client=null)
+    {
+        string provider=options.VoiceOutputBackend;
+        if(provider==VoiceTtsBackends.Bailian)return CreateBailianTts(client);
+        if(!VoiceTtsBackends.IsExternal(provider)||!options.HasSupportedVoiceBackend)return null;
+        var p=CurrentExternalVoiceSynthesis(provider);
+        if(p.Provider!=provider)throw new HubException("语音合成配置与所选厂商不匹配。",reason:"tts_backend_unsupported");
+        if(p.Credential==Guid.Empty)return null;
+        var endpoint=new ExternalVoiceEndpoint(p);
+        string key=vault.Read(endpoint.Target(p.Credential))??"";
+        if(key.Length==0)return null;
+        endpoint.ValidateCredential(key);
+        return new ExternalCloudTtsSynthesizer(endpoint,key,client);
+    }
+
+    internal bool VoiceSynthesisConfigured()
+    {
+        try { using var synth=CreateCloudVoiceSynthesis();return synth!=null; }
+        catch (HubException) { return false; }
+    }
+
+    internal void SaveExternalVoiceSynthesis(string provider,string replacementKey,bool clear)
+    {
+        if(!VoiceTtsBackends.IsExternal(provider)||!VoiceTtsBackends.Supported(provider))
+            throw new HubException("此合成方式尚不可用。",reason:"tts_backend_unsupported");
+        var current=CurrentExternalVoiceSynthesis(provider);
+        var profile=ExternalVoiceEndpoint.DefaultProfile(provider);
+        var endpoint=new ExternalVoiceEndpoint(profile);
+        ExternalVoiceEndpoint? old=null;
+        if(current.Credential!=Guid.Empty&&current.Provider==provider)try{old=new(current);}catch(HubException){}
+        string? previous=old?.Target(current.Credential),staged=null;
+        try{
+            if(!clear&&replacementKey.Length>0){
+                endpoint.ValidateCredential(replacementKey);
+                profile=profile with{Credential=Guid.NewGuid()};
+                staged=endpoint.Target(profile.Credential);
+                if(!vault.Write(staged,replacementKey)||vault.Read(staged)!=replacementKey)
+                    throw new HubException("无法保存语音合成密钥。");
+            }else if(!clear&&old?.Scope==endpoint.Scope)profile=profile with{Credential=current.Credential};
+            else if(!clear&&current.Credential!=Guid.Empty)throw new HubException("请重新填写语音合成密钥。");
+            var next=options.ExternalVoiceSynthesis==null?new Dictionary<string,ModelProfile>(StringComparer.Ordinal):new(options.ExternalVoiceSynthesis,StringComparer.Ordinal);
+            next[provider]=profile;
+            persist(options with{ExternalVoiceSynthesis=next});
+            options.ExternalVoiceSynthesis=next;
+        }catch(Exception ex){
+            if(staged!=null)vault.Write(staged,"");
+            if(ex is HubException)throw;
+            throw new HubException("语音配置保存失败，原配置仍然有效。");
+        }
+        if(previous!=null&&current.Credential!=profile.Credential)vault.Write(previous,"");
+    }
+
+    IEnumerable<(string Label, string Slot, ModelEndpoint Endpoint, string Key)> ImportSources(string provider="bailian")
+    {
+        foreach (var (profile, voice) in new[] { (Current.Speech, true), (Current.Translation, false),
+            (options.SavedModels?.GetValueOrDefault("asr:"+provider), true),
+            (options.SavedModels?.GetValueOrDefault("mt:"+provider), false) })
+        {
+            if (profile?.Provider != provider || TryResolve(profile, voice) is not { } endpoint) continue;
+            if(!(provider=="bailian"&&endpoint.OfficialBailian||provider=="silicon"&&endpoint.OfficialSilicon||provider=="tencent"&&endpoint.OfficialTencent||provider=="deepseek"&&endpoint.OfficialDeepSeek))continue;
+            string key;
+            try { key = ReadSaved(endpoint); endpoint.ValidateCredential(key); }
+            catch (HubException) { continue; }
+            yield return (voice ? "语音识别" : "翻译", SlotKey(provider, voice), endpoint, key);
+        }
+    }
+
+    internal (string Workspace, string SourceLabel)? FindImportableBailianSource()
+    {
+        foreach (var item in ImportSources()) return (item.Endpoint.Profile.Workspace, item.Label);
+        return null;
+    }
+
+    internal string? FindImportableExternalVoiceSource(string provider)
+    {
+        if(!VoiceTtsBackends.IsExternal(provider))return null;
+        foreach(var item in ImportSources(provider))return item.Label;
+        return null;
+    }
+
+    internal void ImportExternalVoiceSynthesis(string provider,string sourceSlot)
+    {
+        foreach(var item in ImportSources(provider))
+            if(sourceSlot==item.Slot||sourceSlot==item.Label){
+                SaveExternalVoiceSynthesis(provider,item.Key,false);return;
+            }
+        throw new HubException("未找到可导入的同厂商官方配置。");
+    }
+
+    internal void ImportBailianVoiceSynthesis(string sourceSlot)
+    {
+        foreach (var item in ImportSources())
+            if (sourceSlot == item.Slot || sourceSlot == item.Label)
+            {
+                SaveVoiceSynthesis(item.Endpoint.Profile.Workspace, options.ActiveVoiceOutputModel, item.Key, false);
+                return;
+            }
+        throw new HubException("未找到可导入的百炼配置。");
+    }
+
+    internal void SaveVoiceSynthesis(string workspace, string model, string replacementKey, bool clear)
+    {
+        var current = CurrentVoiceSynthesis;
+        BailianTtsEndpoint? old = null;
+        if (current.Credential != Guid.Empty)
+            try { old = new(current); } catch (HubException) { }
+        string? previous = old?.Target(current.Credential);
+        string? staged = null;
+        var profile = BailianTtsEndpoint.DefaultProfile() with { Workspace = workspace.Trim(), Model = model.Trim() };
+        if (!VoiceTtsCatalog.IsValidCloudModel(profile.Model)) throw new HubException("请检查合成模型。");
+        try
+        {
+            if (profile.Workspace.Length > 0 || replacementKey.Length > 0)
+            {
+                var endpoint = new BailianTtsEndpoint(profile);
+                profile = endpoint.Profile;
+                if (!clear && replacementKey.Length != 0)
+                {
+                    endpoint.ValidateCredential(replacementKey);
+                    profile = profile with { Credential = Guid.NewGuid() };
+                    staged = endpoint.Target(profile.Credential);
+                    if (!vault.Write(staged, replacementKey) || vault.Read(staged) != replacementKey)
+                        throw new HubException("无法保存语音合成密钥。");
+                }
+                else if (!clear && old?.Scope == endpoint.Scope) profile = profile with { Credential = current.Credential };
+            }
+            if (!clear && old != null && profile.Credential == Guid.Empty)
+                throw new HubException("更换业务空间时请重新填写密钥。");
+            var next = options with { VoiceSynthesis = profile, VoiceOutputCloudVoice = options.VoiceOutputCloudVoice };
+            persist(next);
+            options.VoiceSynthesis = profile;
+            options.VoiceOutputCloudVoice = next.VoiceOutputCloudVoice;
+        }
+        catch (Exception ex)
+        {
+            if (staged != null) vault.Write(staged, "");
+            if (ex is HubException) throw;
+            throw new HubException("语音配置保存失败，原配置仍然有效。");
+        }
+        if (previous != null && current.Credential != profile.Credential) vault.Write(previous, "");
     }
 
     void Migrate()

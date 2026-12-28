@@ -6,6 +6,9 @@
 
 | 项目 | 用途与来源 | 许可与随包文件 |
 | --- | --- | --- |
+| KittenTTS Nano v0.8 FP32 | [英文语音模型及音色](https://huggingface.co/KittenML/kitten-tts-nano-0.8-fp32)，按需下载或离线预置 | Apache-2.0，不随主包分发 |
+| CMU Pronouncing Dictionary | [英文发音词典](https://github.com/cmusphinx/cmudict/tree/0f8072f814306c5ee4fbf992ed853601b12c01f9)，随轻量语音包按需下载 | BSD-2-Clause，不随主包分发 |
+| [Synchronous Audio Router 0.14.0](https://github.com/eiz/SynchronousAudioRouter/releases/tag/v0.14.0) | 使用独立公开内核协议的原签名驱动 0.14.0.433，Rx/Tx 不依赖 ASIO 用户态组件 | [驱动目录 MIT](https://github.com/eiz/SynchronousAudioRouter/blob/v0.14.0/driver/LICENSE)；需单独安装，瓦语未分发 INF/CAT/SYS、MSI 或其他组件 |
 | NAudio.Wasapi 与 NAudio.Core 3.0.1 | [Windows 音频采集](https://github.com/naudio/NAudio) | MIT，third_party/NAudio/LICENSE，发布包 licenses/NAudio.txt |
 | Silero VAD 6.3 | [发布记录](https://github.com/snakers4/silero-vad/releases/tag/v6.3)与 [PyPI 包](https://pypi.org/project/silero-vad/6.3/)。仅提取 `silero_vad.onnx`，由现有 ONNX Runtime 在本地判断人声。下载包和权重均校验 SHA-256。 | MIT，third_party/Silero/LICENSE，发布包 licenses/Silero.txt |
 | RapidOcrNet 4.2.0 | [行识别](https://www.nuget.org/packages/RapidOcrNet/4.2.0)，加载 PP-OCRv6 多语种识别模型 | Apache-2.0，third_party/RapidOcrNet/LICENSE，发布包 licenses/RapidOcrNet.txt |
@@ -17,7 +20,7 @@
 
 `models/zh.onnx` 为 RapidOCR 转换的 `PP-OCRv6_rec_small.onnx`，仅重命名。`zh.txt` 直接从同一模型内嵌的 `character` 元数据导出，未使用模型目录中另列的外部词典或字体。下载地址、模型和导出结果的 SHA-256 固定在 `scripts/Get-Models.ps1`。
 
-[VB-CABLE](https://vb-audio.com/Cable/) 由用户自行下载安装，瓦语不包含驱动、安装程序或其他翻译器代码。
+旧版可使用 [VB-CABLE](https://vb-audio.com/Cable/)；本版不使用旧线，且不卸载或修改用户已安装的旧驱动。瓦语不包含其驱动、安装程序或其他翻译器代码。
 
 安装版由 [Inno Setup](https://jrsoftware.org/) 6.7.3 制作，使用 [Tools.InnoSetup](https://www.nuget.org/packages/Tools.InnoSetup/6.7.3) 和 [简体中文语言文件](https://github.com/jrsoftware/issrc/blob/is-6_7_3/Files/Languages/Unofficial/ChineseSimplified.isl)。
 

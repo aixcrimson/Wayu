@@ -225,4 +225,179 @@ public sealed class ProfileStoreTests : IDisposable
         Assert.Equal(id, Read("profile.pending"));
         Assert.Equal("{}", Read("settings.json"));
     }
+
+    [Theory]
+    [InlineData("local", 85, 85)]
+    [InlineData("bailian", 110, 110)]
+    [InlineData("silicon", 120, 110)]
+    [InlineData("tencent", 135, 100)]
+    [InlineData("deepseek", 110, 100)]
+    public void VoiceOutputRateAndProviderPreferencesSurviveMigration(string backend, int savedRate, int effectiveRate)
+    {
+        Write("settings.json", new JsonObject{
+            ["VoiceOutputBackend"]=backend, ["VoiceOutputSpeedPercent"]=savedRate,
+            ["TeamInput"]="legacy-capture", ["TeamListenOutput"]="ear",
+            ["Microphone"]="mic", ["VoiceOutputDevice"]="saved-output"
+        }.ToJsonString());
+        var store=Store();
+        var o=store.Open();
+        Assert.Equal(backend,o.VoiceOutputBackend);
+        Assert.Equal(savedRate==120?110:savedRate,o.VoiceOutputSpeedPercent);
+        Assert.Equal(effectiveRate,o.EffectiveVoiceOutputSpeed);
+        Assert.Equal(("legacy-capture","ear","mic","saved-output"),(o.TeamInput,o.TeamListenOutput,o.Microphone,o.VoiceOutputDevice));
+        Assert.Equal(effectiveRate,VoiceSynthesisCache.KeyFor(o,"A").SpeedPercent);
+        store.Save(o);
+        Assert.Equal(o,Store().Open());
+        var next=o with {VoiceOutputBackend="local"};
+        Assert.Equal(savedRate==120?110:savedRate,next.EffectiveVoiceOutputSpeed);
+        Assert.Equal(savedRate==120?110:savedRate,o.VoiceOutputSpeedPercent);
+    }
+
+    [Fact]
+    public void LatestTtsDefaultsAndRemovedDirectFieldsDoNotInheritOld120()
+    {
+        var o=Options.Decode("""{"VoiceOutputBackend":"bailian","VoiceOutputSpeedPercent":120,"DirectSendEnabled":true,"DirectSendKey":82,"DictationEnabled":true,"DictationKey":71}""");
+        Assert.Equal(110,o.EffectiveVoiceOutputSpeed);
+        Assert.Equal(110,(o with{VoiceOutputBackend="local"}).EffectiveVoiceOutputSpeed);
+        Assert.Equal(110,new Options().EffectiveVoiceOutputSpeed);
+        using var serialized=JsonDocument.Parse(JsonSerializer.Serialize(o));
+        Assert.False(serialized.RootElement.TryGetProperty("DirectSendEnabled",out _));
+        Assert.False(serialized.RootElement.TryGetProperty("DirectSendKey",out _));
+        Assert.Equal(71,o.DictationKey);
+    }
+
+    [Theory]
+    [InlineData("local",110)]
+    [InlineData("bailian",110)]
+    [InlineData("silicon",110)]
+    [InlineData("tencent",100)]
+    [InlineData("deepseek",100)]
+    public void NewDefaultCacheRatesMatchBackendCapabilities(string backend,int expected)
+    {
+        var o=new Options{VoiceOutputBackend=backend};
+        Assert.Equal(expected,VoiceSynthesisCache.KeyFor(o,"Two mid").SpeedPercent);
+        Assert.Null(o.LocalVoiceSpeedPercent);Assert.Null(o.CloudVoiceSpeedPercent);
+    }
+
+    [Fact]
+    public void ExplicitRatePreferencesAreIndependentAndMigrateWithOrderPrecedence()
+    {
+        var o=Options.Decode("""{"VoiceOutputSpeedPercent":115,"LocalVoiceSpeedPercent":125,"CloudVoiceSpeedPercent":105}""");
+        Assert.Equal(105,o.VoiceOutputSpeedPercent);
+        o.VoiceOutputBackend="local";Assert.Equal(125,o.EffectiveVoiceOutputSpeed);
+        o.VoiceOutputSpeedPercent=120; // explicitly selected the old local default; retain it
+        o.VoiceOutputBackend="tencent";Assert.Equal(105,o.VoiceOutputSpeedPercent);Assert.Equal(100,o.EffectiveVoiceOutputSpeed);
+        o.VoiceOutputBackend="silicon";Assert.Equal(105,o.EffectiveVoiceOutputSpeed);
+        o.VoiceOutputSpeedPercent=110; // explicitly selected the cloud default
+        var raw=JsonSerializer.Serialize(o);
+        Assert.Contains("\"LocalVoiceSpeedPercent\":120",raw);Assert.Contains("\"CloudVoiceSpeedPercent\":110",raw);
+        Assert.DoesNotContain("\"VoiceOutputSpeedPercent\":",raw);
+        Assert.Equal(o,Options.Decode(raw));
+        var reversed=Options.Decode("""{"LocalVoiceSpeedPercent":125,"CloudVoiceSpeedPercent":105,"VoiceOutputSpeedPercent":115}""");
+        Assert.Equal(125,reversed.LocalVoiceSpeedPercent);Assert.Equal(105,reversed.CloudVoiceSpeedPercent);
+        var malformed=Options.Decode("""{"VoiceOutputSpeedPercent":"bad","LocalVoiceSpeedPercent":{},"CloudVoiceSpeedPercent":true,"DictationEnabled":true}""");
+        Assert.True(malformed.DictationEnabled);Assert.Equal(110,malformed.EffectiveVoiceOutputSpeed);
+        Assert.Equal(110,(malformed with{VoiceOutputBackend="local"}).EffectiveVoiceOutputSpeed);
+    }
+
+    [Fact]
+    public void VoiceOutputDefaultsClampAndRoundTrip()
+    {
+        var old = Options.Decode("""{"DictationEnabled":true}""");
+        Assert.Equal(110, old.VoiceOutputSpeedPercent);
+        Assert.Equal(110, new Options().VoiceOutputSpeedPercent);
+        Assert.False(old.CanVoiceOutput);
+        Assert.True(old.UsesCloudVoiceOutput);
+        Assert.Equal("Andy_v3.1", old.ActiveVoiceOutputVoice);
+        Assert.Equal("Jasper", (old with { VoiceOutputVoice = "obsolete", VoiceOutputBackend = "local" }).ActiveVoiceOutputVoice);
+        Assert.False(old.AutoGamePtt);
+        Assert.Equal(0, old.VoiceOutputKey);
+        old.DictationKey = 'R';
+        Assert.Equal('R', old.EffectiveVoiceOutputKey);
+        var o = old with { VoiceOutputEnabled = true, VoiceOutputKey = 'T', VoiceOutputDevice = "endpoint",
+            VoiceOutputVoice = "Bella", VoiceOutputSpeedPercent = 500, VoiceOutputVolume = 1,
+            VoiceOutputMonitor = false, VoiceOutputMonitorVolume = -1, GameVoiceKey=TalkKey.Mouse5 };
+        Assert.Equal((135, 20, 0, 0), (o.VoiceOutputSpeedPercent, o.VoiceOutputVolume,
+            o.VoiceOutputMonitorVolume, o.GamePttKey));
+        Store().Save(o);
+        Assert.Equal(o, Store().Open());
+        Assert.False((o with { JapanMode = true }).CanVoiceOutput);
+    }
+
+    [Fact]
+    public void GameOpenKeyMigratesOldOnAndOffWithoutSilentlyEnablingOrSerializingLegacyFlags()
+    {
+        string on=System.Text.Json.JsonSerializer.Serialize(Options.Decode("""{"VoiceOutputAutoPtt":true,"VoiceOutputPttKey":86}"""));
+        using var doc=System.Text.Json.JsonDocument.Parse(on);
+        Assert.True(doc.RootElement.TryGetProperty("GameVoiceKey",out var key));
+        Assert.Equal(86,key.GetInt32());
+        Assert.False(doc.RootElement.TryGetProperty("VoiceOutputAutoPtt",out _));
+        Assert.False(doc.RootElement.TryGetProperty("VoiceOutputPttKey",out _));
+        string off=System.Text.Json.JsonSerializer.Serialize(Options.Decode("""{"VoiceOutputAutoPtt":false,"VoiceOutputPttKey":86}"""));
+        using var offDoc=System.Text.Json.JsonDocument.Parse(off);
+        Assert.False(offDoc.RootElement.TryGetProperty("GameVoiceKey",out var offKey)&&offKey.ValueKind==System.Text.Json.JsonValueKind.Number&&offKey.GetInt32()!=0);
+    }
+
+    [Theory]
+    [InlineData("""{"VoiceOutputAutoPtt":true,"VoiceOutputPttKey":84}""",84)]
+    [InlineData("""{"VoiceOutputAutoPtt":true}""",86)]
+    [InlineData("""{"VoiceOutputAutoPtt":false,"VoiceOutputPttKey":84}""",0)]
+    [InlineData("""{"VoiceOutputPttKey":84}""",0)]
+    [InlineData("""{"VoiceOutputAutoPtt":true,"VoiceOutputPttKey":5}""",0)]
+    [InlineData("""{"VoiceOutputAutoPtt":"true","VoiceOutputPttKey":86}""",0)]
+    [InlineData("""{"GameVoiceKey":0,"VoiceOutputAutoPtt":true,"VoiceOutputPttKey":86}""",0)]
+    [InlineData("""{"VoiceOutputAutoPtt":true,"VoiceOutputPttKey":86,"GameVoiceKey":0}""",0)]
+    [InlineData("""{"GameVoiceKey":84,"VoiceOutputAutoPtt":true,"VoiceOutputPttKey":86}""",84)]
+    [InlineData("""{"GameVoiceKey":"invalid","VoiceOutputAutoPtt":true,"VoiceOutputPttKey":86}""",0)]
+    [InlineData("""{"GameVoiceKey":null,"VoiceOutputAutoPtt":true,"VoiceOutputPttKey":86}""",0)]
+    public void GamePttMigrationNeverSilentlyEnablesUnsafeOldChoice(string json,int expected)
+    {
+        var o=Options.Decode(json);
+        Assert.Equal(expected,o.GamePttKey);Assert.Equal(expected!=0,o.AutoGamePtt);
+        var roundtrip=Options.Decode(System.Text.Json.JsonSerializer.Serialize(o));
+        Assert.Equal(o,roundtrip);
+    }
+
+    [Fact]
+    public void NewLocalDefaultAndMaximumAreSeparateFromApiAndExplicitPriorValues()
+    {
+        var o=Options.Decode("""{"VoiceOutputBackend":"local","VoiceOutputSpeedPercent":120}""");
+        Assert.Equal(110,o.EffectiveVoiceOutputSpeed);
+        Assert.Null(o.LocalVoiceSpeedPercent);
+        o.VoiceOutputSpeedPercent=150;
+        Assert.Equal(150,o.LocalVoiceSpeedPercent);
+        Assert.Equal(150,VoiceSynthesisCache.KeyFor(o,"Two mid").SpeedPercent);
+        o.VoiceOutputBackend="bailian";
+        Assert.Equal(110,o.EffectiveVoiceOutputSpeed);
+        o.VoiceOutputSpeedPercent=150;
+        Assert.Equal(135,o.CloudVoiceSpeedPercent);
+        o.VoiceOutputBackend="local";
+        Assert.Equal(150,o.EffectiveVoiceOutputSpeed);
+        var explicitOld=Options.Decode("""{"VoiceOutputBackend":"local","LocalVoiceSpeedPercent":120}""");
+        Assert.Equal(120,explicitOld.EffectiveVoiceOutputSpeed);
+    }
+
+    [Theory]
+    [InlineData("""{"VoiceOutputBackend":"local","LocalVoiceSpeedPercent":150,"CloudVoiceSpeedPercent":150}""",150,135)]
+    [InlineData("""{"VoiceOutputBackend":"local","LocalVoiceSpeedPercent":180,"CloudVoiceSpeedPercent":70}""",150,85)]
+    [InlineData("""{"VoiceOutputBackend":"local","VoiceOutputSpeedPercent":150}""",135,135)]
+    [InlineData("""{"VoiceOutputBackend":"local","VoiceOutputSpeedPercent":140}""",135,135)]
+    [InlineData("""{"VoiceOutputBackend":"local","LocalVoiceSpeedPercent":120}""",120,110)]
+    [InlineData("""{"VoiceOutputBackend":"local","VoiceOutputSpeedPercent":120,"CloudVoiceSpeedPercent":125}""",110,125)]
+    public void LocalAndCloudBoundsRoundtripOldExplicitAndLegacyGlobal(string json,int local,int cloud)
+    {
+        var o=Options.Decode(json);
+        Assert.Equal(local,o.EffectiveVoiceOutputSpeed);
+        Assert.Equal(local,VoiceSynthesisCache.KeyFor(o,"A").SpeedPercent);
+        Assert.Equal(o,Options.Decode(JsonSerializer.Serialize(o)));
+        o.VoiceOutputBackend="silicon";
+        Assert.Equal(cloud,o.EffectiveVoiceOutputSpeed);
+        Assert.Equal(cloud,VoiceSynthesisCache.KeyFor(o,"A").SpeedPercent);
+        o.VoiceOutputBackend="deepseek";
+        Assert.Equal(100,o.EffectiveVoiceOutputSpeed);
+        o.VoiceOutputBackend="local";
+        Assert.Equal(local,o.EffectiveVoiceOutputSpeed);
+        o.VoiceOutputBackend="bailian";
+        Assert.Equal(cloud,o.EffectiveVoiceOutputSpeed);
+    }
 }

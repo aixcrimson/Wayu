@@ -13,6 +13,7 @@
   <ItemGroup>
     <Using Remove="System.Drawing;System.Windows.Forms" />
     <InternalsVisibleTo Include="Wayu.Tests" />
+    <ProjectReference Include="../Wayu.AudioHost/Wayu.AudioHost.csproj" ReferenceOutputAssembly="false" Private="false" />
     <EmbeddedResource Include="$(WayuLanguagePack)" LogicalName="Wayu.Language" Condition="'$(WayuLanguagePack)' != ''" />
     <EmbeddedResource Include="Assets/Glossary.tsv" LogicalName="Wayu.Glossary" Condition="'$(WayuLanguagePack)' == ''" />
     <EmbeddedResource Include="Assets/TestEn.wav" LogicalName="Wayu.TestEn.wav" />
@@ -42,6 +43,21 @@
              Value="$(AssemblyVersion)" />
     <ItemGroup>
       <FileWrites Include="$(ApplicationManifest)" />
+    </ItemGroup>
+  </Target>
+  <Target Name="CopyAudioHost" AfterTargets="Build">
+    <ItemGroup>
+      <AudioHostFiles Include="../Wayu.AudioHost/bin/$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)/Wayu.AudioHost.exe;../Wayu.AudioHost/bin/$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)/Wayu.AudioHost.dll;../Wayu.AudioHost/bin/$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)/Wayu.AudioHost.deps.json;../Wayu.AudioHost/bin/$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)/Wayu.AudioHost.runtimeconfig.json;../Wayu.AudioHost/bin/$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)/NAudio.Core.dll;../Wayu.AudioHost/bin/$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)/NAudio.Wasapi.dll;../Wayu.AudioHost/bin/$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)/System.Numerics.Tensors.dll"/>
+    </ItemGroup>
+    <Copy SourceFiles="@(AudioHostFiles)" DestinationFolder="$(OutDir)audio-host" SkipUnchangedFiles="true"/>
+  </Target>
+  <Target Name="PublishAudioHost" BeforeTargets="ComputeFilesToPublish">
+    <ItemGroup>
+      <_HostPublish Include="$(OutDir)audio-host/*"/>
+      <ResolvedFileToPublish Include="@(_HostPublish)">
+        <RelativePath>audio-host/%(Filename)%(Extension)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
     </ItemGroup>
   </Target>
 </Project>

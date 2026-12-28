@@ -222,7 +222,7 @@ public partial class VoiceTests
         Assert.Equal(team, AudioChoice.Validate(options, [mic]) != null);
         Assert.Equal(dictation, AudioChoice.Validate(options, [cable]) != null);
         var live = new LiveSession(options, new(""), _ => Assert.Fail(), _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
-        Assert.Equal(team, live.ReadsCable);
+        Assert.Equal(team, live.ReadsTeam);
         Assert.Equal(dictation, live.ReadsMicrophone);
         Assert.Equal(team || dictation, live.ReadsVoice);
         Assert.False(live.ReadsChat);

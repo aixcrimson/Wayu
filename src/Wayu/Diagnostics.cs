@@ -157,7 +157,7 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
             "decision" => value is "Translate" or "Ignore" or "ShowOriginal",
             "source" => value is "Chat" or "Voice" or "Dictation",
             "copy" => value is "Copied" or "Changed" or "Busy" or "Failed" or "Command",
-            "input" => value is "cable" or "microphone",
+            "input" => value is "cable" or "sar_rx" or "microphone",
             "trigger" => value is "change" or "timer" or "retry",
             "align" => value is "empty" or "latest" or "history" or "recent" or "pending",
             "tail" => value is "empty" or "exact" or "fuzzy" or "aligned" or "shared" or "trailing" or "new",
@@ -172,24 +172,38 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
             "limit" => value is "jobs" or "waiters" or "replies" or "models",
             "pauseMode" or "shadowMode" => value is "fixed" or "warmup" or "quiet" or "guarded" or "burst",
             "gapSource" => value is "poll" or "qpc" or "arrival",
-            "stage" => value is "queue" or "asr" or "language" or "missing_key" or "translation" or "clipboard" or "dispatch"
+            "englishTarget" => value is "Earphones" or "Game" or "Both",
+            "gameVoiceOutputKind" or "gameVoiceInputKind" => value is "Unspecified" or "SarRx" or "SarTx" or "PhysicalPlayback" or "PhysicalCapture",
+            "localResult" or "gameResult" => value is "NotSelected" or "Ready" or "Waiting" or "NotForeground" or "NotConfirmed" or "Unavailable" or "Completed" or "Failed" or "Canceled",
+            "ttsPack" => value is "kitten-en-v1",
+            "ttsMedia" => value is "sse" or "json" or "pcm" or "wav" or "binary" or "other",
+            "ttsFraming" => value is "chunked" or "content_length" or "end_stream" or "unconfirmed" or "websocket",
+            "ttsEnvelope" => value is "wave" or "pcm",
+            "ttsLengthKind" => value is "placeholder" or "finite",
+            "voiceId" => VoiceTtsCatalog.IsKnownVoice(value.ToString()),
+            "ttsBackend" => VoiceTtsBackends.Supported(value.ToString()),
+            "ttsModel" => VoiceTtsCatalog.IsKnownCloudModel(value.ToString()) || value is "kitten-en-v1",
+            "stage" => value is "tts" or "tts_play" or "queue" or "asr" or "language" or "missing_key" or "translation" or "clipboard" or "dispatch"
                 or "prepare" or "end_to_end" or "recognize" or "parse" or "review" or "align" or "join"
                 or "queue_worker" or "queue_asr" or "queue_translation" or "cancel_exit"
                 or "queue_cache" or "queue_cloud" or "queue_join",
             "state" => value is "loading" or "listening" or "screen_missing" or "reading" or "resolution_mismatch" or "retry",
-            "reason" => value is "majority" or "minority" or "half" or "english" or "no_source" or "missing_key" or "voice_route"
+            "reason" => value is "tts_key_missing" or "tts_backend_unsupported" or "tts_model_missing" or "tts_model_invalid" or "voice_output_missing"
+                or "voice_output_loopback" or "voice_output_muted" or "voice_output_empty" or "monitor_loopback"
+                or "ptt_conflict" or "command" or "majority" or "minority" or "half" or "english" or "no_source" or "missing_key" or "voice_route"
                 or "unsaved" or "history_open" or "history" or "evicted" or "not_listed" or "filtered"
                 or "silence" or "no_packets" or "short_voice" or "no_voice" or "limit" or "pause" or "new_press" or "disabled"
                 or "http_error" or "data_inspection" or "invalid_audio" or "invalid_parameter" or "rate_limited"
-                or "quota_exceeded" or "model_not_found" or "invalid_credential" or "provider_error" or "invalid_json" or "invalid_response"
-                or "response_too_large" or "incomplete" or "sensitive_echo" or "instruction_echo" or "invalid_translation" or "missing_text"
+                or "quota_exceeded" or "tts_billing_gate" or "tts_billing_required" or "tts_free_quota_exhausted" or "tts_account_arrears" or "tts_permission_denied" or "model_not_found" or "invalid_credential" or "provider_error" or "invalid_json" or "invalid_response"
+                or "response_too_large" or "tts_underrun" or "tts_wave_header" or "tts_wave_placeholder_unknown" or "tts_wave_length" or "tts_pcm_format" or "tts_stream_missing_stop" or "tts_http_truncated" or "tts_response_type" or "tts_empty" or "tts_alignment" or "incomplete" or "sensitive_echo" or "instruction_echo" or "invalid_translation" or "missing_text"
                 or "queue_full" or "budget" or "replaced" or "unconfirmed" or "reset" or "timeout" or "canceled" or "released" or "invalid" or "device" or "error"
                 or "empty" or "too_long" or "unsupported" or "mixed" or "chinese" or "no_words" or "gap" or "no_chinese"
                 or "held" or "initialize_failed" or "target_missing" or "target_closed"
                 or "size_changed" or "frame_failed" or "access_lost" or "device_lost" or "cursor_disable_failed" or "no_first_frame"
                 or "listen_disabled" or "listen_target_missing" or "listen_loopback" or "default_render_cable" or "listen_target_mismatch"
                 or "mic_access_denied" or "cable_render_missing" or "audio_muted" or "mic_unavailable",
-            "japan" or "structured" or "vocabulary" or "cleaned" or "enabled" or "text" or "teamVoice" or "cloud" or "running" or "overlay" or "excluded" or "ocr" or "vad"
+            "rxMuted" or "listenMuted" or "txMuted" or "sarRx" or "sarTx" or "sarDefaultsUnchanged" or "voiceOutput" or "voiceOutputAutoPtt" or "voiceOutputMonitor" or "ttsCached" or "ttsTerminal" or "monitor" or "ptt" or "forced"
+                or "japan" or "structured" or "vocabulary" or "cleaned" or "enabled" or "text" or "teamVoice" or "cloud" or "running" or "overlay" or "excluded" or "ocr" or "vad"
                 or "detailed" or "microphone" or "duplicate" or "dictation" or "direct" or "expanded" or "raw" or "self" or "locked"
                 or "explicit" or "oldSelf" or "visible" or "previewVisible" or "allLabel" or "firstGap" or "official" or "configured" or "partial"
                 => value is "True" or "False",
@@ -204,7 +218,7 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
             "network" => Enum.TryParse<HttpRequestError>(value, out var error) && value.SequenceEqual(error.ToString()),
             "revision" or "feishu" or "terms" or "words" or "contextChars" or "hits" or "phonetic" or "foreign" or "total"
                 or "request" or "httpSent" or "httpResponses" or "httpFailed" or "httpCanceled" or "usageReports"
-                or "inputTokens" or "outputTokens" or "totalTokens" or "attempts"
+                or "inputTokens" or "outputTokens" or "totalTokens" or "characters" or "attempts"
                 or "press" or "segment" or "preRollMs" or "tailMs" or "trimMs" or "firstPacketMs" or "heldMs"
                 or "pauseMs" or "shadowMs" or "noiseRms"
                 or "shadowTriggers" or "shadowResumed" or "shadowConfirmed" or "shadowEnded"
@@ -214,10 +228,10 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
                 or "earlyCuts" or "savedMs" or "weakVetoes" or "burstEvents" or "shortDropped"
                 or "maxPacketGapMs" or "releaseGapMs"
                 or "peakBufferedMs" or "overruns" or "droppedSamples"
-                or "peak" or "rms" or "clipped" or "vadPeak" or "vadRun" or "rejectedStarts" or "measuredMs"
+                or "rxPeak" or "listenPeak" or "speechPeak" or "peak" or "rms" or "clipped" or "vadPeak" or "vadRun" or "rejectedStarts" or "measuredMs"
                 or "messages" or "revisions" or "asrFailed" or "mtFailed" or "copied" or "skipped" or "corrected" or "deferred"
                 or "samples" or "avgMs" or "p50Ms" or "p95Ms" or "maxMs" or "dispatchMs" or "prepareMs"
-                or "noFrame" or "unchanged" or "captureErrors" or "ocrErrors" or "cableSegments" or "micSegments"
+                or "noFrame" or "unchanged" or "captureErrors" or "ocrErrors" or "cableSegments" or "teamSegments" or "micSegments"
                 or "bodyMin" or "speakerMin" or "beforeQueue"
                 or "windowMs" or "windowPeak" or "windowRms" or "windowClipped" or "windowVadPeak" or "windowVadRun" or "windowVoiced"
                 or "pendingScan" or "confirmedBy" or "chatCloud" or "correctionCloud" or "correctionLimit" or "joined" or "cached"
@@ -227,8 +241,9 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
                 or "overlapPeak" or "overlapMs"
                 or "jobsDropped" or "waitersDropped" or "replyDropped" or "freeSlots"
                 or "ocrReused" or "ocrInferred" or "ocrColored" or "ocrRetries"
-                or "promptChars" or "outputChars" or "sourceChars" => !value.ContainsAnyExceptInRange('0', '9'),
-            "ms" or "ageMs" or "audioMs" or "queueMs" or "totalMs" or "durationMs" or "latencyMs" or "receivedMs" or "silentMs"
+                or "promptChars" or "outputChars" or "sourceChars"
+                or "sarRxFrames" or "sarSkipped" or "sarMonitorLost" or "sarMonitorUnderflows" or "sarSpeechLost" or "underruns" or "gapMs" or "ttsPlayed" or "ttsCachedCount" or "ttsFailed" or "ttsCanceled" or "ttsChunks" or "ttsChars" or "ttsHttpStatus" or "ttsRate" or "ttsChannels" or "ttsBits" or "ttsHeaderBytes" or "ttsRiffDeclared" or "ttsDataDeclared" or "ttsDataBytes" or "files" => !value.ContainsAnyExceptInRange('0', '9'),
+            "localFirstMs" or "localDoneMs" or "gameFirstMs" or "gameDoneMs" or "firstPcmMs" or "bufferReadyMs" or "firstOutputMs" or "synthDoneMs" or "playDoneMs" or "ms" or "ageMs" or "audioMs" or "queueMs" or "totalMs" or "durationMs" or "latencyMs" or "receivedMs" or "silentMs"
                 or "msg" or "slot" or "scan" or "scans" or "frame" or "frames" or "boxes" or "rejected" or "reused" or "colored" or "inferred" or "lines" or "parsed"
                 or "eligible" or "suppressed" or "new" or "matched" or "retained" or "history" or "recent" or "registered" or "system" or "broadcast" or "party" or "invalid" or "stale" or "rendered"
                 or "outside" or "duplicates" or "requests" or "asr" or "mt" or "ready" or "ignored" or "failed" or "dropped" or "overflow"

@@ -151,13 +151,79 @@ public partial class ModelTests
                 }
                 else
                 {
-                    string prefix = hit ? $"Suggested terms\n捷风 -> {expected}\n" : "";
+                    string prefix = hit ? $"Required terminology\n{TranslationPlan.TermGuide}\n捷风 -> {expected}\n" : "";
                     Assert.Equal(prefix + instruction + "\n" + phrase, content);
                 }
                 return Chat(japan ? "来たよ" : "Coming");
             });
             await new ModelClient(endpoint, "demo", http).TranslateAsync(phrase, default, true, plan);
         }
+    }
+
+    [Theory]
+    [InlineData("甲 Q", false)]
+    [InlineData("甲Q", true)]
+    public async Task JapaneseSpacingHintsDoNotRelaxKanjiValidation(string body, bool literal)
+    {
+        var pack = new LanguagePack(PhraseFixtures.Pack().Data with
+        {
+            Rows = [["测试", "甲Q", "", "Example", "", "星空", ""]]
+        });
+        var plan = new TranslationPlan(new Options { JapanMode = true }, pack);
+        using var http = Http(async request =>
+        {
+            using var json = JsonDocument.Parse(await request.Content!.ReadAsByteArrayAsync());
+            Assert.Contains(body + " -> 星空", json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString());
+            return Chat("星空");
+        });
+        var client = new ModelClient(Endpoint("deepseek"), "demo", http);
+        var task = client.TranslateAsync(body, default, true, plan);
+        if (literal) Assert.Equal("星空", await task);
+        else Assert.Equal("invalid_translation", (await Assert.ThrowsAsync<HubException>(() => task)).Reason);
+    }
+
+    [Theory]
+    [InlineData("deepseek", "deepseek-flash")]
+    [InlineData("tencent", "hy-mt3-lite")]
+    [InlineData("bailian", "qwen-mt-flash")]
+    public async Task EnglishDictationKeepsSpacedTranscriptAndSuppliesBothTerms(string provider, string model)
+    {
+        var pack = new LanguagePack(PhraseFixtures.Pack().Data with
+        {
+            Rows = [
+                ["测试", "Q甲", "", "Q gate", "", "ゲート", ""],
+                ["测试", "乙", "丙", "Example", "XZ", "テスト", ""]
+            ]
+        });
+        var plan = new TranslationPlan(resources: pack);
+        const string text = "Q 甲有丙。";
+        var endpoint = ModelEndpoint.Resolve(Preset(provider) with { Model = model }, false);
+        int calls = 0;
+        using var http = Http(async request =>
+        {
+            calls++;
+            using var json = JsonDocument.Parse(await request.Content!.ReadAsByteArrayAsync());
+            var root = json.RootElement;
+            string content = VerifyTranslationMessages(root, endpoint, plan, text, Source.Dictation);
+            if (root.TryGetProperty("translation_options", out var options))
+            {
+                Assert.Equal(plan.Instruction(Source.Dictation), options.GetProperty("domains").GetString());
+                var terms = options.GetProperty("terms").EnumerateArray();
+                Assert.Equal(["Q 甲", "丙"], terms.Select(t => t.GetProperty("source").GetString()));
+                Assert.Equal(["Q gate", "XZ"], terms.Select(t => t.GetProperty("target").GetString()));
+            }
+            else
+            {
+                Assert.Contains("Required terminology\n", content);
+                Assert.Contains("Preserve abbreviations and case.", content);
+                Assert.Contains("Q 甲 -> Q gate\n丙 -> XZ\n", content);
+                Assert.EndsWith("\n" + text, content);
+            }
+            return Chat("XZ at Q gate");
+        });
+        var client = new ModelClient(endpoint, "demo", http);
+        Assert.Equal("XZ at Q gate", await client.TranslateAsync(text, default, true, plan));
+        Assert.Equal(1, calls);
     }
 
     [Theory]

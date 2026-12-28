@@ -172,7 +172,7 @@ public partial class VoiceTests
             Assert.Contains("measuredMs=192 peak=2100 rms=1485", quiet.Levels.Fields);
             Assert.Contains("vadPeak=500 vadRun=3", quiet.Levels.Fields);
             Assert.Contains("windowMs=0 ", gate.ReadStats(finishWindow: true).Window.WindowFields);
-            log.Debug("audio.stats", $"source=Voice input=cable {quiet.Fields(true, true)}");
+            log.Debug("audio.stats", $"source=Voice input=sar_rx {quiet.Fields(true, true)}");
 
             gate.Samples(bytes, 0, 0, 0);
             gate.Poll(false);
@@ -181,7 +181,7 @@ public partial class VoiceTests
             Assert.Contains("windowMs=0 ", gate.Snapshot.Window.WindowFields);
             gate.Samples(MemoryMarshal.AsBytes(Sound(32, short.MaxValue).AsSpan()), 0, 0, 0);
             gate.Discard();
-            new AudioReports(log, "source=Voice input=cable", false).Close(gate.Snapshot, "canceled", null);
+            new AudioReports(log, "source=Voice input=sar_rx", false).Close(gate.Snapshot, "canceled", null);
             var close = Assert.Single(writer.Recent(), e => e.Code == "audio.close");
             Assert.True(close.Matches("windowMs=32") && close.Matches("windowClipped=512"));
             Assert.True(close.Matches("measuredMs=320"));
@@ -232,7 +232,7 @@ public partial class VoiceTests
     {
         WithAudioLog(false, (writer, log) =>
         {
-            var reports = new AudioReports(log, "source=Voice input=cable", false);
+            var reports = new AudioReports(log, "source=Voice input=sar_rx", false);
             var gate = new VoiceGate(new Marker(), _ => Assert.Fail(), () => Permit.Capture);
             var data = MemoryMarshal.AsBytes(Sound(96).AsSpan());
             gate.Samples(data, AudioClientBufferFlags.DataDiscontinuity, 0, 0);
@@ -269,7 +269,7 @@ public partial class VoiceTests
             var entries = writer.Recent();
             Assert.Equal(2, entries.Length);
             Assert.All(entries, e => Assert.True(e.Code == "audio.segment" && e.Matches("source=Voice") &&
-                e.Matches("input=cable") && !e.Fields.Contains("press=")));
+                e.Matches("input=sar_rx") && !e.Fields.Contains("press=")));
             Assert.True(entries[0].Matches("segment=1") && entries[0].Matches("reason=silence") &&
                 entries[0].Matches("trimMs=356") && entries[0].Matches("tailMs=60"));
             Assert.True(entries[1].Matches("segment=2") && entries[1].Matches("reason=no_packets"));
@@ -447,7 +447,7 @@ public class AudioDiagnosticsTests(ITestOutputHelper output)
             Assert.Equal((1, 0, 1, 96L * 16), (prodShadow.Triggers, prodShadow.Resumed, prodShadow.Confirmed, prodShadow.SavedSamples));
             Assert.Equal((2, 1, 1, 128L * 16), (prodShadow.Triggers9, prodShadow.Resumed9, prodShadow.Confirmed9, prodShadow.SavedSamples9));
             Assert.Equal((2, 1, 1, 160L * 16), (prodShadow.Triggers8, prodShadow.Resumed8, prodShadow.Confirmed8, prodShadow.SavedSamples8));
-            log.Info("audio.shadow", $"input=cable source=Voice {prodShadow.SummaryFields}");
+            log.Info("audio.shadow", $"input=sar_rx source=Voice {prodShadow.SummaryFields}");
 
             var allEntries = writer.Recent();
             Assert.DoesNotContain(allEntries, e => e.Code == "log.invalid");
@@ -556,7 +556,7 @@ public class AudioDiagnosticsTests(ITestOutputHelper output)
             Assert.Equal(1, adaptive.BurstEvents);
             clips[2].LogSegment(log);
 
-            log.Info("audio.adaptive", $"input=cable source=Voice {adaptive.SummaryFields} shortDropped=0");
+            log.Info("audio.adaptive", $"input=sar_rx source=Voice {adaptive.SummaryFields} shortDropped=0");
             var entries = writer.Recent();
             Assert.DoesNotContain(entries, e => e.Code == "log.invalid");
             var summary = Assert.Single(entries, e => e.Code == "audio.adaptive");

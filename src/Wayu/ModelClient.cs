@@ -130,7 +130,7 @@ internal sealed partial class ModelClient
         };
     }
 
-    static string? SanitizeProviderCode(string? raw, string key)
+    internal static string? SanitizeProviderCode(string? raw, string key)
     {
         string? trimmed = raw?.Trim();
         if (string.IsNullOrEmpty(trimmed) || trimmed.Length > 64 ||
@@ -170,7 +170,7 @@ internal sealed partial class ModelClient
         catch { return ("http_error", null); }
     }
 
-    static string MapErrorCode(string code)
+    internal static string MapErrorCode(string code)
     {
         string lower = code.ToLowerInvariant();
         if (lower.StartsWith("throttling.", StringComparison.Ordinal)) return "rate_limited";
@@ -194,25 +194,28 @@ internal sealed partial class ModelClient
         };
     }
 
+    internal static async Task<HubException> BuildHttpFailureAsync(HttpResponseMessage response, string key, CancellationToken ct)
+    {
+        int code = (int)response.StatusCode;
+        var (reason, providerCode) = await ReadErrorReasonAsync(response, key, ct).ConfigureAwait(false);
+        string message = code == 400 && reason == "data_inspection"
+            ? "服务审核未通过，已跳过本次内容（400）。"
+            : code switch
+            {
+                >= 300 and < 400 => "服务要求重定向，已停止请求。请核对 API 地址。",
+                401 or 403 => "请检查密钥、地域和模型权限。",
+                404 => "找不到接口或模型，请核对 API 地址和模型名称。",
+                429 => "请求限流或额度不足。",
+                _ => $"服务请求未成功（{code}）。"
+            };
+        return new HubException(message, code, reason, providerCode);
+    }
+
     static async Task<JsonDocument> ReadResponseAsync(HttpResponseMessage response, bool hasPayload, string key, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        int code = (int)response.StatusCode;
         if (!response.IsSuccessStatusCode)
-        {
-            var (reason, providerCode) = await ReadErrorReasonAsync(response, key, ct).ConfigureAwait(false);
-            string message = code == 400 && reason == "data_inspection"
-                ? "服务审核未通过，已跳过本次内容（400）。"
-                : code switch
-                {
-                    >= 300 and < 400 => "服务要求重定向，已停止请求。请核对 API 地址。",
-                    401 or 403 => "请检查密钥、地域和模型权限。",
-                    404 => "找不到接口或模型，请核对 API 地址和模型名称。",
-                    429 => "请求限流或额度不足。",
-                    _ => $"服务请求未成功（{code}）。"
-                };
-            throw new HubException(message, code, reason, providerCode);
-        }
+            throw await BuildHttpFailureAsync(response, key, ct).ConfigureAwait(false);
         var bytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
         if (hasPayload && bytes.Length > 256 * 1024)
             throw new HubException("服务返回的数据过大。", reason: "response_too_large");
@@ -235,7 +238,9 @@ internal sealed partial class ModelClient
 
     internal static bool EchoesPrompt(string? text, string? instruction) =>
         !string.IsNullOrEmpty(text) && (EchoesInstruction(text, instruction) ||
-            text.TrimStart().StartsWith("Suggested terms", StringComparison.OrdinalIgnoreCase));
+            text.TrimStart().StartsWith("Suggested terms", StringComparison.OrdinalIgnoreCase) ||
+            text.TrimStart().StartsWith(TranslationPlan.TermHeader, StringComparison.OrdinalIgnoreCase) ||
+            EchoesInstruction(text, TranslationPlan.TermGuide));
 
     internal bool IsLocalOutputAllowed(string target, string formatted, string? instruction) =>
         !EchoesKey(target) && !EchoesKey(formatted) &&
@@ -372,8 +377,11 @@ internal sealed partial class ModelClient
         if (string.IsNullOrWhiteSpace(content) || content.Length > 500)
             throw new HubException("翻译结果为空或过长。", reason: content == null ? "missing_text" :
                 string.IsNullOrWhiteSpace(content) ? "empty" : "too_long");
-        if (outgoing && (!TranslationPlan.ValidDictation(content, text, plan.Japan, hits) ||
-                         !TranslationPlan.ValidDictation(CaptionText.Format(content), text, plan.Japan, hits)))
+        // A spacing hint alone cannot authorize a kanji-only Japanese response.
+        var validationHits = outgoing && plan.Japan && text.Any(char.IsWhiteSpace)
+            ? plan.Terms.Match(text, outgoing: true, allowSpaced: false) : hits;
+        if (outgoing && (!TranslationPlan.ValidDictation(content, text, plan.Japan, validationHits) ||
+                         !TranslationPlan.ValidDictation(CaptionText.Format(content), text, plan.Japan, validationHits)))
             throw new HubException(plan.Japan ? "没有得到完整的日文译文，未复制。" : "没有得到完整的英文译文，未复制。",
                 reason: "invalid_translation");
         return Regex.Replace(content.Trim(), @"\s+", " ");

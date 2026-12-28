@@ -9,7 +9,7 @@ public partial class VoiceTests
     [InlineData(TalkKey.Mouse5, 0x0100, 0x0200)]
     public void SharedSideButtonKeepsTheOriginalRawPressAcrossSwitchChanges(int key, ushort down, ushort up)
     {
-        var config = new Options { DictationEnabled = true, DictationKey = key, DirectSendKey = key };
+        var config = new Options { DictationEnabled = true, DictationKey = key, VoiceOutputKey = key };
         var side = new SideButtonState(key);
         var keys = new MicrophoneKeys(config, _ => false, side);
         Assert.Null(keys.Next());
@@ -17,9 +17,9 @@ public partial class VoiceTests
         {
             side.Update(down, Environment.TickCount);
             Assert.Equal(Source.Dictation, keys.Next());
-            config.DirectSendEnabled = !enabled;
+            config.VoiceOutputEnabled = !enabled;
             Assert.Equal(Permit.Capture, keys.Check());
-            Assert.Equal(enabled, keys.DirectSend);
+            Assert.Equal(enabled, keys.VoiceOutput);
             Assert.Null(keys.Next());
             side.Update(up, Environment.TickCount);
             Assert.Equal(Permit.Released, keys.Check());
@@ -31,19 +31,19 @@ public partial class VoiceTests
     [Fact]
     public void SeparateSideButtonHeldBeforeEnablingCannotCreateAPress()
     {
-        var config = new Options { DictationEnabled = true, DictationKey = 'G', DirectSendKey = TalkKey.Mouse5 };
-        var direct = new SideButtonState(config.DirectSendKey);
-        var keys = new MicrophoneKeys(config, _ => false, directSide: direct);
+        var config = new Options { DictationEnabled = true, DictationKey = 'G', VoiceOutputKey = TalkKey.Mouse5 };
+        var direct = new SideButtonState(config.VoiceOutputKey);
+        var keys = new MicrophoneKeys(config, _ => false, voiceSide: direct);
         Assert.Null(keys.Next());
         direct.Update(0x0100, Environment.TickCount);
         Assert.Null(keys.Next());
-        config.DirectSendEnabled = true;
+        config.VoiceOutputEnabled = true;
         Assert.Null(keys.Next());
         direct.Update(0x0200, Environment.TickCount);
         Assert.Null(keys.Next());
         direct.Update(0x0100, Environment.TickCount);
         Assert.Equal(Source.Dictation, keys.Next());
-        Assert.True(keys.DirectSend);
+        Assert.True(keys.VoiceOutput);
         Assert.Equal(1, keys.Number);
     }
 
@@ -54,11 +54,11 @@ public partial class VoiceTests
     {
         var config = new Options
         {
-            DictationEnabled = true, DictationKey = copyKey, DirectSendEnabled = true, DirectSendKey = sendKey
+            DictationEnabled = true, DictationKey = copyKey, VoiceOutputEnabled = true, VoiceOutputKey = sendKey
         };
         var copy = new SideButtonState(copyKey);
         var send = new SideButtonState(sendKey);
-        var keys = new MicrophoneKeys(config, _ => false, copy, directSide: send);
+        var keys = new MicrophoneKeys(config, _ => false, copy, voiceSide: send);
         void Input(ushort flags)
         {
             int now = Environment.TickCount;
@@ -73,7 +73,7 @@ public partial class VoiceTests
 
         Input(0x0040);
         Assert.Equal(Source.Dictation, keys.Next());
-        Assert.Equal(sendKey == TalkKey.Mouse4, keys.DirectSend);
+        Assert.Equal(sendKey == TalkKey.Mouse4, keys.VoiceOutput);
         var clips = new List<Clip>();
         var gate = new VoiceGate(new Marker(), clips.Add, keys.Check, onRelease: true);
         gate.Samples(MemoryMarshal.AsBytes(Sound(192).AsSpan()), 0, 0, 0);
@@ -87,25 +87,25 @@ public partial class VoiceTests
         Assert.Null(keys.Next());
         Input(0x0100);
         Assert.Equal(Source.Dictation, keys.Next());
-        Assert.Equal(sendKey == TalkKey.Mouse5, keys.DirectSend);
+        Assert.Equal(sendKey == TalkKey.Mouse5, keys.VoiceOutput);
         Assert.Equal(2, keys.Number);
         Input(0x0200);
         Assert.Equal(Permit.Released, keys.Check());
     }
 
     [Fact]
-    public void DirectSideButtonInvalidationDiscardsAudioWhenCopyUsesKeyboard()
+    public void VoiceSideButtonInvalidationDiscardsAudioWhenCopyUsesKeyboard()
     {
         var config = new Options
         {
-            DictationEnabled = true, DictationKey = 'G', DirectSendEnabled = true, DirectSendKey = TalkKey.Mouse5
+            DictationEnabled = true, DictationKey = 'G', VoiceOutputEnabled = true, VoiceOutputKey = TalkKey.Mouse5
         };
-        var send = new SideButtonState(config.DirectSendKey);
-        var keys = new MicrophoneKeys(config, _ => false, directSide: send);
+        var send = new SideButtonState(config.VoiceOutputKey);
+        var keys = new MicrophoneKeys(config, _ => false, voiceSide: send);
         Assert.Null(keys.Next());
         send.Update(0x0100, Environment.TickCount);
         Assert.Equal(Source.Dictation, keys.Next());
-        Assert.True(keys.DirectSend);
+        Assert.True(keys.VoiceOutput);
         var gate = new VoiceGate(new Marker(), _ => Assert.Fail("Unexpected submission"), keys.Check, onRelease: true);
         gate.Samples(MemoryMarshal.AsBytes(Sound(192).AsSpan()), 0, 0, 0);
         send.Cancel("removed");
@@ -180,15 +180,15 @@ public partial class VoiceTests
     public void PollingFirstCannotJoinTwoRawPressesBetweenChecks(int key, ushort down, ushort up)
     {
         bool held = false;
-        var config = new Options { DictationEnabled = true, DirectSendEnabled = true };
+        var config = new Options { DictationEnabled = true, VoiceOutputEnabled = true, VoiceOutputKey = TalkKey.Mouse5 };
         var copy = new SideButtonState(config.DictationKey);
-        var send = new SideButtonState(config.DirectSendKey);
+        var send = new SideButtonState(config.VoiceOutputKey);
         var side = key == config.DictationKey ? copy : send;
-        var keys = new MicrophoneKeys(config, k => k == key && held, copy, directSide: send);
+        var keys = new MicrophoneKeys(config, k => k == key && held, copy, voiceSide: send);
         Assert.Null(keys.Next());
         held = true;
         Assert.Equal(Source.Dictation, keys.Next());
-        Assert.Equal(key == config.DirectSendKey, keys.DirectSend);
+        Assert.Equal(key == config.VoiceOutputKey, keys.VoiceOutput);
         Assert.Null(side.Current);
         List<Clip> clips = [];
         var gate = new VoiceGate(new Marker(), clips.Add, keys.Check, onRelease: true);

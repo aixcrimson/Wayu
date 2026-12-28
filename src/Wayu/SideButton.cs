@@ -106,17 +106,28 @@ internal sealed class SideButtonListener : IDisposable
     readonly LogScope log;
     readonly DispatcherTimer pump = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(50) };
     readonly int started = Environment.TickCount;
-    public SideButtonState? Button { get; }
-    public SideButtonState? DirectButton { get; }
-    bool Holding => Button?.Current != null || DirectButton?.Current != null;
+    public SideButtonState? Mouse4 { get; }
+    public SideButtonState? Mouse5 { get; }
+    public SideButtonState? ForKey(int key) => key switch
+    {
+        TalkKey.Mouse4 => Mouse4,
+        TalkKey.Mouse5 => Mouse5,
+        _ => null
+    };
+    bool Holding => Mouse4?.Current != null || Mouse5?.Current != null;
+
+    internal static (SideButtonState? Mouse4, SideButtonState? Mouse5) Slots(Options config)
+    {
+        bool Used(int key) => config.DictationKey == key ||
+            config.SupportsVoiceOutput && config.EffectiveVoiceOutputKey == key;
+        return (Used(TalkKey.Mouse4) ? new(TalkKey.Mouse4) : null, Used(TalkKey.Mouse5) ? new(TalkKey.Mouse5) : null);
+    }
 
     SideButtonListener(HwndSource window, Options config, LogScope log)
     {
         this.window = window;
         this.log = log;
-        if (TalkKey.IsSideButton(config.DictationKey)) Button = new(config.DictationKey);
-        if (config.SupportsDirectSend && config.DirectSendKey != config.DictationKey &&
-            TalkKey.IsSideButton(config.DirectSendKey)) DirectButton = new(config.DirectSendKey);
+        (Mouse4, Mouse5) = Slots(config);
         pump.Tick += CheckInput;
         window.AddHook(OnMessage);
     }
@@ -124,15 +135,15 @@ internal sealed class SideButtonListener : IDisposable
     void CheckInput(object? sender, EventArgs args)
     {
         int now = Environment.TickCount;
-        Button?.Pump(now);
-        DirectButton?.Pump(now);
+        Mouse4?.Pump(now);
+        Mouse5?.Pump(now);
         if (!Holding) pump.Stop();
     }
 
     void Cancel(string reason)
     {
-        Button?.Cancel(reason);
-        DirectButton?.Cancel(reason);
+        Mouse4?.Cancel(reason);
+        Mouse5?.Cancel(reason);
         pump.Stop();
     }
 
@@ -159,21 +170,21 @@ internal sealed class SideButtonListener : IDisposable
             return 0;
         }
         ushort flags = packet.Mouse.ButtonFlags;
-        bool copy = Button?.Matches(flags) == true;
-        bool direct = DirectButton?.Matches(flags) == true;
-        if (!copy && !direct) return 0;
+        bool four = Mouse4?.Matches(flags) == true;
+        bool five = Mouse5?.Matches(flags) == true;
+        if (!four && !five) return 0;
         int time = GetMessageTime();
         int now = Environment.TickCount;
         if (unchecked(time - started) < 0 || unchecked(now - time) > SideButtonState.MaxLagMs)
         {
-            if (copy) Button!.Cancel("stale");
-            if (direct) DirectButton!.Cancel("stale");
+            if (four) Mouse4!.Cancel("stale");
+            if (five) Mouse5!.Cancel("stale");
             log.Debug("hotkey.rejected", "source=Dictation via=stale");
         }
         else
         {
-            Button?.Update(flags, now);
-            DirectButton?.Update(flags, now);
+            Mouse4?.Update(flags, now);
+            Mouse5?.Update(flags, now);
         }
         pump.IsEnabled = Holding;
         return 0; // Leave handled false for normal window processing.

@@ -4,70 +4,11 @@ using NAudio.Wave;
 
 namespace Wayu;
 
-// The device owns its callback until disposal has joined the capture thread.
-internal interface IAudioRecorder : IAsyncDisposable
-{
-    CaptureState State { get; }
-    void Start(CaptureDataAvailableHandler receive, Action<bool> stopped);
-    void Stop();
-}
-
-internal sealed class WasapiInput : IAudioRecorder
-{
-    readonly MMDevice endpoint;
-    readonly WasapiRecorder recorder;
-    volatile bool stopping;
-
-    internal WasapiInput(string id, bool microphone)
-    {
-        using var devices = new MMDeviceEnumerator();
-        endpoint = devices.GetDevice(id);
-        try
-        {
-            if (endpoint.DataFlow != DataFlow.Capture || endpoint.State != DeviceState.Active ||
-                AudioChoice.IsCable(endpoint.DeviceFriendlyName) == microphone) throw new InvalidOperationException();
-            recorder = new WasapiRecorderBuilder().WithDevice(endpoint).WithSharedMode().WithBufferLength(30)
-                .WithFormat(new WaveFormat(16000, 16, 1)).Build();
-        }
-        catch { endpoint.Dispose(); throw; }
-    }
-
-    public CaptureState State => recorder.CaptureState;
-
-    public void Start(CaptureDataAvailableHandler receive, Action<bool> stopped)
-    {
-        if (recorder.WaveFormat is not { SampleRate: 16000, BitsPerSample: 16, Channels: 1 })
-            throw new NotSupportedException();
-        recorder.RecordingStopped += (_, args) => stopped(args.Exception == null);
-        recorder.DataAvailable += (data, flags, position, qpc) =>
-        {
-            // A stalled NAudio 3.0.1 start can publish Capturing after Stop.
-            // StopRecording only sets a state flag. Never join on this thread.
-            if (stopping && recorder.CaptureState == CaptureState.Capturing) recorder.StopRecording();
-            receive(data, flags, position, qpc);
-        };
-        recorder.StartRecording();
-    }
-
-    public void Stop()
-    {
-        stopping = true;
-        recorder.StopRecording();
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        try { await recorder.DisposeAsync(); }
-        finally { endpoint.Dispose(); }
-    }
-}
-
 // A new session must not reopen an input that is still shutting down. Separate
 // slots let the cable keep working while a microphone driver is unresponsive.
 internal sealed class RecorderSlot(bool microphone, Func<string, bool, IAudioRecorder> open)
 {
     internal static readonly RecorderSlot Microphone = new(true, (id, mic) => new WasapiInput(id, mic));
-    internal static readonly RecorderSlot Cable = new(false, (id, mic) => new WasapiInput(id, mic));
     int busy;
     internal bool Busy => Volatile.Read(ref busy) != 0;
     internal bool MicrophoneInput => microphone;

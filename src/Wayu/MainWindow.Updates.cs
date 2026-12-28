@@ -106,7 +106,7 @@ public partial class MainWindow
 
     internal async Task InstallUpdateAsync()
     {
-        if (closing || checking || downloading != null || languageDownloading != null || pickingArea || available?.Package is not { } package) return;
+        if (closing || checking || VoiceBusy || downloading != null || languageDownloading != null || pickingArea || available?.Package is not { } package) return;
         if (TranslationCard.Changed || SpeechCard.Changed)
         {
             UpdateAdvice.Text = "请先保存或放弃模型配置改动再更新";
@@ -138,7 +138,7 @@ public partial class MainWindow
             await InstallPackage(package, progress, cancel.Token);
             DismissUpdates.IsEnabled = false;
             UpdateTitle.Text = "正在退出并更新";
-            await ExitAsync();
+            await ExitCoreAsync(updating: true);
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {
@@ -212,9 +212,9 @@ public partial class MainWindow
 
     void RefreshUpdateActions()
     {
-        InstallUpdate.IsEnabled = downloading == null && languageDownloading == null && !checking;
+        InstallUpdate.IsEnabled = !VoiceBusy && downloading == null && languageDownloading == null && !checking;
         RetryLanguageUpdate.IsEnabled = !checkingLanguage && languageDownloading == null;
-        InstallLanguageUpdate.IsEnabled = LanguageCanInstall && !checkingLanguage && languageDownloading == null && downloading == null;
+        InstallLanguageUpdate.IsEnabled = !VoiceBusy && LanguageCanInstall && !checkingLanguage && languageDownloading == null && downloading == null;
         UpdateButton.Content = available != null ? "发现新版" : LanguageCanInstall ? "语言包可更新" :
             checking || checkingLanguage ? "检查中…" : "检查更新";
     }
@@ -264,7 +264,7 @@ public partial class MainWindow
 
     internal async Task InstallLanguageUpdateAsync()
     {
-        if (closing || checkingLanguage || languageDownloading != null || downloading != null ||
+        if (closing || VoiceBusy || checkingLanguage || languageDownloading != null || downloading != null ||
             !LanguageCanInstall || languageOffer is not { } offer) return;
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(updateLifetime.Token);
         languageDownloading = cancel;

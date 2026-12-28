@@ -195,7 +195,8 @@ public sealed class CaptionBoard : Border
 
         public void Update(ReplyPhase phase, Message? reply)
         {
-            bool pendingReply = phase == ReplyPhase.Translating && reply?.PendingTranslation == true;
+            bool pendingReply = phase == ReplyPhase.Translating && reply?.PendingTranslation == true ||
+                phase == ReplyPhase.Speaking && reply != null;
             if (phase != ReplyPhase.Idle && !pendingReply) reply = null;
             if (displayed != reply) View.ScrollToTop();
             displayed = reply;
@@ -210,10 +211,21 @@ public sealed class CaptionBoard : Border
             ApplyLanguage(original, reply?.OriginalLanguage ?? CaptionLanguage.Neutral);
             status.Text = phase == ReplyPhase.Preparing ? "准备中" :
                 phase == ReplyPhase.Recording ? "录音中" :
-                phase == ReplyPhase.Translating ? "翻译中" : reply?.Copy switch
+                phase == ReplyPhase.Translating ? "翻译中" :
+                phase == ReplyPhase.Speaking ? "播报中" :
+                reply?.VoiceOutput == VoiceOutputResult.Played ? "英文已播报" :
+                reply?.VoiceOutput == VoiceOutputResult.BothPlayed ? "已播报 · 已写入虚拟麦克风" :
+                reply?.VoiceOutput == VoiceOutputResult.GamePlayed ? "已写入虚拟麦克风" :
+                reply?.VoiceOutput == VoiceOutputResult.LocalPlayedGameUnavailable ? "已播报 · 游戏未接入" :
+                reply?.VoiceOutput == VoiceOutputResult.GamePlayedLocalUnavailable ? "已写入虚拟麦克风 · 本机未播报" :
+                reply?.VoiceOutput == VoiceOutputResult.GameUnavailable ? "游戏麦克风待配置" :
+                reply?.VoiceOutput == VoiceOutputResult.GameWaiting ? "等待游戏采集" :
+                reply?.VoiceOutput == VoiceOutputResult.GameNotForeground ? "请切回游戏" :
+                reply?.VoiceOutput == VoiceOutputResult.LocalUnavailable ? "本机设备不可用" :
+                reply?.VoiceOutput == VoiceOutputResult.OutputUnavailable ? "播报设备未接入" :
+                reply?.VoiceOutput == VoiceOutputResult.Failed ? "语音播报失败" :
+                reply?.VoiceOutput == VoiceOutputResult.Canceled ? "已取消播报" : reply?.Copy switch
             {
-                CopyResult.Copied when reply.SendKeysComplete == true => "已执行发送按键",
-                CopyResult.Copied when reply.SendKeysComplete == false => "发送按键未完成",
                 CopyResult.Copied when originalOnly => "原文已复制",
                 CopyResult.Copied => reply.JapaneseOutput ? "日文已复制" : "英文已复制",
                 CopyResult.Command => "未复制 · 含斜杠指令",
@@ -222,7 +234,9 @@ public sealed class CaptionBoard : Border
                 CopyResult.Failed => "未复制 · 剪贴板不可用",
                 _ => ""
             };
-            status.Foreground = reply?.SendKeysComplete != false && reply?.Copy is null or CopyResult.Copied ? Speech : Warning;
+            status.Foreground = phase == ReplyPhase.Speaking || reply?.VoiceOutput is VoiceOutputResult.Played or VoiceOutputResult.BothPlayed or VoiceOutputResult.GamePlayed ? Speech :
+                reply?.VoiceOutput is VoiceOutputResult.Failed or VoiceOutputResult.Canceled or VoiceOutputResult.LocalPlayedGameUnavailable or VoiceOutputResult.GamePlayedLocalUnavailable or VoiceOutputResult.GameUnavailable or VoiceOutputResult.GameWaiting or VoiceOutputResult.GameNotForeground or VoiceOutputResult.LocalUnavailable or VoiceOutputResult.OutputUnavailable ? Warning :
+                reply?.Copy is null or CopyResult.Copied ? Speech : Warning;
             status.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             statusColumn.MaxWidth = status.Text.Length == 0 ? 0 : Math.Min(112, status.DesiredSize.Width + 1);
             Frame.Child.InvalidateMeasure();

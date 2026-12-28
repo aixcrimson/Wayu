@@ -44,30 +44,68 @@ internal static class ConnectionTest
 // Do not retain clients, test replies or user credentials between sessions.
 internal sealed class StartupConnections(TimeSpan? timeout = null)
 {
-    internal sealed record Failure(string? Translation, string? Speech)
+    internal sealed record Failure(string? Translation, string? Speech, string? Tts = null)
     {
         internal bool Voice => Translation == null;
-        internal string Message => Translation == null ? Speech! :
-            Speech == null ? Translation : Translation + "\n" + Speech;
+        internal string Message => Tts ?? (Translation == null ? Speech! :
+            Speech == null ? Translation : Translation + "\n" + Speech);
     }
     sealed record Passed(bool Japan, ModelProfile Profile, string Stamp);
-    Passed? translation, speech;
+    Passed? translation, speech, synthesis;
 
     internal async Task<Failure?> CheckAsync(ModelServices services, bool japan,
         Func<ModelClient, CancellationToken, Task<(string Text, long Ms)>> probe,
-        ModelScheduler scheduler, LogScope log, CancellationToken ct)
+        ModelScheduler scheduler, LogScope log, CancellationToken ct,
+        ICloudSpeechSynthesizer? tts = null, Options? config = null, VoiceSynthesisCache? cache = null)
     {
         ct.ThrowIfCancellationRequested();
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(timeout ?? TimeSpan.FromSeconds(21));
         var token = limit.Token;
-        var results = await Task.WhenAll(CheckOne(services.Translation, translation), CheckOne(services.Speech, speech));
+        var results = await Task.WhenAll(CheckOne(services.Translation, translation), CheckOne(services.Speech, speech), CheckTts());
         // A canceled start must never publish a late result. A failed sibling
         // leaves the successful service ready for the user's next attempt.
         ct.ThrowIfCancellationRequested();
         (translation, var mt) = results[0];
         (speech, var asr) = results[1];
-        return mt == null && asr == null ? null : new(mt, asr);
+        (synthesis, var voiceError) = results[2];
+        return mt == null && asr == null && voiceError == null ? null : new(mt, asr, voiceError);
+
+        async Task<(Passed? Match, string? Error)> CheckTts()
+        {
+            if (config is not { CanVoiceOutput: true, UsesCloudVoiceOutput: true }) return (synthesis, null);
+            const string stage = "stage=tts";
+            try
+            {
+                if (tts == null) throw new HubException("未配置语音合成密钥。");
+                tts.ValidateCredential();
+                var (profile, stamp) = tts.ConnectionIdentity;
+                var current = new Passed(japan, profile, stamp);
+                if (current == synthesis)
+                {
+                    log.Info("connection.reused", stage);
+                    return (current, null);
+                }
+                var key = VoiceSynthesisCache.KeyFor(config, TtsTextNormalizer.Normalize("Two mid, one B"));
+                var timer = Stopwatch.StartNew();
+                log.Info("connection.test", stage);
+                var audio = await tts.SynthesizeAsync(key.NormalizedText, new(key.VoiceId, key.SpeedPercent), token)
+                    .AsTask().WaitAsync(token);
+                token.ThrowIfCancellationRequested();
+                if (audio.IsEmpty) throw new HubException("没有返回测试音频。");
+                cache?.Put(key, audio);
+                log.Info("connection.ok", $"{stage} ms={timer.ElapsedMilliseconds}{tts.LastUsage.Fields}{tts.LastPayload.Fields}");
+                return (current, null);
+            }
+            catch (Exception ex)
+            {
+                ct.ThrowIfCancellationRequested();
+                log.Error("connection.failed", ex, stage+tts?.LastPayload.Fields);
+                return (null, config.VoiceOutputBackend==VoiceTtsBackends.Tencent ?
+                    ExternalCloudTtsSynthesizer.TokenHubUserFailure(ex)??"语音合成检测失败，请检查模型配置和网络。" :
+                    "语音合成检测失败，请检查所选厂商、密钥、模型权限和网络。");
+            }
+        }
 
         async Task<(Passed? Match, string? Error)> CheckOne(ModelClient? service, Passed? previous)
         {

@@ -121,8 +121,9 @@ public record Message(long Id, long At, Source Source, string Speaker, string Or
     internal string? Channel { get => Author?.CurrentRoute?.Channel ?? field; init; }
     internal bool TeamColor { get => Author?.CurrentRoute?.TeamColor ?? field; init; }
     internal bool JapaneseOutput { get; init; }
+    internal VoiceOutputResult? VoiceOutput { get; init; }
+    internal bool ExpectsVoiceOutput { get; init; }
     internal CopyResult? Copy { get; init; }
-    internal bool? SendKeysComplete { get; init; }
     internal bool OriginalOnly { get; init; }
     internal bool PendingTranslation { get; init; }
     internal CaptionLanguage OriginalLanguage { get; init; }

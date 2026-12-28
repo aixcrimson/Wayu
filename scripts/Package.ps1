@@ -20,7 +20,10 @@ $WayuPackage = $WayuGuides + @(
     'Vortice.Direct3D11.dll', 'Vortice.DirectX.dll', 'Vortice.DXGI.dll', 'Vortice.Mathematics.dll',
     'licenses/SharpGenTools.txt',
     'licenses/Vortice.Windows.txt', 'licenses/Vortice.Mathematics.txt',
-    'models/silero_vad.onnx', 'models/zh.onnx', 'models/zh.txt'
+    'models/silero_vad.onnx', 'models/zh.onnx', 'models/zh.txt',
+    'audio-host/Wayu.AudioHost.exe','audio-host/Wayu.AudioHost.dll','audio-host/Wayu.AudioHost.deps.json',
+    'audio-host/Wayu.AudioHost.runtimeconfig.json','audio-host/NAudio.Core.dll','audio-host/NAudio.Wasapi.dll',
+    'audio-host/System.Numerics.Tensors.dll'
 )
 function Assert-WayuSetup {
     param([Parameter(Mandatory)][string] $Path, [Parameter(Mandatory)][string] $Version)

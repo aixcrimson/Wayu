@@ -27,6 +27,8 @@ internal sealed class TranslationPlan
     internal const string PhoneticHeader = "Possible ASR mishearings (optional)";
     internal const string PhoneticGuide = "Use only for similar sounds if context fits. Keep literal terms, numbers and negation.";
     internal const string PhoneticFooter = "End ASR hints";
+    internal const string TermHeader = "Required terminology";
+    internal const string TermGuide = "For each matching meaning, copy the exact target after ->. Preserve abbreviations and case. Never expand or substitute synonyms.";
     internal const int MaxPhoneticBlockChars = 384;
     internal static int FixedHintChars => PhoneticHeader.Length + PhoneticGuide.Length + PhoneticFooter.Length + 3;
 
@@ -135,7 +137,7 @@ internal sealed class TranslationPlan
         var prompt = new StringBuilder(block);
         if (hits.Count > 0)
         {
-            prompt.Append("Suggested terms\n");
+            prompt.Append(TermHeader).Append('\n').Append(TermGuide).Append('\n');
             foreach (var (from, to) in hits)
                 prompt.Append(from).Append(" -> ").Append(to).Append('\n');
         }

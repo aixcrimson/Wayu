@@ -103,7 +103,7 @@ public partial class VoiceTests
             var ready = session.Where(e => e.Code == "message.ready").ToArray();
             Assert.Equal(3, ready.Length);
             Assert.Single(ready, e => e.Matches("source=Chat") && e.Matches("scan=1"));
-            Assert.Single(ready, e => e.Matches("source=Voice") && e.Matches("input=cable"));
+            Assert.Single(ready, e => e.Matches("source=Voice") && e.Matches("input=sar_rx"));
             Assert.DoesNotContain(ready, e => e.Matches("source=Voice") && e.Matches("input=microphone"));
             Assert.Single(ready, e => e.Matches("source=Dictation") && e.Matches("input=microphone"));
             for (int id = 1; id <= 3; id++)
@@ -151,8 +151,8 @@ public partial class VoiceTests
         var live = Session(solo);
         Assert.True(live.ReadsMicrophone);
         Assert.False(live.ReadsChat);
-        Assert.False(live.ReadsCable);
-        Assert.True(Session(combined).ReadsCable);
+        Assert.False(live.ReadsTeam);
+        Assert.True(Session(combined).ReadsTeam);
         Assert.False(Session(solo with { DictationEnabled = false }).ReadsVoice);
     }
 
@@ -541,7 +541,7 @@ public partial class VoiceTests
         finally { stop.Cancel(); }
         try { await run; }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
-        Assert.False(session.ReadsCable);
+        Assert.False(session.ReadsTeam);
         Assert.False(session.ReadsChat);
         Assert.Equal(0, session.Scans);
         Assert.Equal(0, session.VoiceSegments);

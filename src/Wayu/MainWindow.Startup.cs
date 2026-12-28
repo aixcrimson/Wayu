@@ -11,15 +11,18 @@ public partial class MainWindow
         (session, inputs, _) => session.RunAsync(inputs);
 
     void StartOrStop(object sender, RoutedEventArgs e) => ToggleTranslation();
-    internal void ToggleTranslation() => ToggleTranslation(null);
 
     // The button, global shortcut and automatic resume after calibration share this gate.
     // A second press cancels the entire attempt, including checks that have not returned yet.
-    void ToggleTranslation(bool? resumeDirectSend)
+    internal void ToggleTranslation()
     {
-        if (closing || pickingArea) return;
+        if (closing || pickingArea || routeChanging) return;
         if (running != null) { _ = StopAsync(); return; }
-        if (downloading != null) return;
+        if (downloading != null || VoiceBusy)
+        {
+            Feedback.Text = VoiceBusy ? "请等待语音包下载或试听完成，也可先取消。" : "请等待程序更新完成。";
+            return;
+        }
         TranslationCard.Cancel();
         SpeechCard.Cancel();
         var log = appLog.NewSession();
@@ -41,8 +44,9 @@ public partial class MainWindow
             BlockStart(log, "reason=unsaved", NavHome, Feedback.Text);
             return;
         }
-        if (GetServices(log, audio) is not { } services) return;
-        worker = CheckAndRunAsync(log, services, resumeDirectSend);
+        ModelServices? services=null;
+        if(externalAudio&&(services=GetServices(log,audio))==null)return;
+        worker = CheckAndRunAsync(log, services);
     }
 
     ModelServices? GetServices(LogScope log, bool audio)
@@ -95,12 +99,7 @@ public partial class MainWindow
         Feedback.Text = message;
         // A just-opened page has not measured its cards yet. Queue the scroll
         // after SelectPage's reset, including for a hidden tray window.
-        if (section == AudioCard || section == SpeechCard) Scroller.ScrollToBottom();
-        else if (section == ChatCard)
-        {
-            Scroller.UpdateLayout();
-            Scroller.ScrollToVerticalOffset(ChatCard.TranslatePoint(new Point(), SettingsPanel).Y);
-        }
+        if (section != null) ScrollToCard(section);
         if (!IsVisible || WindowState == WindowState.Minimized) tray?.ReportBlocked(page.Content.ToString()!);
     }
 
@@ -124,14 +123,20 @@ public partial class MainWindow
         ShowListenReport(report, log);
         var problem = AudioChoice.Validate(config, devices);
         if (problem == null && report.Passed)
-            return true;
+        {
+            if (!config.CanVoiceOutput) return true;
+            var voiceReport = await CheckVoiceOutputAsync(ct);
+            if (voiceReport.Passed) return true;
+            BlockStart(log, $"reason={voiceReport.LogReason ?? "voice_route"}", NavModels, voiceReport.Summary, VoiceOutputCard);
+            return false;
+        }
         string guidance = problem ?? report.Summary;
         BlockStart(log, "reason=voice_route", NavSettings, guidance + " 也可在主页关闭不用的功能。",
             config.NeedsMicrophone && !TalkKey.CanDictate(config) ? ShortcutCard : AudioCard);
         return false;
     }
 
-    async Task CheckAndRunAsync(LogScope log, ModelServices services, bool? resumeDirectSend)
+    async Task CheckAndRunAsync(LogScope log, ModelServices? services)
     {
         using var attempt = running = new CancellationTokenSource();
         var ct = attempt.Token;
@@ -143,14 +148,62 @@ public partial class MainWindow
         Timings.Visibility = Visibility.Collapsed;
         try
         {
-            if (services.Speech != null && !await CheckAudioAsync(log, ct)) return;
-            ct.ThrowIfCancellationRequested();
-            var config = settings with
+            // Apply before taking the session snapshot, including shortcut and calibration starts.
+            if(!externalAudio&&draft!=null)
             {
-                TextEnabled = settings.ReadsChat,
-                DirectSendEnabled = resumeDirectSend ?? settings.DirectSendEnabled
-            };
-            var session = CreateSession(config, services, log, ct);
+                Feedback.Text="正在应用语音设备…";
+                bool applied=await ApplySarSelectionsAsync(starting:true);
+                ct.ThrowIfCancellationRequested();
+                if(!applied)
+                {
+                    BlockStart(log,"reason=voice_route",NavSettings,Feedback.Text,AudioCard);
+                    return;
+                }
+            }
+            var config=settings with{TextEnabled=settings.ReadsChat};
+            string notice="";
+            if(externalAudio)
+            {
+                if(services!.Speech!=null&&!await CheckAudioAsync(log,ct))return;
+            }
+            else
+            {
+                // Never require a virtual route or a live game stream for an
+                // independently valid physical microphone/physical TTS target.
+                if(settings.AudioRouting is {Valid:true} plan&&sarHost?.Healthy!=true&&
+                    (plan.Receive(settings.JapanMode)&&settings.TeamVoiceEnabled&&Applied(settings).WantsRx||plan.Send(settings.JapanMode)&&Applied(settings).WantsTx))
+                    await RebuildSarAsync(plan,true,false);
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    var devices=await Task.Run(listDevices,ct).WaitAsync(ct);
+                    ShowDevices(devices);
+                }
+                catch(Exception ex)when(!ct.IsCancellationRequested)
+                {DeviceListFailed(ex,log);sarCapture=[];sarPlayback=[];}
+                var selection=Applied(config);
+                var micProblem=config.NeedsMicrophone?await Task.Run(()=>MicProblem(config),ct).WaitAsync(ct):null;
+                var effective=selection.EnabledInputs(config,ReceiveReady(config),micProblem==null);
+                if(config.TeamVoiceEnabled&&!effective.Team)notice="队友语音待配置";
+                if(config.NeedsMicrophone&&!effective.Mic)notice+=(notice.Length==0?"":" · ")+(micProblem??"本人麦克风待配置");
+                config.TeamVoiceEnabled=effective.Team;
+                config.DictationEnabled=effective.Mic;
+                if(!config.ReadsChat&&!config.TeamVoiceEnabled&&!config.NeedsMicrophone)
+                {BlockStart(log,"reason=voice_route",NavSettings,"所选功能均未就绪，请配置设备。",AudioCard);return;}
+                if(config.CanVoiceOutput)
+                {
+                    await CheckVoiceOutputAsync(ct);
+                    if(!PreviewModelReady())
+                    {
+                        config.VoiceOutputEnabled=false;
+                        notice+=(notice.Length==0?"":" · ")+"英文语音合成待配置";
+                    }
+                }
+                services=GetServices(log,config.TeamVoiceEnabled||config.NeedsMicrophone);
+                if(services==null)return;
+            }
+            ct.ThrowIfCancellationRequested();
+            var session = CreateSession(config, services!, log, ct);
             await using var inputs = await Task.Run(() => PrepareSession(session), ct);
             ct.ThrowIfCancellationRequested();
 
@@ -158,9 +211,33 @@ public partial class MainWindow
             Feedback.Text = "正在检测模型连接。只使用内置样本，测试可能计费。";
             var mt = TranslationCard.Probe;
             var asr = SpeechCard.Probe;
-            var failure = await connections.CheckAsync(services, config.JapanMode,
-                (client, token) => (client.Voice ? asr : mt)(client, token), modelScheduler, log, ct);
+            // A cloud TTS connection probe is unnecessary with no currently
+            // deliverable target. The user may later confirm the prepared game
+            // device; the next valid utterance can use its configured model.
+            bool ttsProbe=externalAudio||session.Delivery?.CanDeliver==true;
+            var probeConfig=config with{VoiceOutputEnabled=config.CanVoiceOutput&&inputs.Tts!=null&&ttsProbe};
+            if(!externalAudio&&config.CanVoiceOutput&&inputs.Tts==null)
+            {
+                config.VoiceOutputEnabled=false;session.VoiceOutputEnabled=false;
+                notice+=(notice.Length==0?"":" · ")+"英文语音合成待配置";
+            }
+            var failure = await connections.CheckAsync(services!, config.JapanMode,
+                (client, token) => (client.Voice ? asr : mt)(client, token), modelScheduler, log, ct,
+                inputs.Tts as ICloudSpeechSynthesizer, externalAudio?config:probeConfig, voiceCache);
             ct.ThrowIfCancellationRequested();
+            if(failure?.Tts!=null)
+            {
+                if(externalAudio)
+                {
+                    BlockStart(log,"stage=tts reason=error",NavModels,failure.Message,VoiceOutputCard);return;
+                }
+                // Translation and ASR remain valid independently of TTS.
+                config.VoiceOutputEnabled=false;session.VoiceOutputEnabled=false;
+                inputs.Tts?.Dispose();inputs.Tts=null;
+                notice+=(notice.Length==0?"":" · ")+"英文语音检测失败";
+                if(failure.Translation==null&&failure.Speech==null)failure=null;
+                else failure=failure with{Tts=null};
+            }
             if (failure != null)
             {
                 BlockStart(log, $"stage={(failure.Voice ? "asr" : "translation")} reason=error",
@@ -171,7 +248,7 @@ public partial class MainWindow
             }
 
             WorkspaceHeader.IsEnabled = WorkspaceBody.IsEnabled = true;
-            var notice = services.Speech != null && !teamListen.Passed ? teamListen.Summary : "";
+            if(externalAudio)notice=services!.Speech!=null&&!teamListen.Passed?teamListen.Summary:"";
             BeginTranslation(session, config, log, ct, notice);
             await Task.Run(() => RunSession(session, inputs, ct), ct);
         }
@@ -182,8 +259,8 @@ public partial class MainWindow
         }
         catch (LiveSession.InputException ex)
         {
-            BlockStart(log, "stage=prepare reason=initialize_failed", NavSettings, ex.Message,
-                ex.Chat ? ChatCard : AudioCard);
+            BlockStart(log, "stage=prepare reason=initialize_failed", ex.Section == InputSection.VoiceOutput ? NavModels : NavSettings, ex.Message,
+                ex.Section switch { InputSection.Chat => ChatCard, InputSection.VoiceOutput => VoiceOutputCard, _ => AudioCard });
         }
         catch (Exception ex)
         {
@@ -196,7 +273,7 @@ public partial class MainWindow
         {
             ClearSessionWarning(clearText: false);
             attempt.Cancel();
-            timer.Stop();
+            if(sarHost==null)timer.Stop();
             if (live != null)
             {
                 Tick(null, EventArgs.Empty);
@@ -207,6 +284,7 @@ public partial class MainWindow
                 RenderSample();
                 PreviewTitle.Text = "字幕预览 · 示例";
             }
+            if(!externalAudio&&sarHost?.Healthy==false)RefreshSarStatus();
             running = null;
             worker = null;
             ShowState("已暂停", false);

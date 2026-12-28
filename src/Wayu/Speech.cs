@@ -17,7 +17,7 @@ public sealed record Clip(long Start, long LastSound, byte[] Wav)
     internal void LogSegment(LogScope log)
     {
         if (Segment <= 0 || log.Writer == null) return;
-        string route = Press > 0 ? "source=Dictation input=microphone" : "source=Voice input=cable";
+        string route = Press > 0 ? "source=Dictation input=microphone" : "source=Voice input=sar_rx";
         log.Info("audio.segment", $"{route}{TraceIds} audioMs={DurationMs} {Boundary.Fields}");
     }
 

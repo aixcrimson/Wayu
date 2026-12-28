@@ -32,7 +32,7 @@ public partial class WindowsTests
         window.TranslationCard.Probe = (_, _) => probe.Task;
         var root = (FrameworkElement)window.Content;
         FrameworkElement[] anchors = [window.StartButton, window.SessionBar, window.Scroller, window.ChatToggle,
-            window.DirectSendToggle, window.TeamVoiceToggle, window.IntentBar, window.ServiceSummary,
+            window.VoiceOutputToggle, window.TeamVoiceToggle, window.IntentBar, window.ServiceSummary,
             window.PreviewColumn, window.CaptionSettings, window.Statistics];
         Rect[] Layout(string stage)
         {
@@ -77,13 +77,7 @@ public partial class WindowsTests
             WaitUntilStarted(window);
             Assert.Single(app.Windows.OfType<Overlay>()).Opacity = 0;
             Check("Started");
-            if (voice)
-            {
-                window.DirectSendToggle.IsChecked = true;
-                ClickUi(window.DirectSendToggle);
-                Assert.Equal(Visibility.Visible, window.TemporarySend.Visibility);
-                Check("TemporaryDirect");
-            }
+            Assert.Null(window.FindName("DirectSendToggle"));
             foreach (var row in CaptionBoard.Sample())
                 window.DisplayMessage(row.Message with { Translation = new string('测', 100) });
             Check("LongCaptions");
@@ -227,7 +221,7 @@ public partial class WindowsTests
             PrepareSession = session =>
             {
                 Interlocked.Increment(ref prepared);
-                Assert.Equal((team, mic, text), (session.ReadsCable, session.ReadsMicrophone, session.ReadsChat));
+                Assert.Equal((team, mic, text), (session.ReadsTeam, session.ReadsMicrophone, session.ReadsChat));
                 return new();
             },
             RunSession = (_, _, ct) =>
@@ -415,4 +409,306 @@ public partial class WindowsTests
             dir.Delete();
         }
     }, 35);
+
+    [Theory]
+    [InlineData("cloud", "密钥")]
+    [InlineData("missing", "语音包")]
+    [InlineData("loop", "共用")]
+    [InlineData("muted", "静音")]
+    public Task VoiceOutputBlocksBeforeProbes(string fault, string hint) => ui.RunAsync(_ =>
+    {
+        var root = Directory.CreateTempSubdirectory("Wayu-Voice-");
+        string user = root.FullName;
+        var spec = new TtsModelFileSpec("stub", 1,
+            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(new byte[] { 1 })), ["https://hf.co/stub"]);
+        if (fault != "missing") File.WriteAllBytes(Path.Combine(user, "stub"), [1]);
+        var options = new Options { TextEnabled = false, TeamVoiceEnabled = true, TeamInput = "team",
+            Microphone = "mic", DictationEnabled = true, VoiceOutputEnabled = true, VoiceOutputBackend = fault == "cloud" ? "bailian" : "local", VoiceOutputDevice = "output" };
+        var vault = new MemoryVault();
+        vault.Values[ModelStore.LegacyTarget] = "mock";
+        int probes = 0, prepared = 0;
+        var window = new MainWindow(options, _ => { }, vault,
+            () => [new("team", "CABLE Output", true, "wire"), new("mic", "麦克风")],
+            supportFiles: new("empty", _ => { }), inspectTeamListen: WorkingAudio)
+        {
+            VoiceModelStore = new(user, user, [spec]),
+            ListVoiceOutputDevices = () => [new VoiceOutputChoice("output", "test", fault == "loop" ? "wire" : "second", true)
+                { Muted = fault == "muted" }],
+            PrepareSession = _ => { prepared++; return new(); },
+            RunSession = (_, _, ct) => Task.Delay(Timeout.Infinite, ct)
+        };
+        window.TranslationCard.Probe = window.SpeechCard.Probe = (_, _) => { probes++; return Task.FromResult(("测试", 1L)); };
+        try
+        {
+            RenderPanel((FrameworkElement)window.Content, 778, 535, "VoicePreflight");
+            window.ToggleTranslation();
+            AwaitBlocked(window);
+            Assert.True(window.NavModels.IsChecked);
+            Assert.Contains(hint, window.Feedback.Text);
+            Assert.Equal(0, prepared);
+            Assert.Equal(0, probes);
+            RenderPanel((FrameworkElement)window.Content, 778, 535, "VoiceBlocked");
+            Assert.True(window.VoiceOutputCard.TranslatePoint(new Point(), window.Scroller).Y < window.Scroller.ViewportHeight);
+        }
+        finally { window.Close(); root.Delete(true); }
+    }, 15);
+
+    [Fact]
+    public async Task VoiceOutputProbeSharesStartupAndRechecksChangedCredentials()
+    {
+        var checks = new StartupConnections();
+        var o = new Options { DictationEnabled = true, VoiceOutputEnabled = true };
+        var endpoint = new BailianTtsEndpoint(BailianTtsEndpoint.DefaultProfile() with { Workspace = "llm-test" });
+        var handler = new BailianTtsSynthesizerTests.Handler(_ => BailianTtsSynthesizerTests.StreamResponse());
+        using var client = new HttpClient(handler);
+        var gate = new TaskCompletionSource<(string, long)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var scheduler = new ModelScheduler();
+        var cache = new VoiceSynthesisCache();
+        var services = new ModelServices("demo");
+        Task<StartupConnections.Failure?> Start(string key) => checks.CheckAsync(services, false, (_, _) => gate.Task,
+            scheduler, default, default, new BailianTtsSynthesizer(endpoint, key, client), o, cache);
+        var first = Start("key-one");
+        Assert.Equal(2, scheduler.Active);
+        Assert.Equal(1, handler.Calls);
+        gate.SetResult(("ok", 10));
+        Assert.Null(await first);
+        Assert.True(cache.TryGet(VoiceSynthesisCache.KeyFor(o, TtsTextNormalizer.Normalize("Two mid, one B")), out _));
+        Assert.Null(await Start("key-one"));
+        Assert.Equal(1, handler.Calls);
+        Assert.Null(await Start("key-two"));
+        Assert.Equal(2, handler.Calls);
+    }
+
+
+    [Fact]
+    public Task SiliconVoicePreviewUsesExplicitSeparateSlotAndNoImplicitFallback()=>ui.RunAsync(_=>{
+        var o=new Options { Services=ModelAccounts.Defaults(),VoiceOutputDevice="wire" };
+        var vault=new MemoryVault();var seed=new ModelStore(o,vault,_=>{});
+        seed.Save(ModelEndpoint.Resolve(Providers.Silicon.Preset(true),true),"mock-silicon-key",false);
+        var handler=new BailianTtsSynthesizerTests.Handler(req=>{
+            Assert.Equal("https://api.siliconflow.cn/v1/audio/speech",req.RequestUri!.AbsoluteUri);
+            Assert.Equal("mock-silicon-key",req.Headers.Authorization!.Parameter);
+            var r=new System.Net.Http.HttpResponseMessage{Content=new ByteArrayContent(WaveTtsPayloadTests.Pcm(1200))};
+            r.Content.Headers.ContentType=new("application/octet-stream");return r;
+        });
+        using var http=new HttpClient(handler);int plays=0;
+        var w=new MainWindow(o,_=>{},vault,()=>[],supportFiles:new("empty",_=>{})){
+            ListVoiceOutputDevices=()=>[new("wire","wire","virtual",true),new("ear","headphones","speaker",false,true)],
+            VoiceCloudClient=http,VoicePlayer=new VoiceOutputPlayer((_,_,_,_,_)=>{Interlocked.Increment(ref plays);return Task.CompletedTask;})
+        };
+        try{
+            ClickUi(w.NavModels);
+            w.VoiceOutputBackendCombo.SelectedValue="silicon";
+            Assert.Equal("silicon",o.VoiceOutputBackend);
+            Assert.Equal(Visibility.Collapsed,w.VoiceCloudWorkspaceRow.Visibility);
+            Assert.Equal(Visibility.Visible,w.ImportBailianVoiceButton.Visibility);
+            Assert.Equal(0,handler.Calls);Assert.False(seed.VoiceSynthesisConfigured());
+            ClickUi(w.ImportBailianVoiceButton);
+            Assert.True(seed.VoiceSynthesisConfigured());Assert.Null(o.VoiceSynthesis);Assert.Empty(w.VoiceCloudKeyInput.Password);
+            w.VoiceOutputVoiceCombo.SelectedIndex=1;
+            w.VoiceOutputBackendCombo.SelectedValue="local";
+            w.VoiceOutputBackendCombo.SelectedValue="silicon";
+            Assert.Equal("anna",o.ActiveVoiceOutputVoice);
+            for(int i=0;i<2;i++){
+                ClickUi(w.TestVoiceOutputButton);WaitFor(()=>Equals(w.TestVoiceOutputButton.Content,"试听"));
+                Assert.Equal("试听完成。",w.Feedback.Text);
+            }
+            Assert.Equal(1,handler.Calls);Assert.True(plays>=2);
+            ClickUi(w.ClearVoiceCloudButton);Assert.False(seed.VoiceSynthesisConfigured());Assert.True(seed.Configured(true));
+        }finally{w.Close();}
+    },20);
+
+
+    [Fact]
+    public Task DeepSeekVoicePreviewUsesNativeRateAndSeparateProviderSlot()=>ui.RunAsync(_=>{
+        var o=new Options{Services=ModelAccounts.Defaults(),VoiceOutputDevice="wire",VoiceOutputSpeedPercent=120};
+        var vault=new MemoryVault();var seed=new ModelStore(o,vault,_=>{});
+        seed.Save(ModelEndpoint.Resolve(Providers.DeepSeek.Preset(false),false),"fixture-key",false);
+        using var ws=new TokenHubTtsTests.FakeSocket(TokenHubTtsTests.Binary(WaveTtsPayloadTests.Pcm(1200)),TokenHubTtsTests.Text("{\"event\":\"finish\",\"code\":\"success\"}"));
+        int plays=0;
+        var w=new MainWindow(o,_=>{},vault,()=>[],supportFiles:new("empty",_=>{})){
+            ListVoiceOutputDevices=()=>[new("wire","wire","virtual",true),new("ear","headphones","speaker",false,true)],
+            CreateTts=()=>new ExternalCloudTtsSynthesizer(new ExternalVoiceEndpoint(seed.CurrentExternalVoiceSynthesis("deepseek")),"fixture-key",socketFactory:()=>ws),
+            VoicePlayer=new VoiceOutputPlayer((_,_,_,_,_)=>{Interlocked.Increment(ref plays);return Task.CompletedTask;})
+        };
+        try{
+            ClickUi(w.NavModels);Assert.Equal(5,w.VoiceOutputBackendCombo.Items.Count);
+            w.VoiceOutputBackendCombo.SelectedValue="deepseek";
+            Assert.Equal("deepseek",o.VoiceOutputBackend);Assert.False(w.VoiceOutputSpeedSlider.IsEnabled);
+            Assert.Equal(100,o.EffectiveVoiceOutputSpeed);Assert.Equal(Visibility.Collapsed,w.VoiceCloudWorkspaceRow.Visibility);
+            Assert.Equal(Visibility.Visible,w.ImportBailianVoiceButton.Visibility);
+            Assert.False(seed.VoiceSynthesisConfigured());ClickUi(w.ImportBailianVoiceButton);
+            Assert.True(seed.VoiceSynthesisConfigured());Assert.Null(o.VoiceSynthesis);w.VoiceOutputVoiceCombo.SelectedIndex=1;
+            for(int i=0;i<2;i++){
+                ClickUi(w.TestVoiceOutputButton);WaitFor(()=>Equals(w.TestVoiceOutputButton.Content,"试听"));
+                Assert.Equal("试听完成。",w.Feedback.Text);
+            }
+            Assert.Equal(1,ws.Connects);Assert.Equal(2,ws.Sent.Count);Assert.Contains("voice_id=stella",ws.Uri!.Query);Assert.True(plays>=2);
+            ClickUi(w.ClearVoiceCloudButton);Assert.False(seed.VoiceSynthesisConfigured());Assert.True(seed.Configured(false));
+        }finally{w.Close();}
+    },20);
+
+
+    [Fact]
+    public Task TokenHubVoicePreviewRequiresExplicitKeyAndReportsBillingFailure()=>ui.RunAsync(_=>{
+        var o=new Options{Services=ModelAccounts.Defaults(),VoiceOutputDevice="wire",VoiceOutputSpeedPercent=120,VoiceOutputMonitor=false};
+        var vault=new MemoryVault();var seed=new ModelStore(o,vault,_=>{});
+        seed.Save(ModelEndpoint.Resolve(Providers.Tencent.Preset(false),false),"fixture-key",false);
+        using var ws=new TokenHubTtsTests.FakeSocket(TokenHubTtsTests.Text(TokenHubTtsTests.Handshake),
+            TokenHubTtsTests.Binary(WaveTtsPayloadTests.Pcm(4800)),TokenHubTtsTests.Text(TokenHubTtsTests.Eof));
+        using var denied=new TokenHubTtsTests.RejectedSocket(402);
+        int plays=0;bool fail=false;
+        var w=new MainWindow(o,_=>{},vault,()=>[],supportFiles:new("empty",_=>{})){
+            ListVoiceOutputDevices=()=>[new("wire","wire","virtual",true),new("ear","headphones","speaker",false,true)],
+            CreateTts=()=>new ExternalCloudTtsSynthesizer(new ExternalVoiceEndpoint(seed.CurrentExternalVoiceSynthesis("tencent")),"fixture-key",
+                socketFactory:()=>fail?denied:ws),
+            VoicePlayer=new VoiceOutputPlayer((_,_,_,_,_)=>{Interlocked.Increment(ref plays);return Task.CompletedTask;})
+        };
+        try{
+            ClickUi(w.NavModels);Assert.Equal(5,w.VoiceOutputBackendCombo.Items.Count);
+            w.VoiceOutputBackendCombo.SelectedValue="tencent";
+            Assert.Equal("tencent",o.VoiceOutputBackend);Assert.Equal(100,o.EffectiveVoiceOutputSpeed);
+            Assert.False(w.VoiceOutputSpeedSlider.IsEnabled);Assert.Equal(Visibility.Collapsed,w.VoiceCloudWorkspaceRow.Visibility);
+            Assert.Equal(Visibility.Visible,w.ImportBailianVoiceButton.Visibility);
+            Assert.False(seed.VoiceSynthesisConfigured());Assert.Equal(0,ws.Connects);
+            Assert.Contains("后付费",w.VoiceCloudNotice.Text);ClickUi(w.ImportBailianVoiceButton);
+            Assert.True(seed.VoiceSynthesisConfigured());Assert.Null(o.VoiceSynthesis);
+            for(int i=0;i<2;i++){
+                ClickUi(w.TestVoiceOutputButton);WaitFor(()=>Equals(w.TestVoiceOutputButton.Content,"试听"));
+                Assert.Equal("试听完成。",w.Feedback.Text);
+            }
+            Assert.Equal(1,ws.Connects);Assert.Single(ws.Sent);Assert.Contains("voiceId=English_Trustworth_Man",ws.Uri!.Query);
+            Assert.Equal(2,plays);
+            w.VoiceOutputVoiceCombo.SelectedIndex=1;fail=true;
+            ClickUi(w.TestVoiceOutputButton);WaitFor(()=>Equals(w.TestVoiceOutputButton.Content,"试听"));
+            Assert.Contains("计费条件",w.Feedback.Text);Assert.Contains("402",w.Feedback.Text);
+            Assert.Equal(1,denied.Connects);Assert.Equal(0,denied.Sends);Assert.Equal(2,plays);
+            ClickUi(w.ClearVoiceCloudButton);Assert.False(seed.VoiceSynthesisConfigured());Assert.True(seed.Configured(false));
+        }finally{w.Close();}
+    },20);
+
+    [Fact]
+    public Task VoiceOutputImportAndPreviewUseIndependentCredentialsAndCache() => ui.RunAsync(_ =>
+    {
+        var o = new Options { Services = ModelAccounts.Defaults(), VoiceOutputDevice = "wire", GameVoiceKey='V' };
+        var vault = new MemoryVault();
+        var seed = new ModelStore(o, vault, _ => { });
+        var profile = Providers.Bailian.Preset(true) with { Workspace = "llm-test", Address = Providers.BailianBase("llm-test") };
+        seed.Save(ModelEndpoint.Resolve(profile, true), "mock-credential", false);
+        var handler = new BailianTtsSynthesizerTests.Handler(_ => BailianTtsSynthesizerTests.StreamResponse());
+        using var client = new HttpClient(handler);
+        int plays = 0;
+        var w = new MainWindow(o, _ => { }, vault, () => [], supportFiles: new("empty", _ => { }))
+        {
+            ListVoiceOutputDevices = () => [new("wire", "wire", "virtual", true), new("ear", "headphones", "speaker", false, true)],
+            VoiceCloudClient = client,
+            VoicePlayer = new VoiceOutputPlayer((_, _, _, _, _) => { Interlocked.Increment(ref plays); return Task.CompletedTask; })
+        };
+        try
+        {
+            ClickUi(w.NavModels);
+            Assert.Equal(Visibility.Visible, w.ImportBailianVoiceButton.Visibility);
+            ClickUi(w.ImportBailianVoiceButton);
+            Assert.Equal("llm-test", w.VoiceCloudWorkspace.Text);
+            Assert.Empty(w.VoiceCloudKeyInput.Password);
+            Assert.Equal("云端已配置", w.VoiceOutputStatusBadge.Text);
+            w.VoiceOutputVoiceCombo.SelectedIndex = 1;
+            w.VoiceOutputBackendCombo.SelectedValue = "local";
+            w.VoiceOutputVoiceCombo.SelectedIndex = 2;
+            w.VoiceOutputBackendCombo.SelectedValue = "bailian";
+            Assert.Equal("Brian_v3.1", o.ActiveVoiceOutputVoice);
+            Assert.Equal("Bella", o.VoiceOutputVoice);
+            for (int i = 0; i < 2; i++)
+            {
+                ClickUi(w.TestVoiceOutputButton);
+                WaitFor(() => Equals(w.TestVoiceOutputButton.Content, "试听"));
+                Assert.Equal("试听完成。", w.Feedback.Text);
+            }
+            Assert.Equal(4, plays);
+            Assert.Equal(1, handler.Calls);
+            ClickUi(w.ClearVoiceCloudButton);
+            Assert.True(seed.Configured(true));
+            Assert.False(seed.VoiceSynthesisConfigured());
+        }
+        finally { w.Close(); }
+    }, 15);
+
+    [Fact]
+    public Task LocalWindowPreviewUsesStreamingAndReplaysCache() => ui.RunAsync(_ =>
+    {
+        var o=new Options{Services=ModelAccounts.Defaults(),VoiceOutputDevice="wire",GameVoiceKey='V'};
+        var vault=new MemoryVault();
+        var seed=new ModelStore(o,vault,_=>{});
+        seed.SaveVoiceSynthesis("llm-test",VoiceTtsCatalog.DefaultCloudModel,"mock-tts-key",false);
+        var handler=new BailianTtsSynthesizerTests.Handler(_=>BailianTtsSynthesizerTests.StreamResponse());
+        using var client=new HttpClient(handler);int streams=0,complete=0,ptt=0;
+        var w=new MainWindow(o,_=>{},vault,()=>[],supportFiles:new("empty",_=>{}))
+        {
+            StreamingVoice=true,
+            ListVoiceOutputDevices=()=>[new("wire","wire","virtual",true)],
+            VoiceCloudClient=client,
+            PttHolder=new PttKeyHolder(keys=>{++ptt;return 1;},_=>1),
+            VoicePlayer=new VoiceOutputPlayer(async(r,_,_,monitor,ct)=>{
+                if(r.Stream!=null){Interlocked.Increment(ref streams);await StreamingVoiceTests.Consume(r,monitor,ct);}
+                else{Assert.False(r.Audio.IsEmpty);Interlocked.Increment(ref complete);}
+            })
+        };
+        try{
+            ClickUi(w.NavModels);
+            for(int i=0;i<2;i++){
+                ClickUi(w.TestVoiceOutputButton);
+                WaitFor(()=>Equals(w.TestVoiceOutputButton.Content,"试听"));
+                Assert.Equal("试听完成。",w.Feedback.Text);
+            }
+            Assert.Equal(1,streams);Assert.Equal(1,complete);Assert.Equal(1,handler.Calls);Assert.Equal(0,ptt);
+        }finally{w.Close();}
+    },15);
+
+
+    sealed class PendingVoiceDownload : HttpMessageHandler
+    {
+        internal volatile bool Started;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Started = true;
+            await Task.Delay(Timeout.Infinite, ct);
+            throw new InvalidOperationException();
+        }
+    }
+
+    [Fact]
+    public Task VoiceDownloadBlocksInstallAndStartup() => ui.RunAsync(_ =>
+    {
+        var root = Directory.CreateTempSubdirectory("Wayu-Voice-");
+        var store = new TtsModelStore(root.FullName, root.FullName);
+        var pending = new PendingVoiceDownload();
+        using var http = new HttpClient(pending);
+        int installs = 0;
+        var version = new Version(99, 2, 0);
+        var release = new PublicRelease(version, "模拟更新") { Package = new(version, 12, new string('a', 64)) };
+        var w = new MainWindow(new() { VoiceOutputBackend = "local" }, _ => { }, new MemoryVault(), () => [], supportFiles: new("empty", _ => { }))
+        {
+            VoiceModelStore = store,
+            VoiceModelDownloader = new(store, http),
+            QueryLatest = _ => Task.FromResult<PublicRelease?>(release),
+            InstallPackage = (_, _, _) => { installs++; return Task.CompletedTask; }
+        };
+        try
+        {
+            ClickUi(w.UpdateButton);
+            var task = w.DownloadVoiceModelAsync();
+            WaitFor(() => pending.Started);
+            Assert.Equal(Visibility.Visible, w.VoiceModelDownloadPanel.Visibility);
+            w.ToggleTranslation();
+            Assert.Contains("下载", w.Feedback.Text);
+            Assert.True(w.InstallUpdateAsync().IsCompletedSuccessfully);
+            Assert.Equal(0, installs);
+            Assert.False(w.InstallUpdate.IsEnabled);
+            ClickUi(w.DownloadVoiceModelButton);
+            WaitFor(() => task.IsCompleted);
+            Assert.True(task.IsCompletedSuccessfully);
+            Assert.Empty(root.GetFiles());
+        }
+        finally { w.Close(); root.Delete(true); }
+    }, 15);
 }

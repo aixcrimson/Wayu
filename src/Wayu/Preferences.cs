@@ -12,7 +12,30 @@ public sealed record Region(int X, int Y, int Width, int Height)
     public bool Within(int w, int h) => Width > 0 && Height > 0 && X >= 0 && Y >= 0 && Width <= w - X && Height <= h - Y;
 }
 
-public sealed record Options
+public sealed class VoiceSpeedPreferenceConverter : JsonConverter<int?>
+{
+    public override int? Read(ref Utf8JsonReader reader,Type type,JsonSerializerOptions options)
+    {
+        using var doc=JsonDocument.ParseValue(ref reader);
+        return doc.RootElement.ValueKind==JsonValueKind.Number&&doc.RootElement.TryGetInt32(out int value)?value:null;
+    }
+    public override void Write(Utf8JsonWriter writer,int? value,JsonSerializerOptions options)
+    {if(value.HasValue)writer.WriteNumberValue(value.Value);else writer.WriteNullValue();}
+}
+
+public sealed class GameVoiceKeyConverter : JsonConverter<int?>
+{
+    public override bool HandleNull=>true;
+    public override int? Read(ref Utf8JsonReader reader,Type type,JsonSerializerOptions options)
+    {
+        using var doc=JsonDocument.ParseValue(ref reader);
+        return doc.RootElement.ValueKind==JsonValueKind.Number&&doc.RootElement.TryGetInt32(out int value)&&TalkKey.ValidPtt(value)?value:0;
+    }
+    public override void Write(Utf8JsonWriter writer,int? value,JsonSerializerOptions options)
+    {if(value.HasValue)writer.WriteNumberValue(value.Value);else writer.WriteNullValue();}
+}
+
+public sealed record Options : IJsonOnDeserialized
 {
     public const string DefaultBackground = "#808080";
     public const int DefaultBackgroundOpacity = 15;
@@ -47,19 +70,201 @@ public sealed record Options
 
     // Only the public allocation identifier may be persisted here. Never accept a pasted API secret.
     public string BillingKeyId { get; set => field = Providers.IsAllocationKeyId(value) ? value : ""; } = "";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    [JsonConverter(typeof(AudioRoutingConverter))]
+    public AudioRouting? AudioRouting { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? AudioHostBackground { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AudioHostLogin { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    [JsonConverter(typeof(GameDevicePlanConverter))]
+    public GameDevicePlan? GameVoiceOutputPlan { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    [JsonConverter(typeof(GameDevicePlanConverter))]
+    public GameDevicePlan? GameVoiceInputPlan { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    [JsonConverter(typeof(EnglishTargetConverter))]
+    public EnglishDeliveryTarget? EnglishDeliveryTarget { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    [JsonConverter(typeof(LocalSpeechOutputConverter))]
+    public string? LocalSpeechOutput { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    [JsonConverter(typeof(LocalSpeechVolumeConverter))]
+    public int? LocalSpeechVolume { get; set; }
+    // Legacy rollback fields only; verified SAR routing never consumes these IDs.
     public string TeamInput { get; set; } = "";
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public string TeamListenOutput { get; set; } = "";
     public string Microphone { get; set; } = "";
     public bool DictationEnabled { get; set; }
     public int DictationKey { get; set; } = TalkKey.Mouse4;
-    public bool DirectSendEnabled { get; set; }
-    public int DirectSendKey { get; set; } = TalkKey.Mouse5;
+    public const int DefaultVoiceOutputPttKey = 'V'; // 0x56
+    const int LegacyDefaultVoiceSpeedPercent = 120;
+    public const int MinVoiceSpeedPercent = 85;
+    public const int DefaultLocalVoiceSpeedPercent = 110;
+    public const int MaxLocalVoiceSpeedPercent = 150;
+    public const int MaxCloudVoiceSpeedPercent = 135;
+    internal static int ClampLocalVoiceSpeed(int value)=>Math.Clamp(value,MinVoiceSpeedPercent,MaxLocalVoiceSpeedPercent);
+    internal static int ClampCloudVoiceSpeed(int value)=>Math.Clamp(value,MinVoiceSpeedPercent,MaxCloudVoiceSpeedPercent);
+    public const int DefaultCloudVoiceSpeedPercent = 110;
+    public const int DefaultVoiceOutputVolume = 100;
+    public const int DefaultVoiceOutputMonitorVolume = 60;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool VoiceOutputEnabled { get; set; }
+
+    // 0 表示“跟随中译英快捷键”（默认），非 0 为独立快捷键
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int VoiceOutputKey { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public string VoiceOutputDevice { get; set; } = "";
+
+    // 合成引擎："bailian"（默认·阿里云百炼云端）或 "local"（本地轻量免费模型）
+    public string VoiceOutputBackend
+    {
+        get;
+        set => field = VoiceTtsBackends.Normalize(value);
+    } = VoiceTtsBackends.Bailian;
+
+    // 云端百炼 TTS 配置（仅存非密钥元数据与凭据 GUID，密钥独立存入 Windows 凭据管理器）
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ModelProfile? VoiceSynthesis { get; set; }
+
+    // Non-secret metadata only. Each external provider gets its own TTS
+    // Credential GUID, voice choice and Windows credential scope.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string,ModelProfile>? ExternalVoiceSynthesis {get;set;}
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string,string>? ExternalVoiceIds {get;set;}
+
+    // 云端英文音色（按所选云端模型自动归一化，与本地音色独立保存，切换引擎不互覆盖）
+    public string VoiceOutputCloudVoice
+    {
+        get;
+        set => field = VoiceTtsCatalog.ResolveCloudVoice(value, VoiceSynthesis?.Model).Id;
+    } = VoiceTtsCatalog.DefaultCloudVoiceId;
+
+    // 本地轻量免费模型英文音色（旧版如 "am_michael" 自动平滑回退为默认 "Jasper"）
+    public string VoiceOutputVoice
+    {
+        get;
+        set => field = VoiceTtsCatalog.ResolveLocalVoice(value).Id;
+    } = VoiceTtsCatalog.DefaultLocalVoiceId;
+
     [JsonIgnore]
-    internal bool SupportsDirectSend => !JapanMode && DictationEnabled &&
-        TalkKey.Valid(DirectSendKey) && TalkKey.Valid(DictationKey);
+    internal bool UsesCloudVoiceOutput => VoiceOutputBackend != VoiceTtsBackends.Local;
+
     [JsonIgnore]
-    internal bool CanDirectSend => DirectSendEnabled && SupportsDirectSend;
+    internal bool HasSupportedVoiceBackend => VoiceTtsBackends.Supported(VoiceOutputBackend);
+
+    [JsonIgnore]
+    internal string ActiveVoiceOutputModel => !HasSupportedVoiceBackend?"":VoiceOutputBackend switch{
+        VoiceTtsBackends.Local=>VoiceTtsCatalog.LocalPackId,
+        VoiceTtsBackends.Bailian=>VoiceTtsCatalog.IsValidCloudModel(VoiceSynthesis?.Model)?VoiceSynthesis!.Model:VoiceTtsCatalog.DefaultCloudModel,
+        _=>ExternalVoiceEndpoint.DefaultProfile(VoiceOutputBackend).Model
+    };
+
+    [JsonIgnore]
+    internal string ActiveVoiceOutputVoice => !HasSupportedVoiceBackend?"":VoiceOutputBackend switch{
+        VoiceTtsBackends.Local=>VoiceOutputVoice,
+        VoiceTtsBackends.Bailian=>VoiceTtsCatalog.ResolveCloudVoice(VoiceOutputCloudVoice,ActiveVoiceOutputModel).Id,
+        _=>VoiceTtsCatalog.ResolveCloudVoice(ExternalVoiceIds?.GetValueOrDefault(VoiceOutputBackend),ActiveVoiceOutputModel).Id
+    };
+
+    [JsonIgnore]
+    internal int EffectiveVoiceOutputSpeed => UsesCloudVoiceOutput&&!VoiceTtsCatalog.SupportsCloudSpeed(ActiveVoiceOutputModel)?100:VoiceOutputSpeedPercent;
+
+    internal void SetVoiceOutputPreset(string id)
+    {
+        if(!HasSupportedVoiceBackend)return;
+        if(VoiceOutputBackend==VoiceTtsBackends.Local)VoiceOutputVoice=id;
+        else if(VoiceOutputBackend==VoiceTtsBackends.Bailian)VoiceOutputCloudVoice=id;
+        else{
+            var next=ExternalVoiceIds==null?new Dictionary<string,string>(StringComparer.Ordinal):new(ExternalVoiceIds,StringComparer.Ordinal);
+            next[VoiceOutputBackend]=VoiceTtsCatalog.ResolveCloudVoice(id,ActiveVoiceOutputModel).Id;
+            ExternalVoiceIds=next;
+        }
+    }
+
+    // Defaults and user preferences are separate for local/paid synthesis.
+    // A legacy saved 120 is indistinguishable from the old inherited default.
+    // Deserialize first, then migrate only non-default legacy values; explicit
+    // new-domain values always win regardless of JSON member order.
+    int? legacyVoiceSpeed;
+    [JsonPropertyName("VoiceOutputSpeedPercent")]
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    [JsonConverter(typeof(VoiceSpeedPreferenceConverter))]
+    public int? LegacyVoiceSpeed {get=>null;set=>legacyVoiceSpeed=value.HasValue?ClampCloudVoiceSpeed(value.Value):null;}
+
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    [JsonConverter(typeof(VoiceSpeedPreferenceConverter))]
+    public int? LocalVoiceSpeedPercent {get;set=>field=value.HasValue?ClampLocalVoiceSpeed(value.Value):null;}
+
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    [JsonConverter(typeof(VoiceSpeedPreferenceConverter))]
+    public int? CloudVoiceSpeedPercent {get;set=>field=value.HasValue?ClampCloudVoiceSpeed(value.Value):null;}
+
+    void IJsonOnDeserialized.OnDeserialized()
+    {
+        if(legacyVoiceSpeed is int old&&old!=LegacyDefaultVoiceSpeedPercent)
+        {
+            LocalVoiceSpeedPercent??=old;
+            CloudVoiceSpeedPercent??=old;
+        }
+        legacyVoiceSpeed=null;
+        if(GameVoiceKey==null&&legacyAutoPtt)
+            GameVoiceKey=legacyGameKey??DefaultVoiceOutputPttKey;
+        legacyAutoPtt=false;legacyGameKey=null;
+    }
+
+    internal int VoiceOutputSpeedPercent
+    {
+        get=>UsesCloudVoiceOutput?CloudVoiceSpeedPercent??DefaultCloudVoiceSpeedPercent:LocalVoiceSpeedPercent??DefaultLocalVoiceSpeedPercent;
+        set{if(UsesCloudVoiceOutput)CloudVoiceSpeedPercent=value;else LocalVoiceSpeedPercent=value;}
+    }
+    public int VoiceOutputVolume
+    {
+        get;
+        set => field = Math.Clamp(value, 20, 150);
+    } = DefaultVoiceOutputVolume;
+
+    public bool VoiceOutputMonitor { get; set; } = true;
+
+    public int VoiceOutputMonitorVolume
+    {
+        get;
+        set => field = Math.Clamp(value, 0, 100);
+    } = DefaultVoiceOutputMonitorVolume;
+
+    // One choice is the authority: manual (0/absent), or the selected key.
+    // Legacy fields are read only, migrated after all JSON members are loaded.
+    bool legacyAutoPtt;
+    int? legacyGameKey;
+    [JsonPropertyName("VoiceOutputAutoPtt")]
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? LegacyAutoPtt {get=>null;set=>legacyAutoPtt=value is {ValueKind:JsonValueKind.True};}
+    [JsonPropertyName("VoiceOutputPttKey")]
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    [JsonConverter(typeof(GameVoiceKeyConverter))]
+    public int? LegacyGameKey {get=>null;set=>legacyGameKey=value;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    [JsonConverter(typeof(GameVoiceKeyConverter))]
+    public int? GameVoiceKey {get;set=>field=value.HasValue?(TalkKey.ValidPtt(value.Value)?value.Value:0):null;}
+
+    [JsonIgnore] internal int GamePttKey=>GameVoiceKey??0;
+    [JsonIgnore] internal bool AutoGamePtt=>GamePttKey!=0;
+
+    [JsonIgnore]
+    internal int EffectiveVoiceOutputKey => TalkKey.Valid(VoiceOutputKey) ? VoiceOutputKey : DictationKey;
+
+    [JsonIgnore]
+    internal bool SupportsVoiceOutput => !JapanMode && DictationEnabled &&
+        TalkKey.Valid(DictationKey) && TalkKey.Valid(EffectiveVoiceOutputKey);
+
+    [JsonIgnore]
+    internal bool CanVoiceOutput => VoiceOutputEnabled && SupportsVoiceOutput;
     public bool TextEnabled { get; set; } = true;
     public bool ChatChineseFilter { get; set; } = true;
     public bool TeamVoiceChineseFilter { get; set; } = true;

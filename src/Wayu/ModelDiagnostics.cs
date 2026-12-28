@@ -48,6 +48,7 @@ internal sealed partial class ModelClient
 // missing fields or retain any other properties from the response.
 internal readonly record struct ModelUsage(long? Input, long? Output, long? Total)
 {
+    internal long? Characters { get; init; }
     internal static ModelUsage Read(JsonElement root)
     {
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("usage", out var usage) ||
@@ -55,16 +56,19 @@ internal readonly record struct ModelUsage(long? Input, long? Output, long? Tota
         int? Count(string key) => usage.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.Number &&
             value.TryGetInt32(out int n) && n >= 0 ? n : null;
         return new(Count("input_tokens") ?? Count("prompt_tokens"),
-            Count("output_tokens") ?? Count("completion_tokens"), Count("total_tokens"));
+            Count("output_tokens") ?? Count("completion_tokens"), Count("total_tokens"))
+            { Characters = Count("characters") };
     }
 
     internal string Fields => (Input.HasValue ? $" inputTokens={Input}" : "") +
-        (Output.HasValue ? $" outputTokens={Output}" : "") + (Total.HasValue ? $" totalTokens={Total}" : "");
+        (Output.HasValue ? $" outputTokens={Output}" : "") + (Total.HasValue ? $" totalTokens={Total}" : "") +
+        (Characters.HasValue ? $" characters={Characters}" : "");
 
     internal ModelUsage Add(ModelUsage other)
     {
         static long? Sum(long? a, long? b) => b.HasValue ? a.GetValueOrDefault() + b : a;
-        return new(Sum(Input, other.Input), Sum(Output, other.Output), Sum(Total, other.Total));
+        return new(Sum(Input, other.Input), Sum(Output, other.Output), Sum(Total, other.Total))
+            { Characters = Sum(Characters,other.Characters) };
     }
 }
 

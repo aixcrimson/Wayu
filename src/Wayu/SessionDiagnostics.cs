@@ -47,6 +47,8 @@ internal sealed class SessionDiagnostics
         internal int Local;
         internal int Callouts;
         internal int Phonetic;
+        internal int TtsPlayed, TtsCachedCount, TtsFailed, TtsCanceled;
+        internal readonly Timing TtsSynth = new(), TtsPlay = new();
         internal int CrossSession, CrossSource, JoinOk, JoinFailed, JoinCanceled;
         internal readonly Timing Preparation = new(), Queue = new(), AsrTime = new(), MtTime = new(),
             WorkerQueue = new(), AsrQueue = new(), TranslationQueue = new(), CancelExit = new(),
@@ -81,6 +83,10 @@ internal sealed class SessionDiagnostics
             Clipboard.Report(log, source, "clipboard");
             Dispatch.Report(log, source, "dispatch");
             Latency.Report(log, source, "end_to_end");
+            TtsSynth.Report(log, source, "tts");
+            TtsPlay.Report(log, source, "tts_play");
+            if (TtsPlayed + TtsCachedCount + TtsFailed + TtsCanceled > 0)
+                log.Info("session.tts", $"ttsPlayed={TtsPlayed} ttsCachedCount={TtsCachedCount} ttsFailed={TtsFailed} ttsCanceled={TtsCanceled}");
         }
     }
 

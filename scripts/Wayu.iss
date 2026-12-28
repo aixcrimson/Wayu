@@ -47,7 +47,7 @@ Name: "zhcn"; MessagesFile: "{#Chinese}"
 [Messages]
 SetupAppRunningError=瓦语正在运行。请右击托盘里的瓦语图标，选「退出瓦语」，再继续安装。
 UninstallAppRunningError=请先从托盘退出瓦语，再继续卸载。
-FinishedLabel=瓦语已安装。请从开始菜单打开瓦语，在「模型配置」中设置翻译和语音识别。只有队友语音需要另外安装 VB-CABLE。
+FinishedLabel=瓦语已安装。请从开始菜单打开瓦语，在「模型配置」中设置翻译和语音识别。队友字幕或向游戏播报需另装 SAR，旧版用户请查看「翻译设置 → 语音设备」中的迁移教程。
 
 [InstallDelete]
 ; Only the retired Windows Graphics Capture dependencies shipped in earlier releases.
@@ -354,3 +354,19 @@ function NeedRestart: Boolean;
 begin
   Result := RestartPending;
 end;
+
+#ifndef WayuCheck
+function InitializeUninstall: Boolean;
+var
+  ResultCode: Integer;
+begin
+  Result := True;
+  if FileExists(ExpandConstant('{app}\audio-host\Wayu.AudioHost.exe')) then begin
+    Result := Exec(ExpandConstant('{app}\audio-host\Wayu.AudioHost.exe'),
+      '--uninstall', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Result := Result and (ResultCode = 0);
+    if not Result then
+      MsgBox('音频服务未确认停止。请先在瓦语中停用虚拟设备，然后重试卸载。', mbError, MB_OK);
+  end;
+end;
+#endif

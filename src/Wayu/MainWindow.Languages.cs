@@ -5,20 +5,29 @@ namespace Wayu;
 
 public partial class MainWindow
 {
-    void SwitchMode(object sender, RoutedEventArgs e)
+    async void SwitchMode(object sender, RoutedEventArgs e)
     {
         bool japan = sender == JapanMode;
         if (!ready || settings.JapanMode == japan) return;
-        if (running != null || pickingArea)
+        if (running != null || pickingArea || VoiceBusy || routeChanging)
         {
-            Feedback.Text = "请先暂停翻译再切换模式";
+            Feedback.Text = VoiceBusy ? "请先结束试听或下载。" : "请先暂停翻译再切换模式";
         }
+        else if(!externalAudio&&!japan&&sarHost?.Endpoints.Tx==null&&settings.AudioRouting?.Send(false)==true&&
+            MessageBox.Show(this,"切回港服将重新准备瓦语麦克风，请核对游戏语音输入。","切换港服",MessageBoxButton.YesNo,MessageBoxImage.Question)!=MessageBoxResult.Yes)
+        { }
         else if (TrySave(settings with { JapanMode = japan }))
         {
             settings.JapanMode = japan;
+            if (japan) localVoiceModel.Reset();
             translationMemory.Clear();
             ApplyMode();
-            Feedback.Text = "";
+            if(!externalAudio&&settings.AudioRouting is {Valid:true} plan&&(sarHost!=null||AudioRouting.ShouldRestore(plan,japan)))
+            {
+                await RebuildSarAsync(plan,false,false);
+                draft=null;LoadDevices(false);RefreshSarStatus();
+            }
+            else Feedback.Text = "";
             return;
         }
         JapanMode.IsChecked = settings.JapanMode;
@@ -37,8 +46,11 @@ public partial class MainWindow
         ChatFilterSlot.Visibility = jp ? Visibility.Collapsed : Visibility.Visible;
         DictationToggle.Content = DictationLabel.Text = settings.DictationLabel;
         AutomationProperties.SetName(DictationButton, settings.DictationLabel + "快捷键");
-        DirectSlot.Visibility = DirectSendToggle.Visibility = DirectSendLabel.Visibility = DirectSendButton.Visibility =
-            DirectSendGuide.Visibility = jp ? Visibility.Collapsed : Visibility.Visible;
+        VoiceOutputSlot.Visibility = VoiceOutputToggle.Visibility = VoiceOutputKeyLabel.Visibility = VoiceOutputKeyButton.Visibility =
+            VoiceOutputCard.Visibility = GamePttLabel.Visibility = GamePttButton.Visibility = GamePttHint.Visibility = jp ? Visibility.Collapsed : Visibility.Visible;
+        if(!externalAudio)RefreshSarModeVisibility();
+        if (jp) GamePttHint.Text = "";
+        else if (ready && (SettingsPanel.Visibility == Visibility.Visible || ModelsPanel.Visibility == Visibility.Visible)) RefreshVoiceDevices();
         TranslationCard.SetMode(jp);
         SpeechCard.SetMode(jp);
         RefreshChatArea();

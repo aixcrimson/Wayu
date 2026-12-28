@@ -27,7 +27,7 @@ internal sealed partial class TermBook
     internal static string Normalize(string text) =>
         Spaces().Replace(text.Normalize(NormalizationForm.FormKC).Replace('’', '\'').Trim().ToLowerInvariant(), " ");
 
-    sealed record Entry(int Row, string Key, string Source, string Target);
+    sealed record Entry(int Row, string Key, string Source, string Target, bool Spaced = false);
     readonly Dictionary<char, Entry[]> incoming, outgoing;
     readonly HashSet<string> japanese = new(StringComparer.Ordinal);
 
@@ -77,15 +77,40 @@ internal sealed partial class TermBook
                     unique[key] = null; // Ambiguous across rows, even if a third row agrees.
             }
         }
+        if (target != 1) AddDictationSpellings(unique);
         return unique.Values.OfType<Entry>().GroupBy(e => e.Key[0]).ToDictionary(g => g.Key, g => g.ToArray());
     }
 
-    internal IReadOnlyList<(string Source, string Target)> Match(string raw, bool outgoing) =>
-        Scan(raw, outgoing, false).Hits;
+    // Chinese ASR may separate a site letter from adjacent Han text.
+    // Keep the boundary in the source sent to structured MT.
+    static void AddDictationSpellings(Dictionary<string, Entry?> unique)
+    {
+        foreach (var entry in unique.Values.OfType<Entry>().ToArray())
+        {
+            string source = entry.Source.Normalize(NormalizationForm.FormKC);
+            if (source.Length < 2) continue;
+            if (char.IsAsciiLetter(source[0]) && Rune.TryGetRuneAt(source, 1, out var next) && Language.Han(next))
+                AddSpelling(1);
+            if (char.IsAsciiLetter(source[^1]) && Rune.DecodeLastFromUtf16(source.AsSpan(0, source.Length - 1),
+                    out var previous, out _) == System.Buffers.OperationStatus.Done && Language.Han(previous))
+                AddSpelling(source.Length - 1);
+
+            void AddSpelling(int offset)
+            {
+                string spaced = source.Insert(offset, " ");
+                string key = Normalize(spaced);
+                // Explicit spellings, including conflicting ones, take precedence.
+                unique.TryAdd(key, entry with { Key = key, Source = spaced, Spaced = true });
+            }
+        }
+    }
+
+    internal IReadOnlyList<(string Source, string Target)> Match(string raw, bool outgoing, bool allowSpaced = true) =>
+        Scan(raw, outgoing, false, allowSpaced).Hits;
 
     internal TermAnalysis Analyze(string raw, bool outgoing) => Scan(raw, outgoing, true);
 
-    TermAnalysis Scan(string raw, bool outgoing, bool spans)
+    TermAnalysis Scan(string raw, bool outgoing, bool spans, bool allowSpaced = true)
     {
         string text = Normalize(raw);
         var index = outgoing ? this.outgoing : incoming;
@@ -96,6 +121,7 @@ internal sealed partial class TermBook
             if (i > 0 && Word(text[i - 1]) && Word(text[i])) continue;
             foreach (var entry in bucket)
             {
+                if (entry.Spaced && !allowSpaced) continue;
                 if (!text.AsSpan(i).StartsWith(entry.Key, StringComparison.Ordinal)) continue;
                 int end = i + entry.Key.Length;
                 if (end < text.Length && Word(text[end - 1]) && Word(text[end])) continue;
@@ -105,7 +131,9 @@ internal sealed partial class TermBook
 
         var taken = new bool[text.Length];
         var accepted = new List<(int Start, Entry Entry)>();
-        foreach (var hit in candidates.OrderByDescending(h => h.Entry.Key.Length))
+        // An ASR space consumes a character but must not win a length tie.
+        foreach (var hit in candidates.OrderByDescending(h => h.Entry.Key.Length - (h.Entry.Spaced ? 1 : 0))
+                     .ThenBy(h => h.Entry.Spaced))
         {
             var range = taken.AsSpan(hit.Start, hit.Entry.Key.Length);
             if (range.Contains(true)) continue;

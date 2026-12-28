@@ -2,6 +2,8 @@ using System.Diagnostics;
 
 namespace Wayu;
 
+internal enum InputSection { Chat, Audio, VoiceOutput }
+
 public sealed class LiveSession
 {
     readonly Options settings;
@@ -9,7 +11,6 @@ public sealed class LiveSession
     readonly Action<string> warn;
     readonly CancellationToken stop;
     public Translator Translator { get; }
-    volatile CancellationTokenSource? directSend;
 
     public LiveSession(Options settings, ModelServices services, Action<Message> show,
         Action<string> status, Action<string> warn, CancellationToken stop)
@@ -22,7 +23,7 @@ public sealed class LiveSession
         this.status = status;
         this.warn = warn;
         this.stop = stop;
-        directSend = settings.CanDirectSend ? new() : null;
+        voiceOutput = settings.CanVoiceOutput ? new() : null;
         Translator = new(services, show, warn, stop) { Plan = new(settings, resources) };
     }
     internal LogScope Log { get => Translator.Log; init => Translator.Log = value; }
@@ -34,7 +35,7 @@ public sealed class LiveSession
     int ocrReused, ocrInferred, ocrColored, ocrRetries;
     bool black, retryOcr;
     readonly ChatTailRecovery recovery = new();
-    int segments, cableSegments, micSegments;
+    int segments, teamSegments, micSegments;
     public int VoiceSegments => Volatile.Read(ref segments);
     long nextScanLog, nextCaptureError, nextBlackLog, nextOcrError;
     (int Lines, int Parsed, int Eligible) lastScan;
@@ -277,7 +278,7 @@ public sealed class LiveSession
         var metrics = Translator.Stats;
         Log.Info("session.stop", $"scans={Scans} chat={ChatRows} voice={VoiceSegments} requests={metrics.Calls} audioMs={metrics.AudioMs} dropped={metrics.Dropped}" +
             $" durationMs={Environment.TickCount64 - started} frames={frames} stale={stale} rendered={rendered} outside={outside} duplicates={duplicates} {Translator.Summary}" +
-            $" cableSegments={cableSegments} micSegments={micSegments} noFrame={noFrame} unchanged={unchanged} captureErrors={captureErrors} ocrErrors={ocrErrors}" +
+            $" teamSegments={teamSegments} micSegments={micSegments} noFrame={noFrame} unchanged={unchanged} captureErrors={captureErrors} ocrErrors={ocrErrors}" +
             $" ocrReused={ocrReused} ocrInferred={ocrInferred} ocrColored={ocrColored} ocrRetries={ocrRetries} {Translator.ModelSummary}");
         Translator.Diagnostics!.Finish(Log, () =>
         {
@@ -288,24 +289,40 @@ public sealed class LiveSession
     }
 
     internal bool ReadsChat => settings.ReadsChat;
-    internal bool ReadsCable => settings.TeamVoiceEnabled;
+    internal bool ReadsTeam => settings.TeamVoiceEnabled;
     internal bool ReadsMicrophone => settings.NeedsMicrophone;
-    internal bool ReadsVoice => ReadsCable || ReadsMicrophone;
-    // Each temporary activation owns only the key sequence. Revoking it must
-    // leave recognition, the bilingual reply and clipboard copy intact.
-    internal CancellationToken DirectSendToken => directSend?.Token ?? new(canceled: true);
-    internal bool DirectSendEnabled
+    internal bool ReadsVoice => ReadsTeam || ReadsMicrophone;
+    volatile CancellationTokenSource? voiceOutput;
+    volatile ISpeechSynthesizer? activeTts;
+    internal bool VoiceOutputSupported => settings.CanVoiceOutput;
+    internal CancellationToken VoiceOutputToken => voiceOutput?.Token ?? new(canceled: true);
+    internal bool VoiceOutputEnabled
     {
-        get => directSend != null;
+        get => voiceOutput != null;
         set
         {
-            if (value && settings.SupportsDirectSend) directSend ??= new();
-            else Interlocked.Exchange(ref directSend, null)?.Cancel();
+            if (value && VoiceOutputSupported) voiceOutput ??= new();
+            else Interlocked.Exchange(ref voiceOutput, null)?.Cancel();
         }
     }
+    VoiceOutputChoice? ChooseReplyMonitor()
+    {
+        var devices=OutputDevices?.Invoke()??[];
+        return RouteOutput==null?AudioChoice.ResolveMonitorDevice(settings.TeamListenOutput,devices):
+            devices.FirstOrDefault(d=>!d.Virtual&&d.Id==settings.TeamListenOutput);
+    }
+    internal SarHostClient? SarHost { get; init; }
+    internal string? RouteOutput { get; init; }
+    internal Func<List<VoiceOutputChoice>>? OutputDevices { get; init; }
+    internal Func<ISpeechSynthesizer>? CreateTts { get; init; }
+    internal ISpeechSynthesizer? ReplySynthesizer { get; init; }
+    internal IVoiceOutputPlayer? VoicePlayer { get; init; }
+    internal VoiceDelivery? Delivery { get; init; }
+    internal bool? StreamingVoice { get; init; }
+    internal IPttKeyHolder? PttHolder { get; init; }
+    internal VoiceSynthesisCache? VoiceCache { get; init; }
+    internal Action<long, VoiceOutputResult>? ReplyVoiceFinished { get; init; }
     internal IReplyClipboard ReplyClipboard { get; init; } = new WindowsReplyClipboard(0);
-    internal DirectSender? ReplySender { get; init; }
-    internal Action<long, bool>? ReplyKeysFinished { get; init; }
     internal Func<SideButtonListener?>? ListenForSideButton { get; init; }
     internal Action<DictationRequest, ReplyPhase>? ReplyPhaseChanged { get; init; }
     internal Func<AudioLane, CancellationToken, Task> RunAudio { get; init; } = (lane, token) => lane.RunAsync(token);
@@ -321,51 +338,152 @@ public sealed class LiveSession
         ReplyPhaseChanged?.Invoke(request, ReplyPhase.Translating);
         try
         {
-            // Display the reply immediately, independently of the key sequence.
-            long? copied = null;
-            var reply = Translator.DictateAsync(clip, request, id => copied = id);
+            // Display and copy the reply before optional speech synthesis.
+            (long Id, string Text, bool Command)? output = null;
+            var reply = Translator.DictateAsync(clip, request,
+                (id, text, command) => output = (id, text, command));
             clip = null!; // Only the recognizer still needs the waveform.
             await reply;
-            if (copied is long id && request.DirectSend && !request.SendToken.IsCancellationRequested &&
-                DirectSendEnabled && ReplySender != null)
-                await SendReplyAsync(id, request);
+            if (output is { } ready && request.Current && request.VoiceOutput && VoiceOutputEnabled &&
+                !request.VoiceOutputToken.IsCancellationRequested && (activeTts ?? ReplySynthesizer) is { } synth &&
+                (VoicePlayer != null || Delivery != null))
+                await SpeakReplyAsync(ready.Id, ready.Text, ready.Command, request, synth);
         }
         finally { ReplyPhaseChanged?.Invoke(request, ReplyPhase.Idle); }
     }
 
-    async Task SendReplyAsync(long id, DictationRequest request)
+    async Task SpeakReplyAsync(long id, string text, bool command, DictationRequest request, ISpeechSynthesizer synth)
     {
         string trace = $"msg={id} source=Dictation press={request.Press}";
-        long start = Environment.TickCount64;
-        bool complete;
-        using var send = CancellationTokenSource.CreateLinkedTokenSource(request.Token, request.SendToken);
-        try { complete = await ReplySender!.SendAsync(send.Token); }
-        catch (OperationCanceledException) when (!request.Current)
+        string normalized = command ? "" : TtsTextNormalizer.Normalize(text);
+        if (normalized.Length == 0)
         {
-            Log.Info("direct.canceled", $"{trace} reason={request.CancelReason}");
+            Log.Info("tts.skipped", $"{trace} reason={(command ? "command" : "voice_output_empty")}");
+            ReplyVoiceFinished?.Invoke(id, command ? VoiceOutputResult.SkippedCommand : VoiceOutputResult.SkippedEmpty);
             return;
         }
-        catch (OperationCanceledException) when (request.SendToken.IsCancellationRequested)
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(request.Token, request.VoiceOutputToken, stop);
+        var ct = linked.Token;
+        string stage = "tts";string? gameEpoch=Delivery?.CaptureGameEpoch();
+        var stats = Translator.Diagnostics?[Source.Dictation];
+        try
         {
-            Log.Info("direct.canceled", $"{trace} reason=disabled");
-            if (request.Current) ReplyKeysFinished?.Invoke(id, false);
-            return;
+            ct.ThrowIfCancellationRequested();
+            if(Delivery is {CanDeliver:false})
+            {
+                var unavailable=Delivery.Unavailable();
+                Log.Info("tts.delivery",$"{trace} {unavailable.Fields}");
+                if(request.Current)ReplyVoiceFinished?.Invoke(id,unavailable.Summary);
+                return;
+            }
+            ReplyPhaseChanged?.Invoke(request, ReplyPhase.Speaking);
+            long start = Environment.TickCount64;
+            var key = VoiceSynthesisCache.KeyFor(settings, normalized);
+            string fields = $"{trace} ttsBackend={key.Backend} ttsModel={key.ModelId}";
+            SynthesizedAudio audio = default;
+            bool cached = VoiceCache?.TryGet(key, out audio) == true;
+            if (!cached)
+            {
+                Log.Info("tts.start", $"{fields} ttsCached=False ttsChars={normalized.Length} ttsChunks={TtsTextNormalizer.SplitChunks(normalized).Length}");
+                ct.ThrowIfCancellationRequested();
+                if (synth.IsCloud) Interlocked.Increment(ref Translator.CloudRequests);
+                if (Delivery==null && StreamingVoicePlayback.CanUse(StreamingVoice,key,synth,VoicePlayer!))
+                {
+                    var streamMonitor=settings.VoiceOutputMonitor
+                        ? ChooseReplyMonitor() : null;
+                    var streamRequest=new VoicePlaybackRequest(default,RouteOutput??settings.VoiceOutputDevice,settings.VoiceOutputVolume/100f,
+                        streamMonitor is {Virtual:false} && !VoiceOutputCheck.IsVirtualAudioAdapter(streamMonitor.Adapter) ? streamMonitor.Id:null,
+                        settings.VoiceOutputMonitorVolume/100f)
+                        {
+                            MonitorFailed=()=>Log.Warn("tts.monitor_failed",$"{trace} reason=device"),
+                            PrimaryStarted=()=>Log.Info("tts.play_start",$"{trace} monitor={settings.VoiceOutputMonitor} ptt={settings.AutoGamePtt&&PttHolder!=null}")
+                        };
+                    var metrics=await StreamingVoicePlayback.PlayAsync((IStreamingSpeechSynthesizer)synth,
+                        (IStreamingVoiceOutputPlayer)VoicePlayer!,streamRequest,key,VoiceCache,
+                        settings.AutoGamePtt?PttHolder:null,settings.GamePttKey,
+                        (down,forced)=>Log.Debug(down?"tts.ptt_down":"tts.ptt_up",$"{trace} forced={forced}"),ct,
+                        m=>Log.Info("tts.stream",$"{fields} {m.Fields}"));
+                    ct.ThrowIfCancellationRequested();
+                    stats?.TtsSynth.Add(metrics.SynthDoneMs);
+                    // Play time is measured from the first real sample, not from request creation.
+                    long playMs=Math.Max(0,metrics.PlayDoneMs-Math.Max(0,metrics.FirstOutputMs));
+                    stats?.TtsPlay.Add(playMs);
+                    if(stats!=null)Interlocked.Increment(ref stats.TtsPlayed);
+                    Log.Info("tts.ok",$"{fields} ms={metrics.SynthDoneMs} audioMs={metrics.AudioMs} ttsCached=False"+metrics.Usage.Fields+(synth as ICloudSpeechSynthesizer)?.LastPayload.Fields);
+                    Log.Info("tts.play_ok",$"{trace} ms={playMs} audioMs={metrics.AudioMs}");
+                    if(request.Current)ReplyVoiceFinished?.Invoke(id,VoiceOutputResult.Played);
+                    return;
+                }
+                audio = await synth.SynthesizeAsync(normalized, new(key.VoiceId, key.SpeedPercent), ct);
+                ct.ThrowIfCancellationRequested();
+                if (audio.IsEmpty)
+                {
+                    Log.Info("tts.skipped", $"{trace} reason=voice_output_empty");
+                    ReplyVoiceFinished?.Invoke(id, VoiceOutputResult.SkippedEmpty);
+                    return;
+                }
+                VoiceCache?.Put(key, audio);
+            }
+            else if (stats != null) Interlocked.Increment(ref stats.TtsCachedCount);
+            long ms = Environment.TickCount64 - start;
+            stats?.TtsSynth.Add(ms);
+            Log.Info("tts.ok", $"{fields} ms={ms} audioMs={audio.DurationMs} ttsCached={cached}" +
+                (!cached && synth is ICloudSpeechSynthesizer cloud ? cloud.LastUsage.Fields+cloud.LastPayload.Fields : ""));
+            stage = "tts_play";
+            ct.ThrowIfCancellationRequested();
+            if(Delivery!=null)
+            {
+                start=Environment.TickCount64;
+                var result=await Delivery.PlayAsync(audio,(down,forced)=>Log.Info(down?"tts.ptt_down":"tts.ptt_up",$"{trace} forced={forced}"),ct,gameEpoch);
+                Log.Info("tts.delivery",$"{trace} {result.Fields}");
+                stats?.TtsPlay.Add(Environment.TickCount64-start);
+                if(stats!=null)
+                {
+                    if(result.AnyCompleted)Interlocked.Increment(ref stats.TtsPlayed);
+                    else Interlocked.Increment(ref stats.TtsFailed);
+                }
+                if(request.Current)ReplyVoiceFinished?.Invoke(id,result.Summary);
+                return;
+            }
+            bool ptt = settings.AutoGamePtt && PttHolder != null;
+            var monitor = settings.VoiceOutputMonitor
+                ? ChooseReplyMonitor() : null;
+            var playback = new VoicePlaybackRequest(audio, RouteOutput??settings.VoiceOutputDevice, settings.VoiceOutputVolume / 100f,
+                monitor is { Virtual: false } && !VoiceOutputCheck.IsVirtualAudioAdapter(monitor.Adapter) ? monitor.Id : null, settings.VoiceOutputMonitorVolume / 100f)
+                { MonitorFailed = () => Log.Warn("tts.monitor_failed", $"{trace} reason=device") };
+            Log.Info("tts.play_start", $"{trace} monitor={settings.VoiceOutputMonitor} ptt={ptt}");
+            start = Environment.TickCount64;
+            await StreamingVoicePlayback.PlayCompleteAsync(VoicePlayer!,playback,ptt?PttHolder:null,
+                settings.GamePttKey,(down,forced)=>Log.Debug(down?"tts.ptt_down":"tts.ptt_up",$"{trace} forced={forced}"),ct);
+            ct.ThrowIfCancellationRequested();
+            ms = Environment.TickCount64 - start;
+            stats?.TtsPlay.Add(ms);
+            if (stats != null) Interlocked.Increment(ref stats.TtsPlayed);
+            Log.Info("tts.play_ok", $"{trace} ms={ms} audioMs={audio.DurationMs}");
+            ReplyVoiceFinished?.Invoke(id, VoiceOutputResult.Played);
+        }
+        catch (Exception) when (ct.IsCancellationRequested)
+        {
+            Log.Info("tts.canceled", $"{trace} stage={stage} reason={request.VoiceCancelReason}");
+            if (stats != null) Interlocked.Increment(ref stats.TtsCanceled);
+            if (request.Current) ReplyVoiceFinished?.Invoke(id, VoiceOutputResult.Canceled);
         }
         catch (Exception ex)
         {
-            Log.Error("direct.error", ex, trace);
-            complete = false;
+            Log.Error("tts.failed", ex, $"{trace} stage={stage}"+(synth as ICloudSpeechSynthesizer)?.LastPayload.Fields);
+            if (stats != null) Interlocked.Increment(ref stats.TtsFailed);
+            if (request.Current)
+            {
+                ReplyVoiceFinished?.Invoke(id, VoiceOutputResult.Failed);
+                Translator.TransientWarning?.Invoke(stage == "tts" && synth.IsCloud ? "百炼语音合成失败，请检查配置和网络。" : "英文语音播报失败，请检查输出设备。");
+            }
         }
-        string fields = $"{trace} ms={Environment.TickCount64 - start}";
-        if (complete) Log.Info("direct.keys", fields);
-        else Log.Warn("direct.incomplete", fields);
-        if (request.Current) ReplyKeysFinished?.Invoke(id, complete);
     }
 
     internal Task SubmitSegment(Clip clip, DictationRequest? request, CancellationToken ct)
     {
         Interlocked.Increment(ref segments);
-        if (request == null) Interlocked.Increment(ref cableSegments);
+        if (request == null) Interlocked.Increment(ref teamSegments);
         else Interlocked.Increment(ref micSegments);
         var diagnostics = Translator.Diagnostics;
         var work = diagnostics?.Track();
@@ -391,9 +509,11 @@ public sealed class LiveSession
         });
     }
 
-    internal sealed class InputException(bool chat, string message) : Exception(message)
+    internal sealed class InputException(InputSection section, string message) : Exception(message)
     {
-        internal bool Chat { get; } = chat;
+        internal InputException(bool chat, string message) : this(chat ? InputSection.Chat : InputSection.Audio, message) { }
+        internal InputSection Section { get; } = section;
+        internal bool Chat => Section == InputSection.Chat;
     }
 
     // One owner from the first successful allocation until all workers have exited.
@@ -401,6 +521,7 @@ public sealed class LiveSession
     internal sealed class PreparedInputs(LogScope log = default) : IDisposable, IAsyncDisposable
     {
         internal long LoadMs;
+        internal ISpeechSynthesizer? Tts;
         internal SileroModel? Voice;
         internal LocalOcr? Ocr;
         internal (CaptureScreen Screen, Region Box)? Geometry;
@@ -418,7 +539,11 @@ public sealed class LiveSession
         {
             CloseFeed();
             try { Interlocked.Exchange(ref Ocr, null)?.Dispose(); }
-            finally { Interlocked.Exchange(ref Voice, null)?.Dispose(); }
+            finally
+            {
+                try { Interlocked.Exchange(ref Voice, null)?.Dispose(); }
+                finally { Interlocked.Exchange(ref Tts, null)?.Dispose(); }
+            }
         }
 
         public ValueTask DisposeAsync() => new(Task.Run(Dispose));
@@ -434,6 +559,13 @@ public sealed class LiveSession
         {
             stop.ThrowIfCancellationRequested();
             inputs.Voice = LoadVoice(preflight);
+            stop.ThrowIfCancellationRequested();
+            if(settings.CanVoiceOutput)
+            {
+                try{inputs.Tts=LoadTts(preflight);}
+                catch(InputException ex)when(Delivery!=null&&ex.Section==InputSection.VoiceOutput&&!stop.IsCancellationRequested)
+                { VoiceOutputEnabled=false; }
+            }
             stop.ThrowIfCancellationRequested();
             inputs.Ocr = LoadOcr(preflight);
             stop.ThrowIfCancellationRequested();
@@ -482,13 +614,20 @@ public sealed class LiveSession
     public async Task RunAsync()
     {
         State("loading", "正在加载本地模块");
-        using var inputs = LoadInputs(preflight: false);
+        await using var inputs = LoadInputs(preflight: false);
         await RunAsync(inputs);
     }
 
     internal async Task RunAsync(PreparedInputs prepared)
     {
         stop.ThrowIfCancellationRequested();
+        activeTts = prepared.Tts ?? ReplySynthesizer;
+        try { await RunWorkersAsync(prepared); }
+        finally { VoiceOutputEnabled = false; activeTts = null; }
+    }
+
+    async Task RunWorkersAsync(PreparedInputs prepared)
+    {
         started = Environment.TickCount64;
         var plan = Translator.Plan;
         var data = plan.Resources.Data;
@@ -504,11 +643,11 @@ public sealed class LiveSession
         if (model != null)
         {
             void Submit(Clip clip, DictationRequest? request) => _ = SubmitSegment(clip, request, ct);
-            if (ocr == null) State("listening", ReadsCable ? "语音翻译中" : "等待按键");
+            if (ocr == null) State("listening", ReadsTeam ? "语音翻译中" : "等待按键");
             AudioLane Lane(bool microphone) => new(microphone, settings, model.CreateDetector(),
                 Submit, warn, Log, ReplyClipboard,
-                ListenForSideButton, ReplyPhaseChanged, () => DirectSendToken);
-            if (ReadsCable) tasks.Add(RunAudio(Lane(false), ct));
+                ListenForSideButton, ReplyPhaseChanged, () => VoiceOutputToken, SarHost);
+            if (ReadsTeam) tasks.Add(RunAudio(Lane(false), ct));
             if (ReadsMicrophone) tasks.Add(RunAudio(Lane(true), ct));
         }
         if (ocr != null) tasks.Add(ReadChatAsync(ocr, prepared, ct));
@@ -517,6 +656,26 @@ public sealed class LiveSession
         await Task.WhenAny(tasks);
         await lifetime.CancelAsync();
         await Task.WhenAll(tasks);
+    }
+
+    ISpeechSynthesizer LoadTts(bool preflight)
+    {
+        long start = Environment.TickCount64;
+        string pack = settings.UsesCloudVoiceOutput ? $"ttsBackend={settings.VoiceOutputBackend}" : $"ttsPack={VoiceTtsCatalog.LocalPackId}";
+        try
+        {
+            var tts = CreateTts?.Invoke() ?? (!settings.UsesCloudVoiceOutput && TtsModelStore.Default.Inspect(true) is
+                { Status: TtsModelStatus.Ready, Directory: { } dir } ? new KittenTtsSynthesizer(dir) : throw new InvalidOperationException());
+            if (!tts.IsCloud) Log.Info("tts.loaded", $"{pack} voiceId={settings.VoiceOutputVoice} ms={Environment.TickCount64 - start}");
+            return tts;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("tts.load_failed", ex, pack);
+            if (preflight) throw new InputException(InputSection.VoiceOutput,
+                settings.UsesCloudVoiceOutput ? "请检查所选语音合成配置。" : "本地英文语音模型加载失败，请在「模型配置 → 英文语音输出」重新下载或检查语音包。");
+            throw;
+        }
     }
 
     SileroModel? LoadVoice(bool preflight)

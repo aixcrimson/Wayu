@@ -186,7 +186,7 @@ internal sealed class PhraseBook
                 !CaptionText.HasKana(target) && !CaptionText.HasKana(formatted);
         }
 
-        var hits = japan ? japanTerms.Match(original, outgoing: true) : null;
+        var hits = japan ? japanTerms.Match(original, outgoing: true, allowSpaced: false) : null;
         return TranslationPlan.ValidDictation(target, original, japan, hits) &&
             TranslationPlan.ValidDictation(formatted, original, japan, hits);
     }

@@ -204,6 +204,28 @@ public class GlossaryTests
     }
 
     [Fact]
+    public void DictationSpacingPreservesWordBoundariesConflictsAndLiteralPriority()
+    {
+        string[][] rows = [
+            ["测试", "Q甲", "", "Quarry", "", "クエリ", ""],
+            ["测试", "甲乙", "", "Pair", "", "ペア", ""],
+            ["测试", "R甲", "", "Plain", "", "テスト", ""],
+            ["测试", "R 甲", "", "Explicit", "", "テスト", ""],
+            ["测试", "S甲", "", "First", "", "テスト", ""],
+            ["测试", "S甲", "", "Second", "", "テスト", ""],
+            ["测试", "丙T", "", "XT", "", "エリア", ""]
+        ];
+        var book = new TermBook(rows, false);
+        Assert.Equal(("Q 甲", "Quarry"), Assert.Single(book.Match("在Ｑ　 甲，Q甲", true)));
+        Assert.Equal(("甲乙", "Pair"), Assert.Single(book.Match("Q 甲乙", true)));
+        Assert.Equal(("R 甲", "Explicit"), Assert.Single(book.Match("R 甲", true)));
+        Assert.Equal(("丙 T", "XT"), Assert.Single(book.Match("丙 T", true)));
+        Assert.Empty(book.Match("S 甲 XYQ 甲 Q，甲 丙 TT 甲 乙", true));
+        Assert.Empty(book.Match("Q 甲", false));
+        Assert.Equal(("Q 甲", "クエリ"), Assert.Single(new TermBook(rows, true).Match("Q 甲", true)));
+    }
+
+    [Fact]
     public void ConflictOrMissingDestinationDoesNotInventATranslation()
     {
         string[][] rows = [["测试","一","","One","same","",""],["测试","二","","Two","SAME","二つ",""],

@@ -179,28 +179,15 @@ public partial class VoiceTests
     [Theory]
     [InlineData(false, false, 'H')]
     [InlineData(true, true, 'H')]
-    [InlineData(false, false, 'G')]
+    [InlineData(false, true, 'G')]
     [InlineData(true, true, 'G')]
     [InlineData(false, true, 0)]
-    public void IneligibleDirectKeyIsNeverPolledAndOriginalKeyOnlyCopies(bool japan, bool enabled, int direct)
+    public void LegacyDirectKeyNeverPolled(bool japan,bool enabled,int oldDirect)
     {
-        var settings = new Options
-        {
-            DictationEnabled = true, DictationKey = 'G', JapanMode = japan,
-            DirectSendEnabled = enabled, DirectSendKey = direct
-        };
-        bool down = false;
-        var keys = new MicrophoneKeys(settings, key =>
-        {
-            Assert.Equal('G', key);
-            return down;
-        });
-        Assert.Null(keys.Next());
-        down = true;
-        Assert.Equal(Source.Dictation, keys.Next());
-        Assert.False(keys.DirectSend);
-        down = false;
-        Assert.Equal(Permit.Released, keys.Check());
+        var settings=Options.Decode(System.Text.Json.JsonSerializer.Serialize(new {DictationEnabled=true,DictationKey=71,JapanMode=japan,DirectSendEnabled=enabled,DirectSendKey=oldDirect}));
+        bool down=false;var keys=new MicrophoneKeys(settings,key=>{Assert.Equal('G',key);return down;});
+        Assert.Null(keys.Next());down=true;Assert.Equal(Source.Dictation,keys.Next());Assert.False(keys.VoiceOutput);
+        down=false;Assert.Equal(Permit.Released,keys.Check());
     }
 
     [Theory]
@@ -210,7 +197,7 @@ public partial class VoiceTests
     {
         var config = new Options
         {
-            DictationEnabled = true, DictationKey = 'G', DirectSendKey = 'G', DirectSendEnabled = enabled
+            DictationEnabled = true, DictationKey = 'G', VoiceOutputKey = 'G', VoiceOutputEnabled = enabled
         };
         int polls = 0;
         bool down = false;
@@ -224,36 +211,36 @@ public partial class VoiceTests
         down = true;
         Assert.Equal(Source.Dictation, keys.Next());
         Assert.Equal(2, polls);
-        Assert.Equal(enabled, keys.DirectSend);
-        config.DirectSendEnabled = !enabled;
+        Assert.Equal(enabled, keys.VoiceOutput);
+        config.VoiceOutputEnabled = !enabled;
         Assert.Equal(Permit.Capture, keys.Check());
-        Assert.Equal(enabled, keys.DirectSend);
+        Assert.Equal(enabled, keys.VoiceOutput);
         down = false;
         Assert.Equal(Permit.Released, keys.Check());
         Assert.Null(keys.Next());
         down = true;
         Assert.Equal(Source.Dictation, keys.Next());
-        Assert.Equal(!enabled, keys.DirectSend);
+        Assert.Equal(!enabled, keys.VoiceOutput);
         Assert.Equal(2, keys.Number);
     }
 
     [Fact]
     public void EnablingASeparateHeldKeyWaitsForReleaseAndDisablingDoesNotEndItsRecording()
     {
-        var config = new Options { DictationEnabled = true, DictationKey = 'G', DirectSendKey = 'H' };
+        var config = new Options { DictationEnabled = true, DictationKey = 'G', VoiceOutputKey = 'H' };
         HashSet<int> held = ['H'];
         var keys = new MicrophoneKeys(config, held.Contains);
         Assert.Null(keys.Next());
-        config.DirectSendEnabled = true;
+        config.VoiceOutputEnabled = true;
         Assert.Null(keys.Next());
         Assert.Null(keys.Next());
         held.Clear();
         Assert.Null(keys.Next());
         held.Add('H');
         Assert.Equal(Source.Dictation, keys.Next());
-        config.DirectSendEnabled = false;
+        config.VoiceOutputEnabled = false;
         Assert.Equal(Permit.Capture, keys.Check());
-        Assert.True(keys.DirectSend);
+        Assert.True(keys.VoiceOutput);
         held.Clear();
         Assert.Equal(Permit.Released, keys.Check());
         Assert.Null(keys.Next());
@@ -261,7 +248,7 @@ public partial class VoiceTests
         Assert.Null(keys.Next());
         held.Add('G');
         Assert.Equal(Source.Dictation, keys.Next());
-        Assert.False(keys.DirectSend);
+        Assert.False(keys.VoiceOutput);
         Assert.Equal(2, keys.Number);
     }
 
@@ -272,7 +259,7 @@ public partial class VoiceTests
     {
         var config = new Options
         {
-            DictationEnabled = true, DictationKey = 'G', DirectSendEnabled = true, DirectSendKey = 'H'
+            DictationEnabled = true, DictationKey = 'G', VoiceOutputEnabled = true, VoiceOutputKey = 'H'
         };
         int first = direct ? 'H' : 'G', other = direct ? 'G' : 'H';
         HashSet<int> held = [first];
@@ -283,8 +270,8 @@ public partial class VoiceTests
         Assert.Null(keys.Next());
         held.Add(first);
         Assert.Equal(Source.Dictation, keys.Next());
-        var request = presses.Begin(keys.Number, keys.DirectSend);
-        Assert.Equal(direct, request.DirectSend);
+        var request = presses.Begin(keys.Number, keys.VoiceOutput);
+        Assert.Equal(direct, request.VoiceOutput);
         held.Add(other);
         Assert.Equal(Permit.Capture, keys.Check());
         held.Remove(first);
@@ -295,10 +282,10 @@ public partial class VoiceTests
         Assert.Null(keys.Next());
         held.Add(other);
         Assert.Equal(Source.Dictation, keys.Next());
-        var next = presses.Begin(keys.Number, keys.DirectSend);
+        var next = presses.Begin(keys.Number, keys.VoiceOutput);
         Assert.False(request.Current);
-        Assert.Equal(direct, request.DirectSend);
-        Assert.Equal(!direct, next.DirectSend);
+        Assert.Equal(direct, request.VoiceOutput);
+        Assert.Equal(!direct, next.VoiceOutput);
         Assert.Equal(2, next.Press);
     }
 
@@ -307,7 +294,7 @@ public partial class VoiceTests
     {
         var config = new Options
         {
-            DictationEnabled = true, DictationKey = 'G', DirectSendEnabled = true, DirectSendKey = 'H'
+            DictationEnabled = true, DictationKey = 'G', VoiceOutputEnabled = true, VoiceOutputKey = 'H'
         };
         HashSet<int> held = [];
         var keys = new MicrophoneKeys(config, held.Contains);
@@ -320,7 +307,7 @@ public partial class VoiceTests
         Assert.Null(keys.Next());
         held.Add('H');
         Assert.Equal(Source.Dictation, keys.Next());
-        Assert.True(keys.DirectSend);
+        Assert.True(keys.VoiceOutput);
         Assert.Equal(1, keys.Number);
     }
 

@@ -229,7 +229,7 @@ public sealed class DiagnosticTests : IDisposable
         log.Info("session.loaded", "ocr=True vad=False ms=92");
         log.Info("capture.geometry", "screen=2560x1440 calibrated=0x0 chat=16,1104,633,324");
         log.Info("calibration.applied", "screen=1280x720 box=8,552,316,162");
-        log.Debug("audio.stats", $"input=cable {new VoiceStats(12, 135, 40, 2, 1, 0, 0, null).Fields}");
+        log.Debug("audio.stats", $"input=sar_rx {new VoiceStats(12, 135, 40, 2, 1, 0, 0, null).Fields}");
         log.Debug("caption.history", "expanded=True");
         log.Warn("clipboard.skipped", "msg=3 source=Dictation input=microphone copy=Changed");
         log.Info("message.canceled", "msg=4 source=Dictation input=microphone stage=clipboard");
@@ -238,7 +238,7 @@ public sealed class DiagnosticTests : IDisposable
         var entries = writer.Recent();
         Assert.Contains(entries, e => e.Matches("native=5") && e.Matches("event=capture.failed"));
         Assert.Contains(entries, e => e.Matches("reason=timeout") && e.Matches("ERROR"));
-        Assert.Contains(entries, e => e.Matches("input=cable") && e.Matches("DEBUG"));
+        Assert.Contains(entries, e => e.Matches("input=sar_rx") && e.Matches("DEBUG"));
         Assert.DoesNotContain(entries, e => e.ToString().Contains("private") || e.Code == "log.invalid");
     }
 
@@ -264,7 +264,7 @@ public sealed class DiagnosticTests : IDisposable
         using var writer = new LogWriter(folder.FullName) { Detailed = true };
         var log = writer.NewSession();
         var side = new SideButtonState(TalkKey.Mouse4);
-        var options = new Options { DictationEnabled = true, DirectSendEnabled = true };
+        var options = new Options { DictationEnabled = true, VoiceOutputEnabled = true, VoiceOutputKey = TalkKey.Mouse5 };
         var direct = new SideButtonState(TalkKey.Mouse5);
         var keys = new MicrophoneKeys(options, _ => false, side, log, direct);
         side.Update(0x40, Environment.TickCount);
@@ -282,8 +282,8 @@ public sealed class DiagnosticTests : IDisposable
         var events = writer.Recent().Where(e => e.Session == log.Session).ToArray();
         Assert.Equal(new[] { "hotkey.blocked", "hotkey.down", "hotkey.down" }, events.Select(e => e.Code));
         Assert.Equal(new[] { "source=Dictation reason=held",
-            "source=Dictation raw=True press=1 direct=False",
-            "source=Dictation raw=True press=2 direct=True" }, events.Select(e => e.Fields));
+            "source=Dictation raw=True press=1 voiceOutput=False",
+            "source=Dictation raw=True press=2 voiceOutput=True" }, events.Select(e => e.Fields));
     }
 
     [Fact]
@@ -715,12 +715,12 @@ public sealed class DiagnosticTests : IDisposable
             Assert.Contains("asr=2 mt=5 ready=7 ignored=0 failed=2", t.Summary);
             Assert.Contains(writer.Recent(), e => e.Code == "message.ready" &&
                 e.Matches("source=Chat") && e.Matches("route=original") && e.Matches("這裡"));
-            Assert.Equal(2, writer.Recent().Count(e => e.Code == "asr.hints" && e.Matches("input=cable")));
+            Assert.Equal(2, writer.Recent().Count(e => e.Code == "asr.hints" && e.Matches("input=sar_rx")));
             Assert.DoesNotContain(writer.Recent(), e => e.Level == "DEBUG" || e.Code == "log.invalid");
         }
         string text = File.ReadAllText(Latest);
         foreach (string expected in new[] { "route=original", "route=cloud",
-            "route=cache", "event=asr.ok", "input=cable", "stage=translation", "http=429", "type=HttpRequestException",
+            "route=cache", "event=asr.ok", "input=sar_rx", "stage=translation", "http=429", "type=HttpRequestException",
             "original=\"go B\"", "original=\"這裡\"", "original=\"秘密 abc\"", "original=\"声音原文\"", "original=\"Tumid.\"", "translation=\"私有译文\"" })
             Assert.Contains(expected, text);
         foreach (string secret in new[] { "PrivateSpeaker", "private-key", "private-response", "private-exception",
@@ -763,5 +763,35 @@ public sealed class DiagnosticTests : IDisposable
         Assert.Equal("WARN", entry.Level);
         Assert.Equal("audio.listen_warn", entry.Code);
         Assert.Equal($"reason={reason}", entry.Fields);
+    }
+
+    [Fact]
+    public void VoiceOutputFieldsAndEventsAreBounded()
+    {
+        void Check(string code, string fields) => Assert.Equal(code, LogEntry.Create("test", 1, "INFO", code, fields).Code);
+        Check("session.start", "voiceOutput=True voiceOutputMonitor=True voiceOutputAutoPtt=False");
+        foreach (var v in VoiceTtsCatalog.Audio31CloudVoices.Concat(VoiceTtsCatalog.Qwen3CloudVoices).Concat(VoiceTtsCatalog.LocalVoices))
+            Check("tts.ok", $"voiceId={v.Id} ttsBackend=bailian ttsModel=qwen-audio-3.1-tts-flash inputTokens=2 outputTokens=31");
+        Check("tts.preview_failed", "reason=tts_key_missing");
+        Check("connection.reused", "stage=tts");
+        Check("tts.loaded", "ttsPack=kitten-en-v1 voiceId=Bruno ms=1");
+        Check("tts.load_failed", "ttsPack=kitten-en-v1");
+        foreach (string suffix in new[] { "start", "ok", "canceled", "failed" })
+            Check("tts.download_" + suffix, "ttsPack=kitten-en-v1 files=4 ms=1");
+        foreach (string reason in new[] { "tts_model_missing", "tts_model_invalid", "voice_output_missing",
+            "voice_output_loopback", "voice_output_muted", "voice_output_empty", "monitor_loopback", "ptt_conflict", "command" })
+            Check("tts.skipped", "msg=1 source=Dictation press=1 reason=" + reason);
+        const string prefix = "msg=1 source=Dictation press=1 ";
+        Check("tts.start", prefix + "ttsChars=1 ttsChunks=1");
+        Check("tts.ok", prefix + "ms=1 audioMs=2 ttsCached=True");
+        Check("tts.play_start", prefix + "monitor=True ptt=False");
+        Check("tts.play_ok", prefix + "ms=1 audioMs=2");
+        Check("tts.canceled", prefix + "stage=tts reason=disabled");
+        Check("tts.failed", prefix + "stage=tts_play");
+        Check("tts.monitor_failed", prefix + "reason=device");
+        Check("tts.ptt_down", prefix + "forced=False");
+        Check("tts.ptt_up", prefix + "forced=True");
+        foreach (string field in new[] { "ttsPack=bad", "voiceId=bad", "ttsPlayed=-1", "ttsCached=1" })
+            Assert.Equal("log.invalid", LogEntry.Create("test", 1, "INFO", "tts.ok", field).Code);
     }
 }

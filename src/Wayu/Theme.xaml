@@ -458,7 +458,7 @@
         <Setter Property="ContentTemplate"><Setter.Value><DataTemplate/></Setter.Value></Setter>
     </Style>
 
-    <!-- 中文过滤与直发独立于来源开关，运行时仍可操作。 -->
+    <!-- 中文过滤与语音输出独立于来源开关，运行时仍可操作。 -->
     <Style x:Key="SourceActionStyle" TargetType="ToggleButton">
         <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocus}"/>
         <Setter Property="Cursor" Value="Hand"/>
@@ -501,39 +501,6 @@
             <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.58"/></Trigger>
         </Style.Triggers>
     </Style>
-    <Style x:Key="DirectActionStyle" TargetType="ToggleButton" BasedOn="{StaticResource SourceActionStyle}">
-        <Setter Property="Background" Value="{DynamicResource SurfacePressed}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource LineControl}"/>
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="ToggleButton">
-                    <Border Name="Plate" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                            BorderThickness="1" CornerRadius="6" Padding="8,4">
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                            <Path Name="Send" Data="M1,6 L14,1 9,14 6,9 14,1 6,9 Z" Fill="Transparent"
-                                  Stroke="{TemplateBinding Foreground}" StrokeThickness="1.4" StrokeLineJoin="Round" VerticalAlignment="Center"/>
-                            <TextBlock Text="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}" Margin="8,0,0,0"/>
-                        </StackPanel>
-                    </Border>
-                    <ControlTemplate.Triggers>
-                        <Trigger Property="IsChecked" Value="True">
-                            <Setter Property="Background" Value="{DynamicResource WarningBg}"/>
-                            <Setter Property="BorderBrush" Value="{DynamicResource WarningBorder}"/>
-                            <Setter Property="Foreground" Value="{DynamicResource WarningInk}"/>
-                            <Setter TargetName="Send" Property="Fill" Value="{DynamicResource WarningInk}"/>
-                        </Trigger>
-                        <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Plate" Property="BorderBrush" Value="{DynamicResource WarningInk}"/>
-                        </Trigger>
-                        <Trigger Property="IsPressed" Value="True">
-                            <Setter TargetName="Plate" Property="Opacity" Value="0.8"/>
-                        </Trigger>
-                    </ControlTemplate.Triggers>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
-    </Style>
-
     <!-- 双环 Fluent 滑块 -->
     <Style x:Key="Bar" TargetType="RepeatButton">
         <Setter Property="Focusable" Value="False"/>

@@ -3,7 +3,8 @@ using System.Text;
 
 namespace Wayu;
 
-internal enum ReplyPhase { Idle, Preparing, Recording, Translating }
+internal enum ReplyPhase { Idle, Preparing, Recording, Translating, Speaking }
+internal enum VoiceOutputResult { Played, Canceled, Failed, SkippedEmpty, SkippedCommand, BothPlayed, GamePlayed, LocalPlayedGameUnavailable, GamePlayedLocalUnavailable, GameUnavailable, GameWaiting, GameNotForeground, LocalUnavailable, OutputUnavailable }
 internal enum CopyResult { Copied, Changed, Busy, Failed, Command }
 
 internal interface IReplyClipboard
@@ -18,13 +19,14 @@ internal sealed class DictationPresses(IReplyClipboard clipboard, CancellationTo
     DictationRequest? current;
     int number;
 
-    public DictationRequest Begin(int press = 0, bool directSend = false, CancellationToken sendToken = default)
+    public DictationRequest Begin(int press = 0,
+        bool voiceOutput = false, CancellationToken voiceOutputToken = default)
     {
         if (current is { Current: true }) current.Supersede();
         CancelPending();
         pending = CancellationTokenSource.CreateLinkedTokenSource(session);
         number = press > 0 ? press : number + 1;
-        return current = new(clipboard, pending.Token, number, directSend, sendToken);
+        return current = new(clipboard, pending.Token, number, voiceOutput, voiceOutputToken);
     }
 
     void CancelPending()
@@ -40,13 +42,14 @@ internal sealed class DictationPresses(IReplyClipboard clipboard, CancellationTo
 
 // A new key-down or pausing the session cancels even a request already in flight.
 internal sealed class DictationRequest(IReplyClipboard clipboard, CancellationToken token, int press = 0,
-    bool directSend = false, CancellationToken sendToken = default)
+        bool voiceOutput = false, CancellationToken voiceOutputToken = default)
 {
     readonly uint sequence = clipboard.Sequence;
     volatile bool superseded;
     internal int Press => press;
-    internal bool DirectSend => directSend;
-    internal CancellationToken SendToken => sendToken;
+    internal bool VoiceOutput => voiceOutput;
+    internal CancellationToken VoiceOutputToken => voiceOutputToken;
+    internal string VoiceCancelReason => Current && voiceOutputToken.IsCancellationRequested ? "disabled" : CancelReason;
     internal string CancelReason => superseded ? "new_press" : "pause";
     internal void Supersede() => superseded = true;
     internal int CopyAttempts { get; private set; }

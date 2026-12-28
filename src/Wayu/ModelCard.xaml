@@ -88,8 +88,6 @@
                     </StackPanel>
                 </DockPanel>
                 <DockPanel Name="Destination" Margin="0,8,0,0">
-                    <Button Name="Clear" TabIndex="13" Content="清除此项密钥" Style="{StaticResource Link}" Foreground="{DynamicResource WarningInk}" DockPanel.Dock="Right"
-                            Click="RemoveKey" Margin="8,0,0,0"/>
                     <TextBlock Name="Target" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" Foreground="{DynamicResource Muted}"
                                TextWrapping="Wrap" LineHeight="18"/>
                 </DockPanel>

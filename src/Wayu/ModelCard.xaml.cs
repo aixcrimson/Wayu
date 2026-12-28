@@ -14,7 +14,7 @@ public partial class ModelCard : UserControl
     ModelStore store = null!;
     Action saved = null!;
     LogScope log;
-    bool voice, loading, replacing, clearing;
+    bool voice, loading, replacing;
     Guid? copyFrom;
     Provider[] vendors = [];
     string[] protocols = [];
@@ -73,7 +73,7 @@ public partial class ModelCard : UserControl
         Provider = Selected.Id, Address = Address.Text.Trim(), Model = Model.Text.Trim(),
         Protocol = protocols[Protocol.SelectedIndex], Workspace = Workspace.Text.Trim()
     };
-    internal bool Changed => !loading && store != null && (replacing || clearing || copyFrom != null ||
+    internal bool Changed => !loading && store != null && (replacing || copyFrom != null ||
         HasInput || Draft != (Current with { Credential = Guid.Empty }));
 
     bool HasInput
@@ -141,7 +141,7 @@ public partial class ModelCard : UserControl
 
     void ClearDraftKey()
     {
-        replacing = clearing = false;
+        replacing = false;
         copyFrom = null;
         KeyInput.Clear();
     }
@@ -210,13 +210,11 @@ public partial class ModelCard : UserControl
             (customAddress ? "自定义地址  ·  " : "请求地址  ·  ") + endpoint.EffectiveRequest.AbsoluteUri;
         Target.SetResourceReference(TextBlock.ForegroundProperty, endpoint == null || customAddress ? "WarningInk" : "Muted");
         bool reuse = CanReuse(endpoint);
-        bool stored = copyFrom != null || clearing || reuse && !replacing;
+        bool stored = copyFrom != null || reuse && !replacing;
         Stored.Visibility = Show(stored);
         KeyInput.Visibility = Show(!stored);
-        KeyStatus.Text = clearing ? "保存后清除" :
-            copyFrom != null ? "翻译密钥副本 · 未保存" : "已保存";
-        Replace.Visibility = Show(reuse && !clearing && copyFrom == null);
-        Clear.Visibility = Show(expanded && reuse && !clearing);
+        KeyStatus.Text = copyFrom != null ? "翻译密钥副本 · 未保存" : "已保存";
+        Replace.Visibility = Show(reuse && copyFrom == null);
         Copy.Visibility = Show(voice && !reuse && !stored && !HasInput && store.CanCopyTranslationKey(endpoint));
         Undo.Visibility = Show(Changed);
         Save.IsEnabled = Changed;
@@ -228,14 +226,6 @@ public partial class ModelCard : UserControl
         replacing = true;
         Refresh();
         KeyInput.Focus();
-    }
-
-    void RemoveKey(object sender, RoutedEventArgs e)
-    {
-        LoadProfile(store.Recall(Selected.Id, voice));
-        clearing = true;
-        Refresh();
-        Report("点「保存」清除此项密钥。其他服务和旧版备份不受影响。", true);
     }
 
     void CopyKey(object sender, RoutedEventArgs e)
@@ -253,7 +243,6 @@ public partial class ModelCard : UserControl
 
     string Input(ModelEndpoint endpoint)
     {
-        if (clearing) return "";
         if (copyFrom != null)
         {
             if (copyFrom != store.Current.Translation.Credential) throw new HubException("翻译密钥已更改，请重新选择。");
@@ -270,7 +259,7 @@ public partial class ModelCard : UserControl
         try
         {
             var endpoint = ModelEndpoint.Resolve(Draft, voice);
-            store.Save(endpoint, Input(endpoint), clearing);
+            store.Save(endpoint, Input(endpoint), clear: false);
             Reset();
             saved();
         }
@@ -302,7 +291,6 @@ public partial class ModelCard : UserControl
         string stage = voice ? "stage=asr" : "stage=translation";
         try
         {
-            if (clearing) throw new HubException("请先保存或撤销清除操作。");
             var endpoint = ModelEndpoint.Resolve(Draft, voice);
             var key = Input(endpoint);
             if (key.Length == 0) key = store.Read(endpoint);

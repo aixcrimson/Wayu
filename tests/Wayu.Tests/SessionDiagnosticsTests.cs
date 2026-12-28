@@ -97,6 +97,23 @@ public sealed class SessionDiagnosticsTests : IDisposable
         Assert.EndsWith("local=2", live.Translator.Summary);
     }
 
+    [Fact]
+    public void TtsTimingAndCountersAreIndependent()
+    {
+        using var writer = new LogWriter(folder.FullName);
+        var d = new SessionDiagnostics();
+        var stats = d[Source.Dictation];
+        stats.TtsSynth.Add(100);
+        stats.TtsPlay.Add(300);
+        stats.TtsPlayed = 2;
+        stats.TtsCachedCount = stats.TtsFailed = stats.TtsCanceled = 1;
+        d.Finish(writer.NewSession(), () => { });
+        var entries = writer.Recent();
+        Assert.Single(entries, e => e.Code == "session.tts" && e.Fields == "ttsPlayed=2 ttsCachedCount=1 ttsFailed=1 ttsCanceled=1");
+        Assert.Equal(2, entries.Count(e => e.Code == "session.timing" && (e.Matches("stage=tts") || e.Matches("stage=tts_play"))));
+        Assert.DoesNotContain(entries, e => e.Code == "log.invalid");
+    }
+
     readonly DirectoryInfo folder = Directory.CreateTempSubdirectory("WayuSessionDiagnostics-");
     public void Dispose()
     {
@@ -327,7 +344,7 @@ public partial class VoiceTests
             var events = writer.Recent();
             Assert.DoesNotContain(events, e => e.Code == "log.invalid" || e.Level == "ERROR" || e.ToString().Contains("offline"));
             Assert.Equal(4, events.Count(e => e.Code == "http.start"));
-            Assert.Single(events, e => e.Code == "session.stop" && e.Matches("cableSegments=1") && e.Matches("micSegments=1"));
+            Assert.Single(events, e => e.Code == "session.stop" && e.Matches("teamSegments=1") && e.Matches("micSegments=1"));
             Assert.Single(events, e => e.Code == "clipboard.copied" && e.Matches("press=7") && e.Matches("attempts=2"));
             Assert.Single(events, e => e.Code == "session.complete" && e.Matches("httpSent=4") && e.Matches("pending=0"));
             foreach (string source in new[] { "Voice", "Dictation" })
@@ -341,7 +358,7 @@ public partial class VoiceTests
                 Assert.Single(lane, e => e.Code == "message.ready" && e.Matches($"msg={message.Id}") &&
                     e.Matches("segment=1") && (source == "Voice" || e.Matches("press=7")));
                 Assert.Single(lane, e => e.Code == "caption.render" && e.Matches("segment=1") &&
-                    e.Matches(source == "Voice" ? "input=cable" : "press=7"));
+                    e.Matches(source == "Voice" ? "input=sar_rx" : "press=7"));
                 foreach (string stage in new[] { "queue_worker", "queue_asr", "queue_translation", "language", "end_to_end" })
                 {
                     var timing = Assert.Single(lane, e => e.Code == "session.timing" && e.Matches($"stage={stage}"));
