@@ -17,6 +17,55 @@ $WayuRuntimes = @(
     }
 )
 
+# Unmodified, officially signed SAR release and matching source distribution.
+# Runtime code also pins the MSI and verifies the actual installed driver identity.
+$WayuSarFiles = @(
+    [pscustomobject]@{ Name = 'SynchronousAudioRouter-0.14.0.433-x64.msi'; Path = 'drivers/SynchronousAudioRouter-0.14.0.433-x64.msi';
+        Url = 'https://github.com/eiz/SynchronousAudioRouter/releases/download/v0.14.0/SynchronousAudioRouter-0.14.0.433-x64.msi';
+        Hash = 'CC3A22C972927CE7C0773118D79EF2E0369B700D12607AEBC77959C552255DE6' }
+    [pscustomobject]@{ Name = 'SAR-2a83775-source.zip'; Path = 'drivers/SAR-2a83775-source.zip';
+        Url = 'https://codeload.github.com/eiz/SynchronousAudioRouter/zip/2a837756de12af87b48f1dfd38a5c8710b5d372e';
+        Hash = 'AD78D800D7645C555FA9063A729F536B34EAD7CD697891CE1EA2B353DEFF2473' }
+)
+$WayuSarLicenses = @(
+    [pscustomobject]@{ Entry = 'COPYING.txt'; Path = 'licenses/SAR-GPL3.txt'; Hash = 'C53A65C2FD561C87EAABF1072EF5DCAB8653042BC15308465F52413585EB6271' }
+    [pscustomobject]@{ Entry = 'COPYING-V2.txt'; Path = 'licenses/SAR-GPL2.txt'; Hash = '8177F97513213526DF2CF6184D8FF986C675AFB514D4E68A404010521B880643' }
+    [pscustomobject]@{ Entry = 'driver/LICENSE'; Path = 'licenses/SAR-Driver-MIT.txt'; Hash = '7D442EEED1A88A38F6E33B7B9E2AA7CA8EE61BD2B27782C3BC238F14238F4B7F' }
+)
+
+function Assert-WayuSarPayload([string] $Folder) {
+    foreach ($item in ($WayuSarFiles + $WayuSarLicenses)) {
+        $file = Get-Item -LiteralPath (Join-Path $Folder $item.Path)
+        if ($file.PSIsContainer -or $file.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+            (Get-FileHash -LiteralPath $file.FullName).Hash -cne $item.Hash) { throw "Invalid SAR payload: $($item.Path)." }
+    }
+}
+
+function Add-WayuSarPayload([string] $Folder, [string] $Cache) {
+    foreach ($item in $WayuSarFiles) {
+        $path = Get-WayuToolFile $Cache $item.Name $item.Url $item.Hash
+        if ($item.Name.EndsWith('.msi')) {
+            $sig = Get-AuthenticodeSignature -LiteralPath $path
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -cne '9F1D33426A694288900BF529BF55A61F20A6F543') {
+                throw 'Invalid original SAR MSI signature.'
+            }
+        }
+        $target = Join-Path $Folder $item.Path
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+        Copy-Item -LiteralPath $path -Destination $target
+    }
+    # Exact upstream notices; the entire corresponding source ZIP is furnished offline.
+    $archive = [IO.Compression.ZipFile]::OpenRead((Join-Path $Folder $WayuSarFiles[1].Path))
+    try {
+        foreach ($item in $WayuSarLicenses) {
+            $entry = $archive.GetEntry('SynchronousAudioRouter-2a837756de12af87b48f1dfd38a5c8710b5d372e/' + $item.Entry)
+            if ($null -eq $entry) { throw 'Missing upstream SAR license.' }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $Folder $item.Path), $true)
+        }
+    } finally { $archive.Dispose() }
+    Assert-WayuSarPayload $Folder
+}
+
 function Get-WayuSetupCache([string] $Artifacts) {
     $cache = if ($env:WAYU_SETUP_CACHE) { [IO.Path]::GetFullPath($env:WAYU_SETUP_CACHE) } else { Join-Path $Artifacts 'setup-cache' }
     $folder = [IO.Directory]::CreateDirectory($cache)

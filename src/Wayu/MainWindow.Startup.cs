@@ -16,7 +16,7 @@ public partial class MainWindow
     // A second press cancels the entire attempt, including checks that have not returned yet.
     internal void ToggleTranslation()
     {
-        if (closing || pickingArea || routeChanging) return;
+        if (closing || pickingArea || routeChanging || driverInstalling) return;
         if (running != null) { _ = StopAsync(); return; }
         if (downloading != null || VoiceBusy)
         {

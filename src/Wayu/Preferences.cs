@@ -77,6 +77,8 @@ public sealed record Options : IJsonOnDeserialized
     public bool? AudioHostBackground { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool AudioHostLogin { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SarInstallGuideSeen { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     [JsonConverter(typeof(GameDevicePlanConverter))]
     public GameDevicePlan? GameVoiceOutputPlan { get; set; }

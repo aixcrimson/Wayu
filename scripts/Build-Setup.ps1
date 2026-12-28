@@ -1,6 +1,6 @@
 #Requires -Version 7.0
 # Build the Windows installer from the exact same files as the portable ZIP.
-param([string] $PackageDirectory)
+param([string] $PackageDirectory, [string[]] $UpgradeZipPaths = @())
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\Package.ps1"
 $root = Split-Path -Parent $PSScriptRoot
@@ -34,6 +34,11 @@ foreach ($name in 'ISCC.exe','ISCmplr.dll','ISPP.dll') {
     }
 }
 $script = Join-Path $PSScriptRoot 'Wayu.iss'
+foreach ($pin in $WayuSarFiles[0].Name,$WayuSarFiles[0].Hash) {
+    foreach ($source in $script,(Join-Path $root 'src/Wayu/SarDriverProvision.cs')) {
+        if (!(Select-String -LiteralPath $source -SimpleMatch -CaseSensitive $pin)) { throw 'SAR installer and app pins differ.' }
+    }
+}
 if (Select-String -LiteralPath $script -Pattern 'CreateDownloadPage|DownloadTemporaryFile|TDownloadWizardPage|\.Download\b|Flags:[^;]*\bdownload\b') {
     throw 'Setup must work without downloading any files.'
 }
@@ -83,6 +88,28 @@ Assert-WayuRuntimeTest $log 'both'
 Assert-WayuPackage -Folder (Join-Path $build 'test-install') -Zip $zip
 Get-Content -LiteralPath $log | Where-Object {$_ -like '*Desktop needed:*'}
 Write-Host 'Setup staging check passed. Extracted files match the Windows ZIP.'
+$sarScenarios = @('selected','declined','present','corrupt','cancel','failed','reboot')
+foreach ($scenario in $sarScenarios) {
+    $sarLog = Join-Path $build "sar-$scenario.log"
+    $sarInstall = Join-Path $build "sar-$scenario"
+    $start = [Diagnostics.ProcessStartInfo]::new($testFile)
+    $start.UseShellExecute = $false; $start.WindowStyle = 'Hidden'
+    foreach ($arg in '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/RUNTIMETEST=none',"/SARTEST=$scenario","/DIR=$sarInstall","/LOG=$sarLog") { $start.ArgumentList.Add($arg) }
+    $process = [Diagnostics.Process]::Start($start)
+    if (!$process.WaitForExit(90000) -or $process.ExitCode -ne 0) { throw "SAR optional scenario failed: $scenario" }
+    $expected = switch ($scenario) {
+        'selected' { 'SAR simulated exit: 0' }
+        'declined' { 'SAR optional installation skipped.' }
+        'present' { 'SAR optional installation skipped.' }
+        'corrupt' { 'SAR MSI hash mismatch.' }
+        'cancel' { 'SAR simulated exit: 1602' }
+        'failed' { 'SAR simulated exit: 1603' }
+        'reboot' { 'SAR simulated exit: 3010' }
+    }
+    if (!(Select-String -LiteralPath $sarLog -SimpleMatch $expected)) { throw "Missing SAR result $scenario. See $sarLog." }
+    Assert-WayuPackage -Folder $sarInstall -Zip $zip
+    Write-Host "SAR optional component check passed ($scenario; no driver execution)."
+}
 $install = Join-Path $build 'test-install'
 foreach ($mode in 'rollback','portable','installed') {
     $updateLog = Join-Path $build "$mode.log"
@@ -111,8 +138,56 @@ foreach ($mode in 'rollback','portable','installed') {
         throw 'Failed before the rollback check.'
     }
     Assert-WayuRuntimeTest $updateLog $scenario
+    if ($mode -ne 'rollback' -and !(Select-String -LiteralPath $updateLog -SimpleMatch 'SAR optional installation skipped.')) { throw 'An update must not install SAR.' }
     Assert-WayuPackage -Folder $install -Zip $zip
     Write-Host "Setup $mode check passed."
+}
+# Real previous public ZIP bytes can seed both directory layouts without running
+# the prior app or writing machine-wide installer registration. The update
+# executes the same backup/staging code with only prerequisite actions disabled.
+foreach ($oldZip in $UpgradeZipPaths) {
+    $old = Get-Item -LiteralPath $oldZip
+    if ($old.Name -notmatch '^Wayu-(\d+\.\d+\.\d+)-win-x64\.zip$') { throw 'Unexpected prior archive.' }
+    $oldVersion = $Matches[1]
+    foreach ($mode in 'installed','portable','rollback') {
+        $prior = Join-Path $build "upgrade-$oldVersion-$mode"
+        [IO.Compression.ZipFile]::ExtractToDirectory($old.FullName,$prior)
+        $legacyExe = Get-Item -LiteralPath (Join-Path $prior 'Wayu.exe')
+        if ($legacyExe.VersionInfo.ProductVersion.Split('+')[0] -cne $oldVersion) { throw 'Prior executable version mismatch.' }
+        # Installed layout has no runtimes. Keep them in the portable layout.
+        if ($mode -eq 'installed') {
+            foreach ($runtime in $WayuRuntimes) { [IO.File]::Delete((Join-Path $prior $runtime.ZipPath)) }
+            $runtimeDir = Join-Path $prior 'runtimes'
+            if ((Test-Path -LiteralPath $runtimeDir) -and !@(Get-ChildItem -LiteralPath $runtimeDir -Force).Count) { [IO.Directory]::Delete($runtimeDir) }
+        }
+        $sentinel = Join-Path $prior 'user-note.txt'
+        [IO.File]::WriteAllText($sentinel,'synthetic unrelated user content')
+        $before = @{}
+        Get-ChildItem -LiteralPath $prior -Recurse -File | ForEach-Object { $before[[IO.Path]::GetRelativePath($prior,$_.FullName).Replace('\','/')] = (Get-FileHash -LiteralPath $_.FullName).Hash }
+        $log = Join-Path $build "upgrade-$oldVersion-$mode.log"
+        $start = [Diagnostics.ProcessStartInfo]::new($testFile)
+        $start.UseShellExecute = $false; $start.WindowStyle = 'Hidden'
+        $kind = if ($mode -eq 'rollback') { 'portable' } else { $mode }
+        foreach ($arg in '/SILENT','/NORESTART','/NOCANCEL','/SUPPRESSMSGBOXES',"/WAYUUPDATE=$kind","/DIR=$prior","/LOG=$log","/RUNTIMETEST=none","/SARTEST=selected"){ $start.ArgumentList.Add($arg) }
+        if($mode -eq 'rollback'){ $start.ArgumentList.Add('/FAILUPDATE=1') }
+        $process=[Diagnostics.Process]::Start($start)
+        if (!$process.WaitForExit(90000) -or ($process.ExitCode -eq 0) -eq ($mode -eq 'rollback')) { throw "Upgrade $oldVersion $mode failed. See $log." }
+        if ($mode -eq 'rollback') {
+            $after = @{}
+            Get-ChildItem -LiteralPath $prior -Recurse -File | ForEach-Object { $after[[IO.Path]::GetRelativePath($prior,$_.FullName).Replace('\','/')] = (Get-FileHash -LiteralPath $_.FullName).Hash }
+            if ($after.Count -ne $before.Count) { throw 'Upgrade rollback left files.' }
+            foreach ($name in $before.Keys) { if($after[$name] -cne $before[$name]){ throw "Rollback changed $name." } }
+        } else {
+            foreach ($name in $WayuPackage) {
+                if ((Get-FileHash -LiteralPath (Join-Path $prior $name)).Hash -cne (Get-FileHash -LiteralPath (Join-Path $app $name)).Hash) { throw "Update changed $name." }
+            }
+            foreach ($name in $before.Keys) {
+                if ($name -cnotin $WayuPackage -and (Get-FileHash -LiteralPath (Join-Path $prior $name)).Hash -cne $before[$name]) {throw "Update changed unrelated $name."}
+            }
+            if (!(Select-String -LiteralPath $log -SimpleMatch 'SAR optional installation skipped.')) { throw 'The legacy update attempted a driver install.' }
+        }
+        Write-Host "Verified actual $oldVersion payload migration ($mode; isolated installer simulation)."
+    }
 }
 & $compiler @arguments $script
 if ($LASTEXITCODE) { throw 'Cannot build Windows installer.' }

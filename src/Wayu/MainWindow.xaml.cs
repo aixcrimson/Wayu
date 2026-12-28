@@ -52,6 +52,7 @@ public partial class MainWindow : Window
     public MainWindow() : this(Options.Load(), options => options.Save(), new Vault(), log: App.Log)
     {
         ContentRendered += CheckOnFirstRender;
+        ContentRendered += GuideSarAfterFirstRender;
         SourceInitialized += (_, _) =>
         {
             var source = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)!;

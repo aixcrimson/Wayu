@@ -1,7 +1,7 @@
 . "$PSScriptRoot\SetupDependencies.ps1"
 
-# The installed and update payload contains only the application files.
-# The ZIP additionally carries the two pinned offline installers under runtimes/.
+# The installed/update payload carries the optional signed SAR MSI and its source/licenses.
+# ZIP additionally carries the two pinned offline installers under runtimes/.
 $WayuGuides = @(
     'README.md', 'LICENSE', 'CHANGELOG.md', 'docs/start.md', 'docs/chat.md', 'docs/voice.md',
     'docs/dictation.md', 'docs/privacy.md', 'docs/faq.md', 'docs/images/captions.svg', 'docs/images/routing.svg',
@@ -24,7 +24,7 @@ $WayuPackage = $WayuGuides + @(
     'audio-host/Wayu.AudioHost.exe','audio-host/Wayu.AudioHost.dll','audio-host/Wayu.AudioHost.deps.json',
     'audio-host/Wayu.AudioHost.runtimeconfig.json','audio-host/NAudio.Core.dll','audio-host/NAudio.Wasapi.dll',
     'audio-host/System.Numerics.Tensors.dll'
-)
+) + @($WayuSarFiles.Path) + @($WayuSarLicenses.Path)
 function Assert-WayuSetup {
     param([Parameter(Mandatory)][string] $Path, [Parameter(Mandatory)][string] $Version)
     $file = Get-Item -LiteralPath $Path
@@ -40,6 +40,7 @@ function Assert-WayuPackage {
         if (!$_.PSIsContainer) { [IO.Path]::GetRelativePath($Folder, $_.FullName).Replace('\','/') }
     })
     if (Compare-Object -CaseSensitive $WayuPackage $paths) { throw 'Package differs from the exact list in Package.ps1.' }
+    Assert-WayuSarPayload $Folder
     if (!$Zip) { return }
     $runtimeHashes = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
     foreach ($runtime in $WayuRuntimes) {

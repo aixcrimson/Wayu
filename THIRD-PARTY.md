@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | KittenTTS Nano v0.8 FP32 | [英文语音模型及音色](https://huggingface.co/KittenML/kitten-tts-nano-0.8-fp32)，按需下载或离线预置 | Apache-2.0，不随主包分发 |
 | CMU Pronouncing Dictionary | [英文发音词典](https://github.com/cmusphinx/cmudict/tree/0f8072f814306c5ee4fbf992ed853601b12c01f9)，随轻量语音包按需下载 | BSD-2-Clause，不随主包分发 |
-| [Synchronous Audio Router 0.14.0](https://github.com/eiz/SynchronousAudioRouter/releases/tag/v0.14.0) | 使用独立公开内核协议的原签名驱动 0.14.0.433，Rx/Tx 不依赖 ASIO 用户态组件 | [驱动目录 MIT](https://github.com/eiz/SynchronousAudioRouter/blob/v0.14.0/driver/LICENSE)；需单独安装，瓦语未分发 INF/CAT/SYS、MSI 或其他组件 |
+| [Synchronous Audio Router 0.14.0](https://github.com/eiz/SynchronousAudioRouter/releases/tag/v0.14.0) | 原版、未修改的官方签名 MSI `0.14.0.433-x64`，按需由用户确认安装。瓦语 Rx/Tx 通过独立公开内核协议，不调用 ASIO 用户态组件 | 内核目录 MIT，其他文件按上游 GPLv3-or-later/GPLv2-or-later 及各自附带许可。包内 `drivers/SAR-2a83775-source.zip` 为对应原始源代码及构建脚本，`licenses/SAR-GPL3.txt`、`SAR-GPL2.txt`、`SAR-Driver-MIT.txt` 为原许可证文本 |
 | NAudio.Wasapi 与 NAudio.Core 3.0.1 | [Windows 音频采集](https://github.com/naudio/NAudio) | MIT，third_party/NAudio/LICENSE，发布包 licenses/NAudio.txt |
 | Silero VAD 6.3 | [发布记录](https://github.com/snakers4/silero-vad/releases/tag/v6.3)与 [PyPI 包](https://pypi.org/project/silero-vad/6.3/)。仅提取 `silero_vad.onnx`，由现有 ONNX Runtime 在本地判断人声。下载包和权重均校验 SHA-256。 | MIT，third_party/Silero/LICENSE，发布包 licenses/Silero.txt |
 | RapidOcrNet 4.2.0 | [行识别](https://www.nuget.org/packages/RapidOcrNet/4.2.0)，加载 PP-OCRv6 多语种识别模型 | Apache-2.0，third_party/RapidOcrNet/LICENSE，发布包 licenses/RapidOcrNet.txt |
@@ -21,6 +21,8 @@
 `models/zh.onnx` 为 RapidOCR 转换的 `PP-OCRv6_rec_small.onnx`，仅重命名。`zh.txt` 直接从同一模型内嵌的 `character` 元数据导出，未使用模型目录中另列的外部词典或字体。下载地址、模型和导出结果的 SHA-256 固定在 `scripts/Get-Models.ps1`。
 
 旧版可使用 [VB-CABLE](https://vb-audio.com/Cable/)；本版不使用旧线，且不卸载或修改用户已安装的旧驱动。瓦语不包含其驱动、安装程序或其他翻译器代码。
+
+SAR（原作者 Mackenzie Straight / Itty Bitty Binaries, Inc.）作为独立组件原样分发，不重签或修改。对应源代码随 Setup 和 ZIP 一起提供；也可从[同一不可变提交](https://github.com/eiz/SynchronousAudioRouter/tree/2a837756de12af87b48f1dfd38a5c8710b5d372e)或[源代码 ZIP](https://codeload.github.com/eiz/SynchronousAudioRouter/zip/2a837756de12af87b48f1dfd38a5c8710b5d372e)免费获取，含各组成部分许可和上游构建资料。保留驱动自身独立卸载能力；不要将整套 MSI 误称为 MIT。
 
 安装版由 [Inno Setup](https://jrsoftware.org/) 6.7.3 制作，使用 [Tools.InnoSetup](https://www.nuget.org/packages/Tools.InnoSetup/6.7.3) 和 [简体中文语言文件](https://github.com/jrsoftware/issrc/blob/is-6_7_3/Files/Languages/Unofficial/ChineseSimplified.isl)。
 

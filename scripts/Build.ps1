@@ -1,3 +1,4 @@
+param([string] $PackageDirectory)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\Package.ps1"
 $root = Split-Path -Parent $PSScriptRoot
@@ -14,7 +15,10 @@ try {
     if ($LASTEXITCODE) { throw 'Package restore failed.' }
     dotnet test Wayu.slnx --no-restore --configuration Release --nologo
     if ($LASTEXITCODE) { throw 'Tests failed.' }
-    $artifacts = New-Item -ItemType Directory -Path (Join-Path $root 'artifacts') -Force
+    # An explicit empty candidate directory must never replace the common entry.
+    $baseArtifacts = Join-Path $root 'artifacts'
+    if ($PackageDirectory -and (Test-Path -LiteralPath $PackageDirectory) -and @(Get-ChildItem -LiteralPath $PackageDirectory -Force).Count) { throw 'Candidate directory must be empty.' }
+    $artifacts = New-Item -ItemType Directory -Path $(if ($PackageDirectory) { $PackageDirectory } else { $baseArtifacts }) -Force
     if ($artifacts.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected artifacts link.' }
     $out = Join-Path $artifacts.FullName 'Wayu'
     $props = ([xml](Get-Content -LiteralPath 'Directory.Build.props' -Raw)).Project.PropertyGroup
@@ -89,7 +93,8 @@ try {
     }
     if ((Resolve-Path -LiteralPath $staging).Path -ne $staging -or
         (Get-Item -LiteralPath $staging).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected staging path.' }
-    $cache = Get-WayuSetupCache -Artifacts $artifacts.FullName
+    $cache = Get-WayuSetupCache -Artifacts $baseArtifacts
+    Add-WayuSarPayload -Folder $staging -Cache $cache
     $runtimeFiles = Get-WayuRuntimeFiles -Cache $cache
     $candidate = "$staging.zip"
     New-WayuOfflineZip -Folder $staging -Zip $candidate -Runtimes $runtimeFiles

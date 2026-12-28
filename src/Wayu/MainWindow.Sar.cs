@@ -59,6 +59,7 @@ public partial class MainWindow
         Loaded-=RestorePreparedSar;
         var plan=settings.AudioRouting;
         if(syntheticSar||closing||!AudioRouting.ShouldRestore(plan,settings.JapanMode)||sarHost!=null)return;
+        if(await InspectSarDriverAsync()!=SarProvisionState.Ready||closing)return;
         Feedback.Text="正在准备声卡…";
         WorkspaceHeader.IsEnabled=WorkspaceBody.IsEnabled=false;
         try
@@ -208,6 +209,8 @@ public partial class MainWindow
                 {if(!Equals(settings,next)&&!TrySave(next))return false;Applied(next).CopyApplied(settings,next);}
                 return true;
             }
+            if(needs&&sarHost?.Healthy!=true&&await InspectSarDriverAsync()!=SarProvisionState.Ready)
+            {Feedback.Text="SAR 声卡未就绪，请在语音设备中安装或重启。";return false;}
             if(disabling)
             {
                 // Persist the revocation first. A failed scheduler removal cannot
@@ -359,7 +362,7 @@ public partial class MainWindow
 
     async Task<bool> ApplySarSelectionsAsync(bool starting)
     {
-        if(externalAudio||routeChanging||(!starting&&running!=null)||VoiceBusy)return false;
+        if(externalAudio||driverInstalling||routeChanging||(!starting&&running!=null)||VoiceBusy)return false;
         if(sarQuarantined){Feedback.Text="虚拟设备尚未关闭，请先重启瓦语。";return false;}
         LoadDevices(false);
         var choice=(draft??Applied(settings)) with{LocalVolume=Applied(settings).LocalVolume};
@@ -376,6 +379,24 @@ public partial class MainWindow
         var next=choice.Apply(settings,plan);
         var actual=plan;
         bool virtualNeeded=actual.Receive(settings.JapanMode)||actual.Send(settings.JapanMode);
+        if(virtualNeeded&&!syntheticSar&&sarHost?.Healthy!=true)
+        {
+            var installed=await InspectSarDriverAsync();
+            if(installed!=SarProvisionState.Ready&&
+                (starting||!await OfferSarInstallationAsync(installed)))
+            {
+                // Keep selected physical devices and pending roles, without
+                // claiming permission to create a virtual device. The session
+                // can still start every independent feature; one-click can
+                // finish the selected virtual roles after installation.
+                var pending=choice.Apply(settings,old);
+                if(!TrySave(pending))return false;
+                Applied(pending).CopyApplied(settings,pending);draft=null;
+                LoadDevices(false);RefreshVoiceDevices();RefreshSarStatus();RefreshCaptionHints();
+                Feedback.Text="SAR 待配置 · 独立功能仍可使用";
+                return starting;
+            }
+        }
         bool change=virtualNeeded&&(choice.WantsRx||choice.WantsTx||sarHost!=null)&&!CoversActual(sarHost,actual,settings.JapanMode);
         if(change&&!syntheticSar&&MessageBox.Show(this,
             (sarHost?.Endpoints.Tx!=null?"增补或改名需重建虚拟设备，游戏可能需要重选。":"创建所选虚拟声卡？游戏内须选同名设备。") +
@@ -433,6 +454,9 @@ public partial class MainWindow
         if(externalAudio)return;
         var selection=Applied(settings);var host=sarHost;
         var parts=new List<string>();
+        RefreshDriverButton();
+        if(driverState==SarProvisionState.Missing)parts.Add("SAR 未安装");
+        else if(driverState==SarProvisionState.ExistingUnavailable)parts.Add("SAR 未就绪");
         if(AudioRouting.ShouldRestore(settings.AudioRouting,settings.JapanMode))
             parts.Add(CoversActual(host,settings.AudioRouting!,settings.JapanMode)?"声卡已准备":host?.Healthy==true?"部分声卡已准备":host?.Faulted==true?"音频服务待恢复":"声卡待配置");
         DisableSarButton.IsEnabled=HasPreparedSar&&!sarQuarantined;

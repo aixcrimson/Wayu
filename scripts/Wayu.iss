@@ -47,7 +47,7 @@ Name: "zhcn"; MessagesFile: "{#Chinese}"
 [Messages]
 SetupAppRunningError=瓦语正在运行。请右击托盘里的瓦语图标，选「退出瓦语」，再继续安装。
 UninstallAppRunningError=请先从托盘退出瓦语，再继续卸载。
-FinishedLabel=瓦语已安装。请从开始菜单打开瓦语，在「模型配置」中设置翻译和语音识别。队友字幕或向游戏播报需另装 SAR，旧版用户请查看「翻译设置 → 语音设备」中的迁移教程。
+FinishedLabel=瓦语已安装。队友字幕或向游戏播报需要 SAR 虚拟声卡；未安装时可在「翻译设置 → 语音设备」直接安装。请从开始菜单打开瓦语。
 
 [InstallDelete]
 ; Only the retired Windows Graphics Capture dependencies shipped in earlier releases.
@@ -78,13 +78,17 @@ Filename: "{app}\Wayu.exe"; WorkingDir: "{app}"; Flags: nowait runascurrentuser;
 const
   DesktopHash = '{#DesktopHash}';
   VcHash = '{#VcHash}';
+  SarName = 'SynchronousAudioRouter-0.14.0.433-x64.msi';
+  SarHash = 'CC3A22C972927CE7C0773118D79EF2E0369B700D12607AEBC77959C552255DE6';
+  SarUpgrade = '{8CAE7FD4-4469-4CC1-BA9A-76C00FBB5E05}';
   NetRoot = 'SOFTWARE\dotnet\Setup\InstalledVersions\x64';
   VcRoot = 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64';
 var
   RuntimePage: TOutputProgressWizardPage;
+  SarPage: TInputOptionWizardPage;
   RestartPending: Boolean;
   Backup: String;
-  Originals: TStringList;
+  Originals, Added: TStringList;
   Committed: Boolean;
 
 function PortableUpdate: Boolean;
@@ -95,6 +99,118 @@ end;
 function Updating: Boolean;
 begin
   Result := PortableUpdate or (ExpandConstant('{param:WAYUUPDATE}') = 'installed');
+end;
+
+function MsiEnumRelatedProducts(Upgrade: String; Reserved, Index: Cardinal; Buffer: String): Cardinal;
+  external 'MsiEnumRelatedProductsW@msi.dll stdcall';
+
+function SarAbsent: Boolean;
+var
+  Product: String;
+begin
+  { Fail closed on an existing, partial, or different SAR installation. Never
+    downgrade/repair a shared driver from the ordinary Wayu installer. }
+  Result := False;
+  try
+    Product := StringOfChar(#0, 39);
+    Result := not FileExists(ExpandConstant('{sys}\drivers\SynchronousAudioRouter.sys'))
+      and not RegKeyExists(HKLM64, 'SYSTEM\CurrentControlSet\Services\SynchronousAudioRouter')
+      and not RegKeyExists(HKLM64, 'SOFTWARE\Synchronous Audio Router')
+      and (MsiEnumRelatedProducts(SarUpgrade, 0, 0, Product) = 259);
+  except
+    Log('SAR inventory unavailable; skip optional installation.');
+  end;
+end;
+
+function ShouldInstallSar(IsUpdate, IsSilent, Selected, Absent: Boolean): Boolean;
+begin
+  Result := not IsUpdate and not IsSilent and Selected and Absent;
+end;
+
+function SarResult(Code: Integer): String;
+begin
+  Result := '';
+  if (Code = 3010) or (Code = 1641) then RestartPending := True
+  else if Code = 1602 then Result := '已取消 SAR 安装。仍可使用文字、按键翻译或本机试听。'
+  else if Code <> 0 then Result := 'SAR 安装未完成（' + IntToStr(Code) + '）。可稍后在瓦语中重试；其他功能不受影响。';
+end;
+
+procedure ProcessSar;
+var
+  Source, Path, Notice: String;
+  Absent, Selected, Silent: Boolean;
+  Code: Integer;
+#ifdef WayuCheck
+  Scenario: String;
+#endif
+begin
+  { Both a legacy /SILENT update and a manual silent deployment only deliver
+    the signed bytes. The app offers the optional installation separately. }
+  if Updating then begin
+    Log('SAR optional installation skipped.');
+    exit;
+  end;
+#ifndef WayuCheck
+  if WizardSilent then begin
+    Log('SAR optional installation skipped.');
+    exit;
+  end;
+#endif
+  Absent := SarAbsent;
+  Selected := SarPage.Values[0];
+  Silent := WizardSilent;
+#ifdef WayuCheck
+  Scenario := ExpandConstant('{param:SARTEST|skip}');
+  Absent := Scenario <> 'present';
+  Selected := Scenario <> 'declined';
+  Silent := Scenario = 'skip';
+  if ShouldInstallSar(True,False,True,True) or ShouldInstallSar(False,True,True,True) or
+     ShouldInstallSar(False,False,False,True) or ShouldInstallSar(False,False,True,False) or
+     not ShouldInstallSar(False,False,True,True) then RaiseException('SAR consent condition check failed.');
+#endif
+  if not ShouldInstallSar(Updating, Silent, Selected, Absent) then begin
+    Log('SAR optional installation skipped.');
+    exit;
+  end;
+  Source := ExpandConstant('{app}\drivers\') + SarName;
+  Path := ExpandConstant('{tmp}\') + SarName;
+  Notice := 'SAR 文件校验失败。请使用完整的瓦语安装包；其他功能不受影响。';
+  try
+    { Copy into the installer's private temporary directory and check the exact
+      original signed bytes; no network download or driver security changes. }
+    if FileCopy(Source, Path, True) then begin
+#ifdef WayuCheck
+      if Scenario = 'corrupt' then SaveStringToFile(Path, 'invalid', False);
+#endif
+      if CompareText(GetSHA256OfFile(Path), SarHash) = 0 then begin
+        Log('Verified embedded SAR MSI.');
+#ifdef WayuCheck
+        Code := 0;
+        if Scenario = 'reboot' then Code := 3010;
+        if Scenario = 'cancel' then Code := 1602;
+        if Scenario = 'failed' then Code := 1603;
+        Notice := SarResult(Code);
+        Log('SAR simulated exit: ' + IntToStr(Code));
+#else
+        if not SarAbsent then Notice := '' else begin
+          if Exec(ExpandConstant('{sys}\msiexec.exe'), '/i "' + Path + '" /passive /norestart',
+                  ExpandConstant('{tmp}'), SW_SHOW, ewWaitUntilTerminated, Code) then
+            Notice := SarResult(Code)
+          else Notice := '无法打开 SAR 安装程序。可稍后在瓦语中安装。';
+        end;
+#endif
+      end else Log('SAR MSI hash mismatch.');
+    end;
+  except
+    Log('SAR optional component failed.');
+    Notice := 'SAR 安装未完成，可稍后在瓦语中安装。';
+  end;
+  if Notice <> '' then begin
+    Log(Notice);
+#ifndef WayuCheck
+    MsgBox(Notice, mbInformation, MB_OK);
+#endif
+  end;
 end;
 
 function InitializeSetup: Boolean;
@@ -130,7 +246,10 @@ begin
       RaiseException('更新目录中存在链接，请手动更新。');
     Parent := ExtractFileDir(Parent);
   end;
-  if not FileExists(Source) then exit;
+  if not FileExists(Source) then begin
+    Added.Add(Name);
+    exit;
+  end;
   Saved := Backup + '\' + Name;
   if not ForceDirectories(ExtractFileDir(Saved)) then RaiseException('无法创建备份子目录。');
   if not RenameFile(Source, Saved) then RaiseException('无法备份程序文件，请关闭占用文件的程序后重试。');
@@ -139,8 +258,7 @@ end;
 
 procedure CurStepChanged(Step: TSetupStep);
 begin
-  if not Updating then exit;
-  if Step = ssInstall then begin
+  if Updating and (Step = ssInstall) then begin
     if (Attributes(ExpandConstant('{app}')) and $400) <> 0 then
       RaiseException('更新目录为链接，请手动更新。');
 #ifndef WayuCheck
@@ -149,6 +267,7 @@ begin
     Backup := ExpandConstant('{app}\Wayu-backup-') + GetDateTimeString('yyyymmddhhnnss', '-', ':');
     if not CreateDir(Backup) then RaiseException('无法创建备份目录，已停止更新。');
     Originals := TStringList.Create;
+    Added := TStringList.Create;
     { Only touch the exact payload. A portable directory may contain unrelated user files. }
 #include BackupList
 #ifdef WayuCheck
@@ -157,7 +276,10 @@ begin
       CreateDir(ExpandConstant('{app}\Wayu.deps.json'));
 #endif
   end;
-  if Step = ssPostInstall then Committed := True;
+  if Step = ssPostInstall then begin
+    if Updating then Committed := True;
+    ProcessSar;
+  end;
 end;
 
 procedure DeinitializeSetup;
@@ -171,6 +293,11 @@ begin
   if ExpandConstant('{param:FAILUPDATE}') = '1' then RemoveDir(ExpandConstant('{app}\Wayu.deps.json'));
 #endif
   Failed := False;
+  if not Committed then
+    for I := 0 to Added.Count - 1 do begin
+      Target := ExpandConstant('{app}\') + Added[I];
+      if FileExists(Target) and not DeleteFile(Target) then Failed := True;
+    end;
   for I := 0 to Originals.Count - 1 do begin
     Saved := Backup + '\' + Originals[I];
     Target := ExpandConstant('{app}\') + Originals[I];
@@ -189,6 +316,7 @@ begin
     RemoveDir(Backup);
   end;
   Originals.Free;
+  Added.Free;
 end;
 
 function IsRelease10(const Version: String): Boolean;
@@ -239,7 +367,20 @@ end;
 
 procedure InitializeWizard;
 begin
+  SarPage := CreateInputOptionPage(wpSelectTasks, '虚拟声卡（可选）',
+    '用于队友字幕和游戏内英文播报', '可跳过，之后也能在瓦语中离线安装。只看文字、按键复制和本机试听无需安装。',
+    False, False);
+  SarPage.Add('安装 SAR 虚拟声卡（官方签名驱动）');
+  SarPage.Values[0] := False;
   RuntimePage := CreateOutputProgressPage('安装运行库', '正在使用安装包自带的组件。');
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := False;
+  if PageID <> SarPage.ID then exit;
+  Result := Updating or WizardSilent;
+  if not Result then Result := not SarAbsent;
 end;
 
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
@@ -256,6 +397,8 @@ begin
   else
     Result := Result + '所需的运行库均已安装。';
   if MemoTasksInfo <> '' then Result := Result + NewLine + NewLine + MemoTasksInfo;
+  if ShouldInstallSar(Updating, WizardSilent, SarPage.Values[0], SarAbsent) then
+    Result := Result + NewLine + NewLine + '可选组件：SAR 虚拟声卡（不会重新安装已有驱动）。';
   Result := Result + NewLine + NewLine + '安装完成后，云端翻译和语音识别需要网络和你自己的 API 密钥，可能产生费用。';
 end;
 

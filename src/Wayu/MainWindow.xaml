@@ -869,7 +869,7 @@
                         <Grid>
                           <Grid.ColumnDefinitions><ColumnDefinition Width="132"/><ColumnDefinition/></Grid.ColumnDefinitions>
                           <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
-                          <TextBlock Name="SarGameHeader" Grid.ColumnSpan="2" Visibility="Collapsed" Style="{StaticResource Note}" Margin="0,0,0,8">游戏内选择同名设备　<Hyperlink Click="OpenSarGuide" Foreground="{DynamicResource InkSecondary}">安装 SAR 与旧版迁移</Hyperlink></TextBlock>
+                          <TextBlock Name="SarGameHeader" Grid.ColumnSpan="2" Visibility="Collapsed" Style="{StaticResource Note}" Margin="0,0,0,8">游戏内选择同名设备　<Hyperlink Click="OpenSarGuide" Foreground="{DynamicResource InkSecondary}">接线教程与旧版迁移</Hyperlink></TextBlock>
                           <TextBlock Name="TeamDeviceLabel" Grid.Row="1" Text="队友声道" Foreground="{DynamicResource InkSecondary}" Margin="0,0,8,8"/>
                           <ComboBox Grid.Row="1" Grid.Column="1" Name="Device" AutomationProperties.Name="队友声道" ItemTemplate="{StaticResource DeviceName}" IsSynchronizedWithCurrentItem="False"
                                     ToolTip="{Binding SelectedItem.Label,RelativeSource={RelativeSource Self}}" Margin="0,0,0,8" SelectionChanged="OptionChanged"/>
@@ -903,6 +903,9 @@
                           <TextBlock Name="EnglishHint" Grid.Row="6" Grid.Column="1" Tag="{Binding ElementName=EnglishDestination}" Text="请选择" Style="{StaticResource EmptyDeviceHint}"/>
                         </Grid>
                         <TextBlock Name="SarStatus" Visibility="Collapsed" Style="{StaticResource Note}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                        <Button Name="InstallSarButton" Visibility="Collapsed" HorizontalAlignment="Left" Margin="0,8,0,0"
+                                Style="{StaticResource SubtleButton}" MinHeight="32" Padding="12,4"
+                                Content="安装 SAR（离线）" Click="InstallSarClick"/>
 
                         <Expander Name="SarSettings" Header="高级设置" Visibility="Collapsed" Margin="0,12,0,0">
                           <StackPanel Margin="0,8,0,0">
