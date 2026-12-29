@@ -20,6 +20,7 @@ public partial class MainWindow : Window
     readonly Func<string, bool, string, bool, bool, TeamListenReport> inspectTeamListen;
     TeamListenReport teamListen = TeamListenCheck.Evaluate("", false, default);
     bool teamInputAvailable;
+    HashSet<string> availableMics = [];
     readonly LogScope appLog;
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     bool ready, closing, refreshing, pickingArea;
@@ -105,6 +106,8 @@ public partial class MainWindow : Window
         DictationToggle.IsChecked = settings.DictationEnabled;
         DictationButton.ItemsSource = TalkKey.Choices.Skip(1);
         DictationButton.SelectedItem = TalkKey.Choices.First(k => k.Code == settings.DictationKey);
+        RefreshModelStatusCache();
+        if (settings.CanVoiceOutput) voiceModel = InspectModel(false);
         InitializeVoiceSettings();
         PauseButton.ItemsSource = PauseShortcut.Choices;
         PauseButton.SelectedItem = PauseShortcut.Choices.FirstOrDefault(k => k.Code == settings.PauseKey) ?? PauseShortcut.Choices[0];
@@ -428,6 +431,7 @@ public partial class MainWindow : Window
             {
                 NavModels.IsChecked = true;
                 afterDiscard = selected;
+                DraftNotice.Text = "模型配置尚未保存。";
                 DiscardPanel.Visibility = Visibility.Visible;
                 return;
             }
@@ -481,6 +485,49 @@ public partial class MainWindow : Window
     string ModelHint => running != null ? "暂停后可修改或测试模型。" :
         models.Warning ?? "";
 
+    void PresetChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!ready || running != null || ModelPresetPicker.SelectedIndex <= 0) return;
+        int index = ModelPresetPicker.SelectedIndex;
+        ModelPresetPicker.SelectedIndex = 0;
+        TranslationCard.SelectPresetVendor(index switch { 2 => "bailian", 3 => "silicon", _ => "deepseek" });
+        SpeechCard.SelectPresetVendor(index switch { 3 => "silicon", 4 => "deepseek", _ => "bailian" });
+    }
+
+    bool savingDraft;
+    void SaveDraft(object sender, RoutedEventArgs e)
+    {
+        var target = afterDiscard ?? NavModels;
+        var cards = new[] { TranslationCard, SpeechCard }.Where(c => c.Changed).ToArray();
+        if (cards.Length == 2 && cards.Any(c => c.Copying))
+        {
+            DraftNotice.Text = "请先单独保存复制来源，再重新复制密钥。";
+            return;
+        }
+        foreach (var card in cards)
+            if (!card.ValidateDraft(out var error))
+            {
+                card.Report(error, true);
+                DraftNotice.Text = "请检查" + card.Title.Text + "配置。";
+                ScrollToCard(card);
+                return;
+            }
+        savingDraft = true;
+        try
+        {
+            foreach (var card in cards)
+                if (!card.TrySave())
+                {
+                    DraftNotice.Text = (card != cards[0] ? "翻译已保存，" : "") + card.Title.Text + "保存失败。";
+                    ScrollToCard(card);
+                    return;
+                }
+        }
+        finally { savingDraft = false; }
+        ClearDiscard();
+        SelectPage(target);
+    }
+
     void ClearDiscard()
     {
         afterDiscard = null;
@@ -491,12 +538,15 @@ public partial class MainWindow : Window
     {
         TranslationCard.Reset();
         SpeechCard.Reset();
+        RefreshModelStatusCache();
+        RefreshLabels();
         SelectPage(afterDiscard ?? NavModels);
     }
 
     void ModelSaved(bool speech)
     {
-        ClearDiscard();
+        if (!savingDraft) ClearDiscard();
+        RefreshModelStatusCache();
         RefreshAudioOptions();
         RefreshLabels();
         if (!speech)
@@ -504,13 +554,14 @@ public partial class MainWindow : Window
             translationMemory.CheckModel(models.Current.Translation);
             SpeechCard.Refresh();
         }
+        else TranslationCard.Refresh();
         if (models.Warning == null) Confirm(speech ? "语音识别配置已保存。" : "翻译配置已保存。");
         else Feedback.Text = models.Warning;
     }
     void OpenModels(object sender, RoutedEventArgs e)
     {
         SelectPage(NavModels);
-        if (models.Configured(false) && !models.Configured(true)) SpeechCard.BringIntoView();
+        if (translationConfigured && !speechConfigured) SpeechCard.BringIntoView();
     }
     void Navigate(object sender, RoutedEventArgs e)
     {
@@ -535,6 +586,12 @@ public partial class MainWindow : Window
 
     void ScrollToCard(FrameworkElement section)
     {
+        if (section == VoiceOutputCard)
+        {
+            voiceCardExpanded = true;
+            RefreshVoiceCard();
+            UpdateLayout();
+        }
         var panel = ModelsPanel.IsAncestorOf(section) ? ModelsPanel : SettingsPanel;
         if (panel.Visibility != Visibility.Visible || !panel.IsAncestorOf(section)) return;
         Scroller.UpdateLayout();
@@ -573,6 +630,7 @@ public partial class MainWindow : Window
         DockPanel.SetDock(ServiceHeader, compact ? Dock.Right : Dock.Top);
         ServiceTitle.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         ServiceDetails.Columns = compact ? 2 : 1;
+        RefreshHomeReadiness();
         TranslationSummary.Margin = compact ? new Thickness(0, 0, 24, 0) : new Thickness(0);
         ServiceDetails.Margin = compact ? new Thickness(0, 0, 12, 0) : new Thickness(0, 4, 0, 0);
     }
@@ -586,9 +644,10 @@ public partial class MainWindow : Window
         HomeVoiceModel.Text = services.Speech.Model;
         HomeTranslationModel.ToolTip = $"{mt.Name}  ·  {services.Translation.Model}";
         HomeVoiceModel.ToolTip = $"{asr.Name}  ·  {services.Speech.Model}";
-        bool readyForVoice = !(settings.TeamVoiceEnabled || settings.DictationEnabled) || models.Configured(true);
-        CloudStatus.Content = !models.Configured(false) ? "配置翻译服务" :
+        bool readyForVoice = !(settings.TeamVoiceEnabled || settings.DictationEnabled) || speechConfigured;
+        CloudStatus.Content = !translationConfigured ? "配置翻译服务" :
             !readyForVoice ? "配置语音识别" : "模型配置  ·  已保存";
+        RefreshHomeReadiness();
         RefreshChatArea();
     }
     void RefreshChatArea()
@@ -654,6 +713,7 @@ public partial class MainWindow : Window
             Device.ItemsSource = cables;
             Device.SelectedItem = cables.First(d => d.Id == settings.TeamInput);
             var inputs = devices.Where(d => !d.Cable).ToList();
+            availableMics = inputs.Select(d => d.Id).ToHashSet();
             if (string.IsNullOrEmpty(settings.Microphone) && inputs.FirstOrDefault(d => d.IsDefault) is { } defaultMic)
                 settings.Microphone = defaultMic.Id;
             if (!inputs.Any(d => d.Id == settings.Microphone))
@@ -682,6 +742,7 @@ public partial class MainWindow : Window
             ListenOutput.SelectedItem = outputList.First(o => o.Id == selectedOutputId);
         }
         finally { refreshing = false; }
+        RefreshHomeReadiness();
     }
     void DeviceListFailed(Exception ex, LogScope log)
     {
@@ -696,7 +757,9 @@ public partial class MainWindow : Window
             }
         }
         finally { refreshing = false; }
+        availableMics.Clear();
         teamInputAvailable = false;
+        RefreshHomeReadiness();
         teamListen = TeamListenCheck.Evaluate("", false, default);
         TeamListenCard.Visibility = TeamListenPassHint.Visibility = OpenMicPrivacyButton.Visibility = Visibility.Collapsed;
         log.Error("audio.devices_failed", ex);
@@ -863,7 +926,9 @@ public partial class MainWindow : Window
         }
         bool voice = VoiceOutputOn;
         VoiceOutputToggle.IsChecked = externalAudio||live?.VoiceOutputSupported==true?voice:settings.VoiceOutputEnabled;
-        VoiceOutputCard.IsEnabled = running == null;
+        ModelPresetBar.IsEnabled = VoiceOutputCard.IsEnabled = running == null;
+        RefreshVoiceCard();
+        RefreshRouteExpansion();
         VoiceOutputToggle.IsEnabled = settings.SupportsVoiceOutput &&
             (running == null || CaptionsActive && live?.VoiceOutputSupported == true);
         VoiceOutputToggle.ToolTip = !settings.DictationEnabled ? "请先开启中译英。" :
@@ -874,6 +939,81 @@ public partial class MainWindow : Window
             ? Visibility.Visible : Visibility.Collapsed;
         DictationButton.ToolTip = settings.JapanMode ? "开启中译日后，按住说中文，松开复制日文。" :
             "开启中译英后，按住说中文，松开复制英文。";
+        RefreshHomeReadiness();
+    }
+
+    bool? voiceCardExpanded;
+    void ToggleVoiceCard(object sender, RoutedEventArgs e)
+    {
+        voiceCardExpanded = VoiceOutputBody.Visibility != Visibility.Visible;
+        RefreshVoiceCard();
+    }
+    void RefreshVoiceCard()
+    {
+        bool expanded = voiceCardExpanded ?? (externalAudio || settings.VoiceOutputEnabled);
+        VoiceOutputBody.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        ToggleVoiceCardButton.Content = expanded ? "收起" : "展开配置";
+    }
+
+    bool translationConfigured, speechConfigured, ttsCloudConfigured;
+    void RefreshModelStatusCache()
+    {
+        translationConfigured = models.Configured(false);
+        speechConfigured = models.Configured(true);
+        ttsCloudConfigured = settings.UsesCloudVoiceOutput && models.VoiceSynthesisConfigured();
+    }
+
+    bool CachedVoiceModelReady() => settings.HasSupportedVoiceBackend &&
+        (settings.UsesCloudVoiceOutput ? ttsCloudConfigured : voiceModel.Status == TtsModelStatus.Ready);
+
+    void QuickSetup(object sender, RoutedEventArgs e)
+    {
+        if (QuickSetupButton.CommandParameter is not FrameworkElement card) return;
+        SelectPage(card == AudioCard ? NavSettings : NavModels);
+        ScrollToCard(card);
+    }
+
+    void RefreshHomeReadiness()
+    {
+        bool audio = settings.TeamVoiceEnabled || settings.DictationEnabled;
+        HomeTranslationStatus.Text = "待填密钥";
+        HomeTranslationStatus.Visibility = translationConfigured ? Visibility.Collapsed : Visibility.Visible;
+        HomeVoiceStatus.Visibility = speechConfigured ? Visibility.Collapsed : Visibility.Visible;
+        HomeVoiceStatus.Text = audio ? "待填密钥" : ServiceDetails.Columns == 2 ? "未启用" : "未启用（可跳过）";
+        HomeVoiceStatus.SetResourceReference(TextBlock.ForegroundProperty, audio ? "WarningInk" : "Muted");
+        RefreshDirection();
+        QuickSetupButton.Visibility = Visibility.Collapsed;
+        QuickSetupButton.CommandParameter = null;
+        if (running != null || !(settings.ReadsChat || audio)) return;
+        var steps = new List<(string Text, string Button, FrameworkElement Card)>();
+        if (!translationConfigured) steps.Add(("填写翻译 API 密钥", "去填写", TranslationCard));
+        if (audio && !speechConfigured) steps.Add(("填写语音识别密钥", "去填写", SpeechCard));
+        bool apply = draft != null && (settings.TeamVoiceEnabled && draft.WantsRx && ListenOutput.SelectedItem != null ||
+            settings.CanVoiceOutput && (draft.WantsTx || draft.WantsLocal && draft.LocalOutput.Length > 0));
+        if (settings.TeamVoiceEnabled && (externalAudio ? !teamInputAvailable : !ReceiveReady(settings)))
+        {
+            if (driverState == SarProvisionState.Missing) steps.Add(("安装 SAR 并配置队友声道", "去配置", AudioCard));
+            else if (draft?.WantsRx != true || ListenOutput.SelectedItem == null) steps.Add(("配置队友声道", "去配置", AudioCard));
+        }
+        if (settings.DictationEnabled)
+        {
+            if (Mic.SelectedItem is not AudioChoice mic || mic.Id.Length == 0 || externalAudio && !availableMics.Contains(mic.Id))
+                steps.Add(("选择本人麦克风", "去选择", AudioCard));
+            else if (draft != null && settings.Microphone != mic.Id) apply = true;
+        }
+        if (apply) steps.Add(("应用语音设备", "去应用", AudioCard));
+        if (settings.CanVoiceOutput && !CachedVoiceModelReady()) steps.Add(("配置英文语音输出", "去配置", VoiceOutputCard));
+        if (steps.Count == 0) return;
+        var first = steps[0];
+        DirectionHint.Text = (steps.Count == 1 ? "还差一步：" : $"还差 {steps.Count} 步：先") + first.Text;
+        QuickSetupButton.Content = first.Button;
+        QuickSetupButton.CommandParameter = first.Card;
+        QuickSetupButton.Visibility = Visibility.Visible;
+    }
+
+    void RefreshDirection()
+    {
+        bool voice = VoiceOutputOn;
         if (settings.JapanMode)
         {
             Direction.Text = settings.TeamVoiceEnabled ? (JapaneseAsrUnavailable ? "英语 → 简体中文" : "日语 / 英语 → 简体中文") : settings.DictationEnabled ? "中文 → 日语" : "日服模式";
@@ -890,7 +1030,11 @@ public partial class MainWindow : Window
     {
         if (!ready || refreshing) return;
         if(!externalAudio&&(sender==Device||sender==Mic||sender==ListenOutput)){DeviceSelectionChanged(sender,e);return;}
-        if (externalAudio && Device.SelectedItem is AudioChoice d) settings.TeamInput = d.Id;
+        if (externalAudio && Device.SelectedItem is AudioChoice d)
+        {
+            settings.TeamInput = d.Id;
+            teamInputAvailable = d.Cable && d.Id.Length > 0;
+        }
         if (externalAudio && ListenOutput.SelectedItem is PlaybackChoice output) settings.TeamListenOutput = output.Id;
         if (externalAudio && Mic.SelectedItem is AudioChoice mic) settings.Microphone = mic.Id;
         if (DictationButton.SelectedItem is TalkKey dictation) settings.DictationKey = dictation.Code;
@@ -907,6 +1051,7 @@ public partial class MainWindow : Window
     void SaveToggle(object sender, RoutedEventArgs e)
     {
         if (!settings.JapanMode) settings.TextEnabled = ChatToggle.IsChecked == true;
+        if (!settings.TeamVoiceEnabled && TeamVoiceToggle.IsChecked == true) sarRouteExpanded = true;
         settings.TeamVoiceEnabled = TeamVoiceToggle.IsChecked == true;
         settings.DictationEnabled = DictationToggle.IsChecked == true;
         if (sender == DictationToggle || sender == TeamVoiceToggle)

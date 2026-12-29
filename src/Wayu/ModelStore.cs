@@ -343,20 +343,36 @@ internal sealed class ModelStore
         source.OfficialSilicon && destination.OfficialSilicon ||
         source.OfficialBailian && destination.OfficialBailian && source.Profile.Workspace == destination.Profile.Workspace;
 
-    public bool CanCopyTranslationKey(ModelEndpoint? destination)
+    internal ModelProfile? FindCopyableSibling(ModelProfile draft, bool destinationVoice)
     {
-        if (destination is not { Voice: true } || Current.Translation.Credential == Guid.Empty) return false;
-        var source = TryResolve(Current.Translation, false);
-        return source != null && SameKeyOrigin(source, destination);
+        var source = Current.For(!destinationVoice);
+        if (source.Credential == Guid.Empty || source.Provider != draft.Provider) return null;
+        if (draft.Provider == "bailian" && draft.Workspace.Length == 0 && draft.Address.Length == 0)
+            draft = draft with { Workspace = source.Workspace, Address = source.Address };
+        try
+        {
+            var target = ModelEndpoint.Resolve(draft, destinationVoice, requireModel: false);
+            CopySiblingKey(destinationVoice, target, source.Credential);
+            return source;
+        }
+        catch (HubException) { return null; }
     }
 
-    public string CopyTranslationKey(ModelEndpoint destination)
+    public bool CanCopyTranslationKey(ModelEndpoint? destination) =>
+        destination is { Voice: true } && FindCopyableSibling(destination.Profile, true) != null;
+
+    public string CopyTranslationKey(ModelEndpoint destination) =>
+        CopySiblingKey(true, destination, Current.Translation.Credential);
+
+    internal string CopySiblingKey(bool destinationVoice, ModelEndpoint destination, Guid expectedSourceCredential)
     {
-        var source = TryResolve(Current.Translation, false);
-        if (source == null || !destination.Voice || !SameKeyOrigin(source, destination))
-            throw new HubException("仅两项使用相同的官方服务地址和业务空间时可复制密钥。");
+        var source = TryResolve(Current.For(!destinationVoice), !destinationVoice);
+        if (source == null || expectedSourceCredential == Guid.Empty || source.Profile.Credential != expectedSourceCredential ||
+            destination.Voice != destinationVoice || !SameKeyOrigin(source, destination))
+            throw new HubException("请重新选择密钥。两项必须使用相同的官方服务地址和业务空间。");
         string key = ReadSaved(source);
-        Providers.ValidateKey(key);
+        source.ValidateCredential(key);
+        destination.ValidateCredential(key);
         return key;
     }
 

@@ -119,7 +119,7 @@ public partial class ModelCard : UserControl
             "Hunyuan-MT-7B 免费。免费项限流时不会自动切换到收费模型。";
         Tenant.Visibility = Show(Selected.Id == "bailian");
         TenantLabel.Text = "业务空间 ID";
-        Advanced.Visibility = Show(Selected.Id == "bailian" || profile.Address != Selected.Address);
+        Advanced.Visibility = Show(Selected.Id != "bailian" && profile.Address != Selected.Address);
         ClearDraftKey();
         SetModels(profile.Model);
         loading = false;
@@ -196,7 +196,7 @@ public partial class ModelCard : UserControl
     {
         Model.Tag = Providers.IsRecommendedModel(Selected.Id, voice, Model.Text.Trim())
             ? Resources["SelectedRecommendation"] : null;
-        if (copyFrom != null && copyFrom != store.Current.Translation.Credential)
+        if (copyFrom != null && copyFrom != store.Current.For(!voice).Credential)
         {
             copyFrom = null;
             Cancel();
@@ -205,7 +205,7 @@ public partial class ModelCard : UserControl
         More.Tag = expanded ? "\uE70E" : "\uE70D";
         var endpoint = Preview(out var issue);
         bool customAddress = Selected.Id != "bailian" && Address.Text.Trim() != Selected.Address;
-        Destination.Visibility = Show(expanded || customAddress || Selected.Id == "bailian");
+        Destination.Visibility = Show(expanded || customAddress || Selected.Id == "bailian" && Workspace.Text.Trim().Length > 0 && endpoint == null);
         Target.Text = endpoint == null ? issue :
             (customAddress ? "自定义地址  ·  " : "请求地址  ·  ") + endpoint.EffectiveRequest.AbsoluteUri;
         Target.SetResourceReference(TextBlock.ForegroundProperty, endpoint == null || customAddress ? "WarningInk" : "Muted");
@@ -213,9 +213,12 @@ public partial class ModelCard : UserControl
         bool stored = copyFrom != null || reuse && !replacing;
         Stored.Visibility = Show(stored);
         KeyInput.Visibility = Show(!stored);
-        KeyStatus.Text = copyFrom != null ? "翻译密钥副本 · 未保存" : "已保存";
+        KeyStatus.Text = copyFrom != null ? voice ? "翻译密钥副本 · 未保存" : "语音密钥副本 · 未保存" : "已保存";
         Replace.Visibility = Show(reuse && copyFrom == null);
-        Copy.Visibility = Show(voice && !reuse && !stored && !HasInput && store.CanCopyTranslationKey(endpoint));
+        Copy.Content = Selected.Id == "bailian" && Workspace.Text.Trim().Length == 0
+            ? (voice ? "使用翻译的百炼配置" : "使用语音的百炼配置")
+            : (voice ? "使用翻译密钥" : "使用语音识别密钥");
+        Copy.Visibility = Show(!reuse && !stored && !HasInput && store.FindCopyableSibling(Draft, voice) != null);
         Undo.Visibility = Show(Changed);
         Save.IsEnabled = Changed;
     }
@@ -231,7 +234,12 @@ public partial class ModelCard : UserControl
     void CopyKey(object sender, RoutedEventArgs e)
     {
         Cancel();
-        copyFrom = store.Current.Translation.Credential;
+        var source = store.FindCopyableSibling(Draft, voice);
+        if (source == null) return;
+        if (Selected.Id == "bailian" && Workspace.Text.Trim().Length == 0)
+            Workspace.Text = source.Workspace;
+        if (Preview(out _) == null) return;
+        copyFrom = source.Credential;
         Refresh();
     }
 
@@ -245,15 +253,51 @@ public partial class ModelCard : UserControl
     {
         if (copyFrom != null)
         {
-            if (copyFrom != store.Current.Translation.Credential) throw new HubException("翻译密钥已更改，请重新选择。");
-            return store.CopyTranslationKey(endpoint);
+            return store.CopySiblingKey(voice, endpoint, copyFrom.Value);
         }
         string input = KeyInput.Password.Trim();
         if (input.Length > 0 || replacing) Providers.ValidateKey(input);
         return input;
     }
 
-    void SaveClick(object sender, RoutedEventArgs e)
+    internal Action<string>? OpenUrl { get; set; }
+    void GetKey(object sender, RoutedEventArgs e)
+    {
+        string? url = Selected.Id switch
+        {
+            "deepseek" => "https://platform.deepseek.com/api_keys",
+            "bailian" => "https://bailian.console.aliyun.com/",
+            "tencent" => "https://console.cloud.tencent.com/tokenhub/apikey?regionId=1",
+            "silicon" => "https://cloud.siliconflow.cn/account/ak",
+            _ => null
+        };
+        if (url == null) return;
+        try
+        {
+            if (OpenUrl != null) OpenUrl(url);
+            else System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch { Report("无法打开浏览器，请前往厂商官方控制台获取密钥。", true); }
+    }
+
+    internal void SelectPresetVendor(string id) => LoadProfile(store.Recall(id, voice));
+    internal bool Copying => copyFrom.HasValue;
+    internal bool ValidateDraft(out string error)
+    {
+        try
+        {
+            var endpoint = ModelEndpoint.Resolve(Draft, voice);
+            var key = Input(endpoint);
+            endpoint.ValidateCredential(key.Length == 0 ? store.Read(endpoint) : key);
+            error = "";
+            return true;
+        }
+        catch (Exception ex) { error = ModelClient.Explain(ex); return false; }
+    }
+
+    void SaveClick(object sender, RoutedEventArgs e) => TrySave();
+
+    internal bool TrySave()
     {
         Cancel();
         try
@@ -262,8 +306,9 @@ public partial class ModelCard : UserControl
             store.Save(endpoint, Input(endpoint), clear: false);
             Reset();
             saved();
+            return true;
         }
-        catch (Exception ex) { Report(ModelClient.Explain(ex), true); }
+        catch (Exception ex) { Report(ModelClient.Explain(ex), true); return false; }
     }
 
     internal void Cancel()
@@ -307,7 +352,7 @@ public partial class ModelCard : UserControl
             var clean = CaptionText.Format(text, locale);
             var sample = text.Contains(key, StringComparison.Ordinal) || clean.Contains(key, StringComparison.Ordinal) ? "" :
                 "  ·  " + (clean.Length > 80 ? clean[..80] + "…" : clean);
-            Report($"正常{(Changed ? "（未保存）" : "")}  ·  {ms} ms{sample}");
+            Report($"正常{(Changed ? "（尚未保存，请点「保存」）" : "")}  ·  {ms} ms{sample}");
         }
         catch (Exception ex)
         {

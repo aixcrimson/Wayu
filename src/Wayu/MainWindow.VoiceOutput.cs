@@ -85,6 +85,8 @@ public partial class MainWindow
         if (!VoiceBusy && running == null && TrySave(next))
         {
             settings.VoiceOutputBackend = next.VoiceOutputBackend;
+            RefreshModelStatusCache();
+            RefreshHomeReadiness();
             if (settings.UsesCloudVoiceOutput) localVoiceModel.Reset();
             VoiceCloudKeyInput.Clear();
             VoiceCloudWorkspace.Text = models.CurrentVoiceSynthesis.Workspace;
@@ -105,6 +107,7 @@ public partial class MainWindow
                     model, "", false);
         }
         catch (HubException ex) { Feedback.Text = ex.Message; }
+        RefreshModelStatusCache();
         SyncVoiceControls();
         ShowVoiceReport();
     }
@@ -133,6 +136,8 @@ public partial class MainWindow
             VoiceCloudWorkspace.Text = models.CurrentVoiceSynthesis.Workspace;
             VoiceCloudKeyInput.Clear();
             Feedback.Text = clear ? "语音合成密钥已清除。" : "语音合成配置已保存。";
+            RefreshModelStatusCache();
+            RefreshHomeReadiness();
             ShowVoiceReport();
         }
         catch (HubException ex) { Feedback.Text = ex.Message; }
@@ -203,6 +208,11 @@ public partial class MainWindow
         else if (running == null && settings.SupportsVoiceOutput && TrySave(settings with { VoiceOutputEnabled = enabled }))
         {
             settings.VoiceOutputEnabled = enabled;
+            if (enabled)
+            {
+                voiceCardExpanded = sarRouteExpanded = true;
+                voiceModel = InspectModel(false);
+            }
             if (!enabled) localVoiceModel.Reset();
             Feedback.Text = enabled ? "请在翻译设置中检查语音包和输出设备。" : "";
         }
@@ -262,7 +272,8 @@ public partial class MainWindow
     {
         var adapter = (Device.SelectedItem as AudioChoice)?.Adapter ?? "";
         bool cloud = settings.UsesCloudVoiceOutput;
-        bool configured = cloud && models.VoiceSynthesisConfigured();
+        bool configured = cloud && ttsCloudConfigured;
+        RefreshHomeReadiness();
         var report = externalAudio ?
             InspectVoiceOutput?.Invoke(settings, voiceModel, voiceDevices, adapter) ?? VoiceOutputCheck.Evaluate(settings, voiceModel, voiceDevices, adapter, configured) :
             EvaluateSarVoice(settings,voiceModel,voiceDevices,configured);
@@ -303,7 +314,7 @@ public partial class MainWindow
                 " 请在语音设备中一键配置并在游戏内手动选择瓦语麦克风；试听只走已选实体耳机，本机播报不会自动开麦。",
             _ => report.Guide
         };
-        TestVoiceOutputButton.IsEnabled = voicePreview != null || (externalAudio?report.Passed:PreviewModelReady()) && voiceModelDownloading == null;
+        TestVoiceOutputButton.IsEnabled = voicePreview != null || (externalAudio?report.Passed:CachedVoiceModelReady()) && voiceModelDownloading == null;
         DownloadVoiceModelButton.IsEnabled = voicePreview == null;
         GamePttHint.Text = GameKeyWarning();
         if(!externalAudio)VoiceOutputGuideCard.Visibility=report.Passed?Visibility.Collapsed:Visibility.Visible;

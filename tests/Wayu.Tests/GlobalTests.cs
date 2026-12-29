@@ -12,7 +12,7 @@ public class GlobalTests
         Assert.Equal(ModelAccounts.Defaults(), options.Services);
         Assert.Equal("deepseek-flash", options.Services!.Translation.Model);
         Assert.Equal("qwen-audio-3.1-asr-flash", options.Services.Speech.Model);
-        Assert.True(options.ReadsChat && options.TeamVoiceEnabled && options.DictationEnabled);
+        Assert.True(options.ReadsChat && !options.TeamVoiceEnabled && !options.DictationEnabled);
         Assert.False(options.CanVoiceOutput);
         Assert.True(options.Locked && options.HistoryEnabled);
         Assert.Equal(18, options.Font);

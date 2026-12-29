@@ -1129,6 +1129,30 @@ public partial class ModelTests
     }
 
     [Fact]
+    public void ReverseCopyRejectsStaleSourceAndCustomAddressesBeforeReadingVault()
+    {
+        var vault = new MemoryVault();
+        var store = new ModelStore(new Options { Services = ModelAccounts.Defaults() }, vault, _ => { });
+        var mt = Endpoint("deepseek");
+        var speech = Endpoint("deepseek", true);
+        store.Save(speech, "fake-original", false);
+        var id = store.Current.Speech.Credential;
+        Assert.Equal("fake-original", store.CopySiblingKey(false, mt, id));
+        var custom = ModelEndpoint.Resolve(mt.Profile with { Address = "https://other.invalid" }, false);
+        vault.Reads.Clear();
+        Assert.Null(store.FindCopyableSibling(custom.Profile, false));
+        Assert.Throws<HubException>(() => store.CopySiblingKey(false, custom, id));
+        Assert.Throws<HubException>(() => store.CopySiblingKey(false, speech, id));
+        Assert.Empty(vault.Reads);
+        store.Save(speech, "fake-replacement", false);
+        vault.Reads.Clear();
+        Assert.Throws<HubException>(() => store.CopySiblingKey(false, mt, id));
+        Assert.Empty(vault.Reads);
+        store.Save(ModelEndpoint.Resolve(speech.Profile with { Address = "https://other.invalid" }, true), "fake-custom", false);
+        Assert.Null(store.FindCopyableSibling(mt.Profile, false));
+    }
+
+    [Fact]
     public void DeepSeekKeysStayIndependentAndCanOnlyBeCopiedBetweenOfficialEndpoints()
     {
         var store = new ModelStore(new Options { Services = ModelAccounts.Defaults() }, new MemoryVault(), _ => { });

@@ -23,7 +23,7 @@ public sealed class ProfileStoreTests : IDisposable
     {
         var store = Store();
         var options = store.Open();
-        Assert.True(options.TextEnabled && options.TeamVoiceEnabled && options.DictationEnabled);
+        Assert.True(options.TextEnabled && !options.TeamVoiceEnabled && !options.DictationEnabled);
         Assert.Equal(ModelAccounts.Defaults(), options.Services);
         Assert.Empty(root.GetFileSystemInfos());
         store.Save(options);

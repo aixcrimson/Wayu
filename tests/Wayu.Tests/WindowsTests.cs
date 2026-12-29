@@ -301,7 +301,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
             var preset = Options.Load(path);
             Assert.Equal(Providers.DeepSeek.Preset(false), preset.Services!.Translation);
             Assert.Equal(Providers.Bailian.Preset(true), preset.Services.Speech);
-            Assert.True(preset.TextEnabled && preset.TeamVoiceEnabled && preset.DictationEnabled);
+            Assert.True(preset.TextEnabled && !preset.TeamVoiceEnabled && !preset.DictationEnabled);
             Assert.True(preset.AutoCheckUpdates && preset.Locked && preset.HistoryEnabled);
             Assert.False(preset.SupportCollapsed);
             Assert.Equal((0x72, 0x73, 0x71, 0x70, 5),
@@ -518,7 +518,8 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                                 Assert.True(card.Save.TranslatePoint(new Point(card.Save.ActualWidth, 0), root).X <= width);
                                 Assert.Empty(card.KeyInput.Password);
                                 Assert.Equal(card == window.SpeechCard ? Visibility.Visible : Visibility.Collapsed,
-                                    card.Advanced.Visibility);
+                                    card.Tenant.Visibility);
+                                Assert.Equal(Visibility.Collapsed, card.Advanced.Visibility);
                             }
                             Assert.True(window.NavLogs.TranslatePoint(new Point(0, window.NavLogs.ActualHeight), root).Y <= height);
                             Assert.True(window.VersionLabel.TranslatePoint(new Point(0, window.VersionLabel.ActualHeight), root).Y < height - 16);
@@ -924,12 +925,17 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         var preset = Options.Load(Path.Combine(folder, "missing", "settings.json"));
         var main = new MainWindow(preset, _ => { }, new MemoryVault(), () => [], supportFiles: syntheticSupport)
         {
-            PrepareSession = _ => throw new InvalidOperationException("Unexpected startup"),
-            RunSession = (_, _, _) => throw new InvalidOperationException("Unexpected session")
+            PrepareSession = _ => new(),
+            CaptionKeyHeld = _ => false,
+            RunSession = (_, _, ct) => Task.Delay(Timeout.Infinite, ct)
         };
         Assert.Equal("开始翻译", main.StartButton.Content);
-        foreach (var toggle in new[] { main.ChatToggle, main.TeamVoiceToggle,
-            main.DictationToggle, main.HistoryToggle, main.LockToggle }) Assert.True(toggle.IsChecked);
+        foreach (var toggle in new[] { main.ChatToggle, main.HistoryToggle, main.LockToggle }) Assert.True(toggle.IsChecked);
+        var initialAudio = AudioSelections.Resolve(preset, []);
+        Assert.False(SarDriverProvision.ShouldGuide(SarProvisionState.Missing, preset.SarInstallGuideSeen,
+            preset.TeamVoiceEnabled || initialAudio.WantsTx || preset.CanVoiceOutput && initialAudio.WantsGame));
+        Assert.False(main.TeamVoiceToggle.IsChecked);
+        Assert.False(main.DictationToggle.IsChecked);
         Assert.Equal("15%", main.OpacityText.Text);
         Assert.Equal(18, main.FontSlider.Value);
         Assert.False(main.VoiceOutputToggle.IsChecked);
@@ -939,13 +945,21 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         main.ToggleTranslation();
         Assert.Equal("配置翻译服务", main.CloudStatus.Content);
         Assert.Contains("DeepSeek API 密钥", main.TranslationCard.Result.Text);
-        Assert.Contains("业务空间 ID 和 API 密钥", main.SpeechCard.Result.Text);
+        Assert.Empty(main.SpeechCard.Result.Text);
         Assert.True(main.NavModels.IsChecked);
         Assert.Contains("DeepSeek API 密钥", main.Feedback.Text);
         Assert.DoesNotContain("业务空间", main.Feedback.Text);
         Assert.Contains("测试翻译", main.Feedback.Text);
         main.TranslationCard.KeyInput.Password = "demo-key";
         main.TranslationCard.Save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        UseOfflineProbes(main);
+        main.ToggleTranslation();
+        WaitUntilStarted(main);
+        Assert.False(main.ModelPresetBar.IsEnabled);
+        main.ToggleTranslation();
+        WaitUntilStopped(main);
+        main.DictationToggle.IsChecked = true;
+        main.DictationToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         main.ToggleTranslation();
         Assert.Contains("业务空间 ID 和 API 密钥", main.Feedback.Text);
         Assert.Contains("测试语音", main.Feedback.Text);
@@ -1600,6 +1614,9 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         RenderPanel(root, 1040, 695, "ModelFresh");
         mt.Vendor.SelectedItem = Providers.Bailian.Name;
         Assert.Equal("qwen-flash", mt.Model.Text);
+        Assert.Equal(Visibility.Collapsed, mt.Advanced.Visibility);
+        Assert.Equal(Visibility.Collapsed, mt.Destination.Visibility);
+        mt.More.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Assert.Equal(Visibility.Visible, mt.Advanced.Visibility);
         Assert.Equal(Visibility.Visible, mt.Tenant.Visibility);
         Assert.True(mt.Model.IsEditable);
@@ -2625,6 +2642,16 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         Assert.True(window.Mic.IsEnabled);
         Assert.True(options.DictationEnabled);
         Assert.False(options.TeamVoiceEnabled);
+        Assert.Contains("填写语音识别密钥", window.DirectionHint.Text);
+        window.Mic.SelectedIndex = 1;
+        Assert.Equal("mic", options.Microphone);
+        window.StartButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.Contains("密钥", window.Feedback.Text);
+        Assert.Equal("开始翻译", window.StartButton.Content);
+        window.NavHome.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+        window.SpeechCard.Workspace.Text = "ws-mock-test";
+        window.SpeechCard.KeyInput.Password = "mock-speech";
+        Assert.True(window.SpeechCard.TrySave(), window.SpeechCard.Result.Text);
         Assert.Contains("Mouse4", window.DirectionHint.Text);
         window.DictationButton.SelectedItem = TalkKey.Choices.Single(k => k.Code == options.LockKey);
         Assert.Contains("录音键冲突", window.LockKeyHint.Text);
@@ -2638,12 +2665,6 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         Assert.Equal(6, options.DictationKey);
         Assert.Contains("Mouse5", window.DirectionHint.Text);
         window.DictationButton.SelectedIndex = 0;
-        window.Mic.SelectedIndex = 1;
-        Assert.Equal("mic", options.Microphone);
-        window.StartButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Assert.Contains("密钥", window.Feedback.Text);
-        Assert.Equal("开始翻译", window.StartButton.Content);
-        window.NavHome.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
         Toggle(false);
         window.ToggleTranslation();
         WaitUntilStarted(window);

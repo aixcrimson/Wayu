@@ -73,11 +73,22 @@
                     </StackPanel>
                 </Grid>
                 <TextBlock Name="ModelNote" Style="{StaticResource Note}" Margin="0,8,0,0" Visibility="Collapsed"/>
-                <DockPanel Name="Advanced" Visibility="Collapsed" Margin="0,12,0,0">
-                    <StackPanel Name="Tenant" Width="180" Margin="0,0,12,0">
+                    <StackPanel Name="Tenant" Margin="0,12,0,0">
                         <TextBlock Name="TenantLabel" Style="{StaticResource FieldTitle}"/>
-                        <TextBox Name="Workspace" TabIndex="5" MaxLength="80" AutomationProperties.Name="工作区 ID" TextChanged="TargetChanged"/>
+                        <Grid>
+                            <TextBox Name="Workspace" TabIndex="3" MaxLength="80" AutomationProperties.Name="工作区 ID" TextChanged="TargetChanged"/>
+                            <TextBlock Text="填写北京地域业务空间 ID" Margin="10,0" IsHitTestVisible="False" Focusable="False" Foreground="{DynamicResource Muted}">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                        <Setter Property="VerticalAlignment" Value="Center"/>
+                                        <Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=Workspace}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Grid>
                     </StackPanel>
+                <DockPanel Name="Advanced" Visibility="Collapsed" Margin="0,12,0,0">
                     <StackPanel DockPanel.Dock="Right" Width="176" Margin="12,0,0,0">
                         <TextBlock Text="接口协议" Style="{StaticResource FieldTitle}"/>
                         <ComboBox Name="Protocol" TabIndex="7" SelectionChanged="TargetChanged" AutomationProperties.Name="接口协议"/>
@@ -98,7 +109,10 @@
                     <Button DockPanel.Dock="Right" Name="Undo" TabIndex="16" Content="撤销改动" Click="Discard" Style="{StaticResource Link}"
                             Margin="8,0,0,0" VerticalAlignment="Bottom" MinHeight="34"/>
                     <StackPanel>
-                        <TextBlock Text="API 密钥" Style="{StaticResource FieldTitle}"/>
+                        <DockPanel>
+                            <Button Name="GetKeyLink" MinHeight="22" Padding="6,1" FontSize="12" Margin="0,0,0,2" DockPanel.Dock="Right" Style="{StaticResource Link}" Content="获取密钥" TabIndex="9" Click="GetKey"/>
+                            <TextBlock Text="API 密钥" Style="{StaticResource FieldTitle}"/>
+                        </DockPanel>
                         <Grid>
                             <PasswordBox Name="KeyInput" TabIndex="10" AutomationProperties.Name="API 密钥" MaxLength="1200" PasswordChanged="KeyChanged"
                                          ToolTip="粘贴完整的 API Key。密钥不会回填。"/>

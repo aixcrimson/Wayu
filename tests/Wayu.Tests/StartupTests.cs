@@ -15,10 +15,9 @@ public partial class WindowsTests
     [InlineData(1040, 695, false, 2.0)]
     public Task StartupKeepsWorkspaceInPlace(int width, int height, bool voice, double scale) => ui.RunAsync(app =>
     {
-        var options = new Options { TeamVoiceEnabled = voice, DictationEnabled = voice,
+        var options = new Options { Services = ModelAccounts.Defaults(), TeamVoiceEnabled = voice, DictationEnabled = voice,
             TeamInput = "team", Microphone = "mic", SupportCollapsed = true };
         var vault = new MemoryVault();
-        vault.Values[ModelStore.LegacyTarget] = "mock";
         var window = new MainWindow(options, _ => { }, vault,
             () => [new("team", "CABLE Output", true), new("mic", "麦克风")],
             supportFiles: new("empty", _ => { }), inspectTeamListen: WorkingAudio)
@@ -53,11 +52,37 @@ public partial class WindowsTests
             root.UpdateLayout();
             Layout("Initial");
             if (width == 778) window.Scroller.ScrollToVerticalOffset(135);
-            var before = Layout("Ready");
+            var before = Layout("Missing");
+            Assert.Contains("填写翻译 API 密钥", window.DirectionHint.Text);
+            Assert.Equal("deepseek-flash", window.HomeTranslationModel.Text);
+            Assert.Equal(Providers.QwenAudioAsr, window.HomeVoiceModel.Text);
+            Assert.True(window.HomeVoiceModel.ActualWidth > 50 && window.HomeTranslationModel.ActualWidth > 50);
+            window.TranslationCard.KeyInput.Password = "demo-text";
+            Assert.True(window.TranslationCard.TrySave());
+            Check("TranslationSaved");
+            if (voice) Assert.Contains("填写语音识别密钥", window.DirectionHint.Text);
+            window.SpeechCard.Workspace.Text = "ws-test-space";
+            window.SpeechCard.KeyInput.Password = "mock-speech";
+            Assert.True(window.SpeechCard.TrySave());
+            window.DictationToggle.IsChecked = true;
+            ClickUi(window.DictationToggle);
+            window.Mic.SelectedIndex = -1;
+            ClickUi(window.DictationToggle);
+            Check("MissingMic");
+            Assert.Contains("选择本人麦克风", window.DirectionHint.Text);
+            window.Mic.SelectedIndex = 0;
+            window.DictationToggle.IsChecked = voice;
+            ClickUi(window.DictationToggle);
+            Check("Ready");
+            Assert.Equal(Visibility.Collapsed, window.QuickSetupButton.Visibility);
+            window.TemporaryVoiceHint.Visibility = Visibility.Visible;
+            Check("TemporaryVoice");
+            window.TemporaryVoiceHint.Visibility = Visibility.Collapsed;
             if (width == 778) Assert.True(window.Scroller.VerticalOffset > 0);
             void Check(string stage)
             {
                 var current = Layout(stage);
+                Assert.Equal(60, window.IntentBar.ActualHeight);
                 for (int i = 0; i < anchors.Length; i++)
                     Assert.True(before[i] == current[i], $"{stage} {anchors[i].Name}: {before[i]} -> {current[i]}");
             }
@@ -441,6 +466,8 @@ public partial class WindowsTests
         try
         {
             RenderPanel((FrameworkElement)window.Content, 778, 535, "VoicePreflight");
+            ClickUi(window.ToggleVoiceCardButton);
+            Assert.Equal(Visibility.Collapsed, window.VoiceOutputBody.Visibility);
             window.ToggleTranslation();
             AwaitBlocked(window);
             Assert.True(window.NavModels.IsChecked);
@@ -448,6 +475,7 @@ public partial class WindowsTests
             Assert.Equal(0, prepared);
             Assert.Equal(0, probes);
             RenderPanel((FrameworkElement)window.Content, 778, 535, "VoiceBlocked");
+            Assert.Equal(Visibility.Visible, window.VoiceOutputBody.Visibility);
             Assert.True(window.VoiceOutputCard.TranslatePoint(new Point(), window.Scroller).Y < window.Scroller.ViewportHeight);
         }
         finally { window.Close(); root.Delete(true); }

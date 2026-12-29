@@ -345,7 +345,7 @@ public sealed record Options : IJsonOnDeserialized
         try { return Decode(File.ReadAllText(path)); }
         catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
         {
-            return new() { Services = ModelAccounts.Defaults(), TeamVoiceEnabled = true, DictationEnabled = true };
+            return new() { Services = ModelAccounts.Defaults() };
         }
         catch (Exception e) when (e is IOException or JsonException or InvalidOperationException or UnauthorizedAccessException)
         {

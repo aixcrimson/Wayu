@@ -431,7 +431,7 @@
                             </Grid>
                           </Border>
                         </UniformGrid>
-                        <Border Grid.Row="2" Name="IntentBar" CornerRadius="8" Padding="12,0" MinHeight="60" Margin="0,4,0,0">
+                        <Border Grid.Row="2" Name="IntentBar" CornerRadius="8" Padding="12,0" Height="60" Margin="0,4,0,0">
                           <Border.Style>
                             <Style TargetType="Border">
                               <Setter Property="Background" Value="{DynamicResource AccentSoft}"/>
@@ -451,8 +451,9 @@
                           <DockPanel>
                             <TextBlock Text="&#xE765;" FontFamily="{StaticResource Symbols}" FontSize="16" Margin="0,0,8,0"
                                        Foreground="{Binding Path=(TextElement.Foreground), ElementName=IntentBar}"/>
+                            <Button Name="QuickSetupButton" Tag="&#xE76C;" DockPanel.Dock="Right" Style="{StaticResource JumpLink}" VerticalAlignment="Center" Margin="8,0,0,0" Visibility="Collapsed" Click="QuickSetup"/>
                             <StackPanel VerticalAlignment="Center">
-                              <TextBlock Name="DirectionHint" TextWrapping="Wrap" FontSize="13" FontWeight="SemiBold" LineHeight="18"
+                              <TextBlock Name="DirectionHint" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}" FontSize="13" FontWeight="SemiBold" LineHeight="18"
                                          Foreground="{Binding Path=(TextElement.Foreground), ElementName=IntentBar}"/>
                               <TextBlock Name="TemporaryVoiceHint" Visibility="Collapsed" Text="仅本次生效，暂停后恢复。" FontSize="12"
                                          LineHeight="16" Margin="0,2,0,0" Foreground="{DynamicResource InkSecondary}"/>
@@ -470,10 +471,12 @@
                         <UniformGrid Name="ServiceDetails" Columns="1" Margin="0,4,0,0">
                           <DockPanel Name="TranslationSummary" MinHeight="28">
                             <TextBlock Text="翻译模型" Style="{StaticResource SmallLabel}"/>
+                            <TextBlock Name="HomeTranslationStatus" DockPanel.Dock="Right" Style="{StaticResource SmallLabel}" Margin="8,0,0,0" Foreground="{DynamicResource WarningInk}"/>
                             <TextBlock Name="HomeTranslationModel" FontFamily="Segoe UI" FontSize="14" Style="{StaticResource Metric}" Margin="12,0,0,0" TextTrimming="CharacterEllipsis"/>
                           </DockPanel>
                           <DockPanel MinHeight="28">
                             <TextBlock Text="语音模型" Style="{StaticResource SmallLabel}"/>
+                            <TextBlock Name="HomeVoiceStatus" DockPanel.Dock="Right" Style="{StaticResource SmallLabel}" Margin="8,0,0,0" Foreground="{DynamicResource WarningInk}"/>
                             <TextBlock Name="HomeVoiceModel" FontFamily="Segoe UI" FontSize="14" Style="{StaticResource Metric}" Margin="12,0,0,0" TextTrimming="CharacterEllipsis"/>
                           </DockPanel>
                         </UniformGrid>
@@ -639,6 +642,16 @@
 
                 <!-- 模型配置 -->
                 <StackPanel Name="ModelsPanel" Visibility="Collapsed">
+                  <DockPanel Name="ModelPresetBar" Margin="0,0,0,10">
+                    <TextBlock Text="快速方案" Style="{StaticResource Label}" Margin="0,0,12,0"/>
+                    <ComboBox Name="ModelPresetPicker" SelectedIndex="0" SelectionChanged="PresetChanged" AutomationProperties.Name="快速方案">
+                      <ComboBoxItem Content="按场景快速切换两项厂商…" IsEnabled="False"/>
+                      <ComboBoxItem Content="默认组合（DeepSeek 翻译 + 百炼语音）"/>
+                      <ComboBoxItem Content="全百炼（仅需一家账号）"/>
+                      <ComboBoxItem Content="全硅基流动（含免费模型）"/>
+                      <ComboBoxItem Content="全 DeepSeek"/>
+                    </ComboBox>
+                  </DockPanel>
                   <local:ModelCard x:Name="TranslationCard"/>
                   <local:ModelCard x:Name="SpeechCard" Margin="0,12,0,0"/>
                   <Border Name="VoiceOutputCard" Style="{StaticResource Card}" Margin="0,12,0,0">
@@ -648,87 +661,90 @@
                           <TextBlock Text="&#xE767;" FontFamily="{StaticResource Symbols}" FontSize="12" Foreground="{DynamicResource Accent}" HorizontalAlignment="Center"/>
                         </Border>
                         <TextBlock Style="{StaticResource Label}" Text="英文语音输出"/>
+                        <Button DockPanel.Dock="Right" Name="ToggleVoiceCardButton" Style="{StaticResource JumpLink}" Click="ToggleVoiceCard" Margin="8,0,0,0"/>
                         <Button DockPanel.Dock="Right" Name="TestVoiceOutputButton" Content="试听" Click="TestVoiceOutput" MinHeight="28" Padding="9,3" Margin="8,0,0,0"/>
                         <TextBlock DockPanel.Dock="Right" Name="VoiceOutputStatusBadge" Style="{StaticResource Note}" VerticalAlignment="Center"/>
                       </DockPanel>
-                      <ComboBox Name="VoiceOutputBackendCombo" Margin="0,12,0,0" AutomationProperties.Name="合成方式"
-                                DisplayMemberPath="Label" SelectedValuePath="Id" SelectionChanged="VoiceBackendChanged"/>
-                      <StackPanel Name="VoiceCloudConfigPanel" Margin="0,8,0,0">
-                        <ComboBox Name="VoiceCloudModelCombo" AutomationProperties.Name="合成模型"
-                                  DisplayMemberPath="Label" SelectedValuePath="Id" SelectionChanged="VoiceCloudModelChanged"/>
-                        <TextBlock Name="VoiceExternalModelLabel" Style="{StaticResource Note}" TextWrapping="Wrap" Visibility="Collapsed"/>
-                        <TextBlock Name="VoiceCloudNotice" Style="{StaticResource Note}" TextWrapping="Wrap" Margin="0,6"/>
-                        <Button Name="ImportBailianVoiceButton" Click="SaveVoiceCloud" HorizontalAlignment="Left" Foreground="{DynamicResource Accent}" Visibility="Collapsed"/>
-                        <DockPanel Name="VoiceCloudWorkspaceRow" Margin="0,8,0,0">
-                          <TextBlock Text="业务空间 ID" Width="98" VerticalAlignment="Center"/>
-                          <TextBox Name="VoiceCloudWorkspace" AutomationProperties.Name="业务空间 ID"/>
-                        </DockPanel>
-                        <DockPanel Margin="0,8,0,0">
-                          <TextBlock Text="API 密钥" Width="98" VerticalAlignment="Center"/>
-                          <Button Name="SaveVoiceCloudButton" Content="保存" DockPanel.Dock="Right" Click="SaveVoiceCloud" Margin="6,0,0,0"/>
-                          <Button Name="ClearVoiceCloudButton" Content="清除密钥" DockPanel.Dock="Right" Click="SaveVoiceCloud" Margin="6,0,0,0"/>
-                          <Button Name="ReplaceVoiceCloudButton" Content="更换密钥" DockPanel.Dock="Right" Click="ReplaceVoiceKey" Margin="6,0,0,0"/>
-                          <Border Name="VoiceCloudSaved" CornerRadius="12" Background="{DynamicResource SurfaceSubtle}" HorizontalAlignment="Left" Padding="12,4">
-                            <TextBlock Text="已保存"/>
-                          </Border>
-                          <PasswordBox Name="VoiceCloudKeyInput" AutomationProperties.Name="语音合成 API 密钥"/>
-                        </DockPanel>
-                      </StackPanel>
-                      <StackPanel Name="VoiceLocalModelPanel" Margin="0,8,0,0">
-                        <TextBlock Style="{StaticResource Note}" TextWrapping="Wrap" Text="免费离线运行，约 61 MB 按需下载。音质略低于云端，延迟低，不占安装包空间。"/>
-                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-                          <Button Name="DownloadVoiceModelButton" Content="下载轻量语音包" Click="DownloadVoiceModel"/>
-                          <Button Name="ClearVoiceModelButton" Content="清理模型" Click="ClearVoiceModel" Margin="8,0,0,0"/>
+                      <StackPanel Name="VoiceOutputBody">
+                        <ComboBox Name="VoiceOutputBackendCombo" Margin="0,12,0,0" AutomationProperties.Name="合成方式"
+                                  DisplayMemberPath="Label" SelectedValuePath="Id" SelectionChanged="VoiceBackendChanged"/>
+                        <StackPanel Name="VoiceCloudConfigPanel" Margin="0,8,0,0">
+                          <ComboBox Name="VoiceCloudModelCombo" AutomationProperties.Name="合成模型"
+                                    DisplayMemberPath="Label" SelectedValuePath="Id" SelectionChanged="VoiceCloudModelChanged"/>
+                          <TextBlock Name="VoiceExternalModelLabel" Style="{StaticResource Note}" TextWrapping="Wrap" Visibility="Collapsed"/>
+                          <TextBlock Name="VoiceCloudNotice" Style="{StaticResource Note}" TextWrapping="Wrap" Margin="0,6"/>
+                          <Button Name="ImportBailianVoiceButton" Click="SaveVoiceCloud" HorizontalAlignment="Left" Foreground="{DynamicResource Accent}" Visibility="Collapsed"/>
+                          <DockPanel Name="VoiceCloudWorkspaceRow" Margin="0,8,0,0">
+                            <TextBlock Text="业务空间 ID" Width="98" VerticalAlignment="Center"/>
+                            <TextBox Name="VoiceCloudWorkspace" AutomationProperties.Name="业务空间 ID"/>
+                          </DockPanel>
+                          <DockPanel Margin="0,8,0,0">
+                            <TextBlock Text="API 密钥" Width="98" VerticalAlignment="Center"/>
+                            <Button Name="SaveVoiceCloudButton" Content="保存" DockPanel.Dock="Right" Click="SaveVoiceCloud" Margin="6,0,0,0"/>
+                            <Button Name="ClearVoiceCloudButton" Content="清除密钥" DockPanel.Dock="Right" Click="SaveVoiceCloud" Margin="6,0,0,0"/>
+                            <Button Name="ReplaceVoiceCloudButton" Content="更换密钥" DockPanel.Dock="Right" Click="ReplaceVoiceKey" Margin="6,0,0,0"/>
+                            <Border Name="VoiceCloudSaved" CornerRadius="12" Background="{DynamicResource SurfaceSubtle}" HorizontalAlignment="Left" Padding="12,4">
+                              <TextBlock Text="已保存"/>
+                            </Border>
+                            <PasswordBox Name="VoiceCloudKeyInput" AutomationProperties.Name="语音合成 API 密钥"/>
+                          </DockPanel>
                         </StackPanel>
-                      <DockPanel Name="VoiceModelDownloadPanel" Visibility="Collapsed" Margin="0,10,0,0">
-                        <TextBlock Name="VoiceModelProgressText" DockPanel.Dock="Right" Margin="8,0,0,0"/>
-                        <ProgressBar Name="VoiceModelProgress" Maximum="100" Height="6"/>
-                      </DockPanel>
-                      </StackPanel>
-                      <Border Style="{StaticResource Divider}"/>
-                      <Grid>
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="90"/><ColumnDefinition/></Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions>
-                          <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
-                          <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
-                        </Grid.RowDefinitions>
-                        <TextBlock Name="VoiceDeviceLabel" Grid.Row="0" Text="输出设备" Foreground="{DynamicResource InkSecondary}" Margin="0,0,0,10"/>
-                        <TextBlock Grid.Row="1" Text="英文音色" Foreground="{DynamicResource InkSecondary}" Margin="0,0,0,10"/>
-                        <TextBlock Grid.Row="2" Text="播报语速" Foreground="{DynamicResource InkSecondary}" Margin="0,0,0,10"/>
-                        <TextBlock Name="GameVolumeLabel" Grid.Row="3" Text="输出音量" Foreground="{DynamicResource InkSecondary}" Margin="0,0,0,10"/>
-                        <TextBlock Name="LocalVolumeLabel" Grid.Row="4" Text="本机监听" ToolTip="仅使用已明确选择的物理耳机；不回退系统默认。" Foreground="{DynamicResource InkSecondary}" Margin="0,0,0,10"/>
-
-                        <ComboBox Grid.Column="1" Name="VoiceOutputDeviceCombo" DisplayMemberPath="DisplayLabel" AutomationProperties.Name="语音输出设备"
-                                  SelectionChanged="VoiceSettingsChanged" Margin="0,0,0,10"/>
-                        <Button Grid.Column="1" Name="VoiceDestinationSummary" Visibility="Collapsed" Style="{StaticResource SubtleButton}"
-                                Click="JumpToSection" CommandParameter="AudioCard" HorizontalContentAlignment="Left" Margin="0,0,0,8"/>
-                        <ComboBox Grid.Column="1" Grid.Row="1" Name="VoiceOutputVoiceCombo" DisplayMemberPath="Label" AutomationProperties.Name="英文音色"
-                                  SelectionChanged="VoiceSettingsChanged" Margin="0,0,0,10"/>
-                        <DockPanel Grid.Column="1" Grid.Row="2" Margin="0,0,0,10">
-                          <TextBlock Name="VoiceOutputSpeedText" DockPanel.Dock="Right" Width="72" TextAlignment="Right"/>
-                          <Slider Name="VoiceOutputSpeedSlider" Minimum="85" Maximum="135" TickFrequency="5" IsSnapToTickEnabled="True"
-                                  AutomationProperties.Name="播报语速" ValueChanged="VoiceSettingsChanged" VerticalAlignment="Center"/>
+                        <StackPanel Name="VoiceLocalModelPanel" Margin="0,8,0,0">
+                          <TextBlock Style="{StaticResource Note}" TextWrapping="Wrap" Text="免费离线运行，约 61 MB 按需下载。音质略低于云端，延迟低，不占安装包空间。"/>
+                          <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                            <Button Name="DownloadVoiceModelButton" Content="下载轻量语音包" Click="DownloadVoiceModel"/>
+                            <Button Name="ClearVoiceModelButton" Content="清理模型" Click="ClearVoiceModel" Margin="8,0,0,0"/>
+                          </StackPanel>
+                        <DockPanel Name="VoiceModelDownloadPanel" Visibility="Collapsed" Margin="0,10,0,0">
+                          <TextBlock Name="VoiceModelProgressText" DockPanel.Dock="Right" Margin="8,0,0,0"/>
+                          <ProgressBar Name="VoiceModelProgress" Maximum="100" Height="6"/>
                         </DockPanel>
-                        <DockPanel Name="GameVolumePanel" Grid.Column="1" Grid.Row="3" Margin="0,0,0,10">
-                          <TextBlock Name="VoiceOutputVolumeText" DockPanel.Dock="Right" Width="54" TextAlignment="Right"/>
-                          <Slider Name="VoiceOutputVolumeSlider" Minimum="20" Maximum="150" TickFrequency="5" IsSnapToTickEnabled="True"
-                                  AutomationProperties.Name="输出音量" ValueChanged="VoiceSettingsChanged" VerticalAlignment="Center"/>
-                        </DockPanel>
-                        <DockPanel Name="LocalVolumePanel" Grid.Column="1" Grid.Row="4" Margin="0,0,0,10">
-                          <CheckBox Name="VoiceOutputMonitorToggle" Content="收听耳机" Click="VoiceSettingsChanged" Margin="0,0,12,0"/>
-                          <TextBlock Name="VoiceOutputMonitorVolumeText" DockPanel.Dock="Right" Width="54" TextAlignment="Right"/>
-                          <Slider Name="VoiceOutputMonitorVolumeSlider" Minimum="0" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True"
-                                  AutomationProperties.Name="监听音量" ValueChanged="VoiceSettingsChanged" VerticalAlignment="Center"/>
-                        </DockPanel>
-
-                      </Grid>
-                      <Border Name="VoiceOutputGuideCard" CornerRadius="6" BorderThickness="1" Background="{DynamicResource SurfaceSubtle}"
-                              BorderBrush="{DynamicResource Line}" Padding="10,8">
-                        <StackPanel>
-                          <TextBlock Name="VoiceOutputTitle" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                          <TextBlock Name="VoiceOutputGuide" Style="{StaticResource Note}" FontSize="12" LineHeight="18" Margin="0,5,0,0" TextWrapping="Wrap"/>
                         </StackPanel>
-                      </Border>
+                        <Border Style="{StaticResource Divider}"/>
+                        <Grid>
+                          <Grid.ColumnDefinitions><ColumnDefinition Width="90"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                          <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                          </Grid.RowDefinitions>
+                          <TextBlock Name="VoiceDeviceLabel" Grid.Row="0" Text="输出设备" Foreground="{DynamicResource InkSecondary}" Margin="0,0,0,10"/>
+                          <TextBlock Grid.Row="1" Text="英文音色" Foreground="{DynamicResource InkSecondary}" Margin="0,0,0,10"/>
+                          <TextBlock Grid.Row="2" Text="播报语速" Foreground="{DynamicResource InkSecondary}" Margin="0,0,0,10"/>
+                          <TextBlock Name="GameVolumeLabel" Grid.Row="3" Text="输出音量" Foreground="{DynamicResource InkSecondary}" Margin="0,0,0,10"/>
+                          <TextBlock Name="LocalVolumeLabel" Grid.Row="4" Text="本机监听" ToolTip="仅使用已明确选择的物理耳机；不回退系统默认。" Foreground="{DynamicResource InkSecondary}" Margin="0,0,0,10"/>
+
+                          <ComboBox Grid.Column="1" Name="VoiceOutputDeviceCombo" DisplayMemberPath="DisplayLabel" AutomationProperties.Name="语音输出设备"
+                                    SelectionChanged="VoiceSettingsChanged" Margin="0,0,0,10"/>
+                          <Button Grid.Column="1" Name="VoiceDestinationSummary" Visibility="Collapsed" Style="{StaticResource SubtleButton}"
+                                  Click="JumpToSection" CommandParameter="AudioCard" HorizontalContentAlignment="Left" Margin="0,0,0,8"/>
+                          <ComboBox Grid.Column="1" Grid.Row="1" Name="VoiceOutputVoiceCombo" DisplayMemberPath="Label" AutomationProperties.Name="英文音色"
+                                    SelectionChanged="VoiceSettingsChanged" Margin="0,0,0,10"/>
+                          <DockPanel Grid.Column="1" Grid.Row="2" Margin="0,0,0,10">
+                            <TextBlock Name="VoiceOutputSpeedText" DockPanel.Dock="Right" Width="72" TextAlignment="Right"/>
+                            <Slider Name="VoiceOutputSpeedSlider" Minimum="85" Maximum="135" TickFrequency="5" IsSnapToTickEnabled="True"
+                                    AutomationProperties.Name="播报语速" ValueChanged="VoiceSettingsChanged" VerticalAlignment="Center"/>
+                          </DockPanel>
+                          <DockPanel Name="GameVolumePanel" Grid.Column="1" Grid.Row="3" Margin="0,0,0,10">
+                            <TextBlock Name="VoiceOutputVolumeText" DockPanel.Dock="Right" Width="54" TextAlignment="Right"/>
+                            <Slider Name="VoiceOutputVolumeSlider" Minimum="20" Maximum="150" TickFrequency="5" IsSnapToTickEnabled="True"
+                                    AutomationProperties.Name="输出音量" ValueChanged="VoiceSettingsChanged" VerticalAlignment="Center"/>
+                          </DockPanel>
+                          <DockPanel Name="LocalVolumePanel" Grid.Column="1" Grid.Row="4" Margin="0,0,0,10">
+                            <CheckBox Name="VoiceOutputMonitorToggle" Content="收听耳机" Click="VoiceSettingsChanged" Margin="0,0,12,0"/>
+                            <TextBlock Name="VoiceOutputMonitorVolumeText" DockPanel.Dock="Right" Width="54" TextAlignment="Right"/>
+                            <Slider Name="VoiceOutputMonitorVolumeSlider" Minimum="0" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True"
+                                    AutomationProperties.Name="监听音量" ValueChanged="VoiceSettingsChanged" VerticalAlignment="Center"/>
+                          </DockPanel>
+
+                        </Grid>
+                        <Border Name="VoiceOutputGuideCard" CornerRadius="6" BorderThickness="1" Background="{DynamicResource SurfaceSubtle}"
+                                BorderBrush="{DynamicResource Line}" Padding="10,8">
+                          <StackPanel>
+                            <TextBlock Name="VoiceOutputTitle" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                            <TextBlock Name="VoiceOutputGuide" Style="{StaticResource Note}" FontSize="12" LineHeight="18" Margin="0,5,0,0" TextWrapping="Wrap"/>
+                          </StackPanel>
+                        </Border>
+                      </StackPanel>
                     </StackPanel>
                   </Border>
                 </StackPanel>
@@ -867,41 +883,78 @@
                           </StackPanel>
                         </DockPanel>
                         <Grid>
-                          <Grid.ColumnDefinitions><ColumnDefinition Width="132"/><ColumnDefinition/></Grid.ColumnDefinitions>
-                          <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
-                          <TextBlock Name="SarGameHeader" Grid.ColumnSpan="2" Visibility="Collapsed" Style="{StaticResource Note}" Margin="0,0,0,8">游戏内选择同名设备　<Hyperlink Click="OpenSarGuide" Foreground="{DynamicResource InkSecondary}">接线教程与旧版迁移</Hyperlink></TextBlock>
-                          <TextBlock Name="TeamDeviceLabel" Grid.Row="1" Text="队友声道" Foreground="{DynamicResource InkSecondary}" Margin="0,0,8,8"/>
-                          <ComboBox Grid.Row="1" Grid.Column="1" Name="Device" AutomationProperties.Name="队友声道" ItemTemplate="{StaticResource DeviceName}" IsSynchronizedWithCurrentItem="False"
-                                    ToolTip="{Binding SelectedItem.Label,RelativeSource={RelativeSource Self}}" Margin="0,0,0,8" SelectionChanged="OptionChanged"/>
-                          <TextBlock Name="SarGameInputLabel" Grid.Row="2" Text="游戏语音输入" Visibility="Collapsed" Foreground="{DynamicResource InkSecondary}" Margin="0,0,8,8"/>
-                          <ComboBox Name="GameVoiceInput" Grid.Row="2" Grid.Column="1" Visibility="Collapsed" ItemTemplate="{StaticResource NamedDeviceChoice}" IsSynchronizedWithCurrentItem="False"
-                                    AutomationProperties.Name="游戏语音输入" ToolTip="{Binding SelectedItem.FullLabel,RelativeSource={RelativeSource Self}}"
-                                    Margin="0,0,0,8" SelectionChanged="DeviceSelectionChanged"/>
-                          <TextBlock Name="SarOwnHeader" Grid.Row="3" Grid.ColumnSpan="2" Visibility="Collapsed" Style="{StaticResource Note}" Text="瓦语设备" Margin="0,8,0,8"/>
-                          <TextBlock Name="MicLabel" Grid.Row="4" Text="麦克风" Foreground="{DynamicResource InkSecondary}" Margin="0,0,8,8"/>
-                          <ComboBox Grid.Row="4" Grid.Column="1" Name="Mic" AutomationProperties.Name="麦克风" ItemTemplate="{StaticResource DeviceName}" IsSynchronizedWithCurrentItem="False"
-                                    ToolTip="{Binding SelectedItem.Label,RelativeSource={RelativeSource Self}}" Margin="0,0,0,8" SelectionChanged="OptionChanged"/>
-                          <TextBlock Name="ListenLabel" Grid.Row="5" Text="收听耳机" Foreground="{DynamicResource InkSecondary}" Margin="0,0,8,8"/>
-                          <ComboBox Grid.Row="5" Grid.Column="1" Name="ListenOutput" AutomationProperties.Name="收听耳机" ItemTemplate="{StaticResource DeviceName}" IsSynchronizedWithCurrentItem="False"
-                                    ToolTip="{Binding SelectedItem.Label,RelativeSource={RelativeSource Self}}" Margin="0,0,0,8" SelectionChanged="OptionChanged"/>
-                          <TextBlock Name="EnglishDestinationLabel" Grid.Row="6" Text="TTS输出" Foreground="{DynamicResource InkSecondary}" Visibility="Collapsed" Margin="0,0,8,8"/>
-                          <ComboBox Name="EnglishDestination" Grid.Row="6" Grid.Column="1" Visibility="Collapsed" ItemTemplate="{StaticResource NamedDeviceChoice}" IsSynchronizedWithCurrentItem="False"
-                                    AutomationProperties.Name="TTS输出" ToolTip="{Binding SelectedItem.FullLabel,RelativeSource={RelativeSource Self}}"
-                                    Margin="0,0,0,8" SelectionChanged="DeviceSelectionChanged">
-                            <ComboBox.GroupStyle>
-                              <GroupStyle>
-                                <GroupStyle.HeaderTemplate>
-                                  <DataTemplate><TextBlock Text="{Binding Name}" Style="{StaticResource Note}" Margin="8,4,0,4"/></DataTemplate>
-                                </GroupStyle.HeaderTemplate>
-                              </GroupStyle>
-                            </ComboBox.GroupStyle>
-                          </ComboBox>
-                          <TextBlock Name="GameOutputHint" Grid.Row="1" Grid.Column="1" Tag="{Binding ElementName=Device}" Text="请选择" Style="{StaticResource EmptyDeviceHint}"/>
-                          <TextBlock Name="GameInputHint" Grid.Row="2" Grid.Column="1" Tag="{Binding ElementName=GameVoiceInput}" Text="请选择" Style="{StaticResource EmptyDeviceHint}"/>
-                          <TextBlock Name="MicHint" Grid.Row="4" Grid.Column="1" Tag="{Binding ElementName=Mic}" Text="请选择" Style="{StaticResource EmptyDeviceHint}"/>
-                          <TextBlock Name="ListenHint" Grid.Row="5" Grid.Column="1" Tag="{Binding ElementName=ListenOutput}" Text="请选择" Style="{StaticResource EmptyDeviceHint}"/>
-                          <TextBlock Name="EnglishHint" Grid.Row="6" Grid.Column="1" Tag="{Binding ElementName=EnglishDestination}" Text="请选择" Style="{StaticResource EmptyDeviceHint}"/>
+                          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                          <StackPanel Name="PhysicalDevices" Grid.Row="1">
+                            <DockPanel Name="SarPhysicalHeader" Visibility="Collapsed" Margin="0,0,0,8">
+                              <Button Name="FillDefaultDevicesButton" DockPanel.Dock="Right" Content="填入当前系统设备" Style="{StaticResource JumpLink}" Click="FillDefaultDevices"/>
+                              <TextBlock Text="先选你的耳机和麦克风" Style="{StaticResource Label}"/>
+                            </DockPanel>
+                            <Grid>
+                              <Grid.ColumnDefinitions><ColumnDefinition Width="132"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                              <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                              <TextBlock Name="SarOwnHeader" Grid.Row="0" Grid.ColumnSpan="2" Visibility="Collapsed" Style="{StaticResource Note}" Text="瓦语设备" Margin="0,8,0,8"/>
+                              <TextBlock Name="MicLabel" Grid.Row="1" Text="麦克风" Foreground="{DynamicResource InkSecondary}" Margin="0,0,8,8"/>
+                              <ComboBox Grid.Row="1" Grid.Column="1" Name="Mic" AutomationProperties.Name="麦克风" ItemTemplate="{StaticResource DeviceName}" IsSynchronizedWithCurrentItem="False"
+                                        ToolTip="{Binding SelectedItem.Label,RelativeSource={RelativeSource Self}}" Margin="0,0,0,8" SelectionChanged="OptionChanged"/>
+                              <TextBlock Name="ListenLabel" Grid.Row="2" Text="收听耳机" Foreground="{DynamicResource InkSecondary}" Margin="0,0,8,8"/>
+                              <ComboBox Grid.Row="2" Grid.Column="1" Name="ListenOutput" AutomationProperties.Name="收听耳机" ItemTemplate="{StaticResource DeviceName}" IsSynchronizedWithCurrentItem="False"
+                                        ToolTip="{Binding SelectedItem.Label,RelativeSource={RelativeSource Self}}" Margin="0,0,0,8" SelectionChanged="OptionChanged"/>
+                              <TextBlock Name="MicHint" Grid.Row="1" Grid.Column="1" Tag="{Binding ElementName=Mic}" Text="请选择" Style="{StaticResource EmptyDeviceHint}"/>
+                              <TextBlock Name="ListenHint" Grid.Row="2" Grid.Column="1" Tag="{Binding ElementName=ListenOutput}" Text="请选择" Style="{StaticResource EmptyDeviceHint}"/>
+                            </Grid>
+                          </StackPanel>
+                          <Expander Name="SarRouteExpander" IsExpanded="True" HorizontalContentAlignment="Stretch">
+                            <Expander.Resources>
+                              <ControlTemplate x:Key="ExternalLayout" TargetType="Expander"><ContentPresenter ContentSource="Content"/></ControlTemplate>
+                            </Expander.Resources>
+                            <Grid>
+                              <Grid.ColumnDefinitions><ColumnDefinition Width="132"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                              <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                              <TextBlock Name="SarGameHeader" Grid.ColumnSpan="2" Visibility="Collapsed" Style="{StaticResource Note}" Margin="0,8,0,8">游戏内选择同名设备　<Hyperlink Click="OpenSarGuide" Foreground="{DynamicResource InkSecondary}">接线教程与旧版迁移</Hyperlink></TextBlock>
+                              <TextBlock Name="TeamDeviceLabel" Grid.Row="1" Text="队友声道" Foreground="{DynamicResource InkSecondary}" Margin="0,0,8,8"/>
+                              <ComboBox Grid.Row="1" Grid.Column="1" Name="Device" AutomationProperties.Name="队友声道" ItemTemplate="{StaticResource DeviceName}" IsSynchronizedWithCurrentItem="False"
+                                        ToolTip="{Binding SelectedItem.Label,RelativeSource={RelativeSource Self}}" Margin="0,0,0,8" SelectionChanged="OptionChanged"/>
+                              <TextBlock Name="SarGameInputLabel" Grid.Row="2" Text="游戏语音输入" Visibility="Collapsed" Foreground="{DynamicResource InkSecondary}" Margin="0,0,8,8"/>
+                              <ComboBox Name="GameVoiceInput" Grid.Row="2" Grid.Column="1" Visibility="Collapsed" ItemTemplate="{StaticResource NamedDeviceChoice}" IsSynchronizedWithCurrentItem="False"
+                                        AutomationProperties.Name="游戏语音输入" ToolTip="{Binding SelectedItem.FullLabel,RelativeSource={RelativeSource Self}}"
+                                        Margin="0,0,0,8" SelectionChanged="DeviceSelectionChanged"/>
+                              <TextBlock Name="EnglishDestinationLabel" Grid.Row="3" Text="TTS输出" Foreground="{DynamicResource InkSecondary}" Visibility="Collapsed" Margin="0,0,8,8"/>
+                              <ComboBox Name="EnglishDestination" Grid.Row="3" Grid.Column="1" Visibility="Collapsed" ItemTemplate="{StaticResource NamedDeviceChoice}" IsSynchronizedWithCurrentItem="False"
+                                        AutomationProperties.Name="TTS输出" ToolTip="{Binding SelectedItem.FullLabel,RelativeSource={RelativeSource Self}}"
+                                        Margin="0,0,0,8" SelectionChanged="DeviceSelectionChanged">
+                                <ComboBox.GroupStyle>
+                                  <GroupStyle>
+                                    <GroupStyle.HeaderTemplate>
+                                      <DataTemplate><TextBlock Text="{Binding Name}" Style="{StaticResource Note}" Margin="8,4,0,4"/></DataTemplate>
+                                    </GroupStyle.HeaderTemplate>
+                                  </GroupStyle>
+                                </ComboBox.GroupStyle>
+                              </ComboBox>
+                              <TextBlock Name="GameOutputHint" Grid.Row="1" Grid.Column="1" Tag="{Binding ElementName=Device}" Text="请选择" Style="{StaticResource EmptyDeviceHint}"/>
+                              <TextBlock Name="GameInputHint" Grid.Row="2" Grid.Column="1" Tag="{Binding ElementName=GameVoiceInput}" Text="请选择" Style="{StaticResource EmptyDeviceHint}"/>
+                              <TextBlock Name="EnglishHint" Grid.Row="3" Grid.Column="1" Tag="{Binding ElementName=EnglishDestination}" Text="请选择" Style="{StaticResource EmptyDeviceHint}"/>
+                            </Grid>
+                          </Expander>
                         </Grid>
+                        <Border Name="SarGameChecklistCard" BorderBrush="{DynamicResource Line}" BorderThickness="1" Visibility="Collapsed" Background="{DynamicResource SurfaceSubtle}" CornerRadius="6" Padding="10" Margin="0,8,0,0">
+                          <StackPanel>
+                            <TextBlock Text="去游戏核对语音设置（设置 → 音频 → 语音聊天）" Style="{StaticResource Label}"/>
+                            <TextBlock Name="SarDraftHint" Text="设备选择已更改，点「一键配置」或「开始翻译」后生效" Style="{StaticResource Note}" Foreground="{DynamicResource WarningInk}"/>
+                            <DockPanel Name="SarRxRow" Margin="0,6">
+                              <Border DockPanel.Dock="Right" CornerRadius="8" Padding="8,2" Background="{DynamicResource AccentSoft}">
+                                <TextBlock Name="SarRxState" FontSize="12"/>
+                              </Border>
+                              <TextBlock Name="SarRxDevice" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
+                            </DockPanel>
+                            <DockPanel Name="SarTxRow" Margin="0,6">
+                              <Border DockPanel.Dock="Right" CornerRadius="8" Padding="8,2" Background="{DynamicResource AccentSoft}">
+                                <TextBlock Name="SarTxState" FontSize="12"/>
+                              </Border>
+                              <TextBlock Name="SarTxDevice" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
+                            </DockPanel>
+                            <TextBlock Text="游戏音效及 Windows 默认设备保持实体耳机和麦克风即可。" Style="{StaticResource Note}"/>
+                          </StackPanel>
+                        </Border>
                         <TextBlock Name="SarStatus" Visibility="Collapsed" Style="{StaticResource Note}" TextWrapping="Wrap" Margin="0,8,0,0"/>
                         <Button Name="InstallSarButton" Visibility="Collapsed" HorizontalAlignment="Left" Margin="0,8,0,0"
                                 Style="{StaticResource SubtleButton}" MinHeight="32" Padding="12,4"
@@ -957,9 +1010,10 @@
               <Border Name="DiscardPanel" Visibility="Collapsed" Background="{DynamicResource WarningBg}" BorderBrush="{DynamicResource WarningBorder}"
                       BorderThickness="1" CornerRadius="6" Padding="10,6">
                 <DockPanel>
+                  <Button Name="SaveDraftButton" DockPanel.Dock="Right" Style="{StaticResource Primary}" Content="保存并继续" Click="SaveDraft" Margin="6,0,0,0" MinHeight="28" Padding="10,3" FontSize="12"/>
                   <Button DockPanel.Dock="Right" Content="继续编辑" Click="KeepDraft" MinHeight="28" Padding="10,3" FontSize="12" Margin="6,0,0,0"/>
                   <Button DockPanel.Dock="Right" Content="放弃改动" Click="DiscardDraft" MinHeight="28" Padding="10,3" FontSize="12"/>
-                  <TextBlock Style="{StaticResource Note}" FontSize="12" FontWeight="SemiBold" Text="模型配置尚未保存。" Foreground="{DynamicResource WarningInk}"/>
+                  <TextBlock Style="{StaticResource Note}" FontSize="12" FontWeight="SemiBold" Name="DraftNotice" Text="模型配置尚未保存。" Foreground="{DynamicResource WarningInk}"/>
                 </DockPanel>
               </Border>
               <DockPanel VerticalAlignment="Center">

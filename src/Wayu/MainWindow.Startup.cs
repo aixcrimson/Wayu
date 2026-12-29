@@ -56,6 +56,8 @@ public partial class MainWindow
         bool voice = false;
         try
         {
+            RefreshModelStatusCache();
+            RefreshHomeReadiness();
             var translation = models.Client(false);
             if (translation.Configured) translation.ValidateCredential();
             else translationMemory.Clear();
@@ -145,6 +147,8 @@ public partial class MainWindow
         StartButton.Content = "取消检测";
         ModePicker.IsEnabled = TranslationCard.Fields.IsEnabled = SpeechCard.Fields.IsEnabled = false;
         WorkspaceHeader.IsEnabled = WorkspaceBody.IsEnabled = false;
+        ModelPresetBar.IsEnabled = false;
+        RefreshHomeReadiness();
         ShowState("正在检测", false);
         Feedback.Text = "正在检查本次使用的设备和本地模型…";
         Timings.Visibility = Visibility.Collapsed;

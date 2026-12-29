@@ -29,9 +29,21 @@ public partial class MainWindow
         (host.Endpoints.Tx==null||host.Route.TxName==actual.TxName);
     void InitializeSarUi()
     {
-        if(externalAudio)return;
+        if (externalAudio)
+        {
+            SarRouteExpander.Template = (ControlTemplate)SarRouteExpander.Resources["ExternalLayout"];
+            return;
+        }
+        Grid.SetRow(PhysicalDevices, 0);
+        Grid.SetRow(SarRouteExpander, 1);
+        Grid.SetRow(ListenLabel, 0);
+        Grid.SetRow(ListenOutput, 0);
+        Grid.SetRow(ListenHint, 0);
+        SarPhysicalHeader.Visibility = Visibility.Visible;
+        SarRouteExpander.Expanded += RouteExpansionChanged;
+        SarRouteExpander.Collapsed += RouteExpansionChanged;
         SarSettings.Visibility=Visibility.Visible;
-        SarGameHeader.Visibility=SarGameInputLabel.Visibility=GameVoiceInput.Visibility=SarOwnHeader.Visibility=
+        SarGameHeader.Visibility=SarGameInputLabel.Visibility=GameVoiceInput.Visibility=
             EnglishDestinationLabel.Visibility=EnglishDestination.Visibility=SarStatus.Visibility=Visibility.Visible;
         TeamDeviceLabel.Text="游戏语音输出";MicLabel.Text="本人麦克风";ListenLabel.Text="语音收听";
         Device.ItemTemplate=(DataTemplate)FindResource("NamedDeviceChoice");
@@ -79,6 +91,70 @@ public partial class MainWindow
         return AudioRouting.ValidName(name)?name:(output?"瓦语扬声器":"瓦语麦克风");
     }
 
+    bool? sarRouteExpanded;
+    bool updatingRoute;
+    void RouteExpansionChanged(object sender, RoutedEventArgs e)
+    {
+        if (!updatingRoute && e.OriginalSource == SarRouteExpander)
+        {
+            sarRouteExpanded = SarRouteExpander.IsExpanded;
+            RefreshRouteExpansion();
+        }
+    }
+
+    void RefreshRouteExpansion()
+    {
+        if (externalAudio) return;
+        var s = draft ?? Applied(settings);
+        bool expand = sarRouteExpanded ?? (settings.TeamVoiceEnabled || settings.VoiceOutputEnabled ||
+            HasPreparedSar || s.WantsRx || s.WantsTx || s.WantsGame);
+        updatingRoute = true;
+        SarRouteExpander.IsExpanded = expand;
+        updatingRoute = false;
+        SarRouteExpander.Header = expand ? "游戏虚拟声卡" : "游戏虚拟声卡（队友语音或游戏内英文播报时展开配置）";
+        GameOutputHint.Text = settings.TeamVoiceEnabled && Device.SelectedItem == null ?
+            "请选择（听队友选「瓦语扬声器」）" : s.GameOutput.Kind == GameDeviceKind.PhysicalPlayback ? "设备不可用" : "请选择";
+        var play = sarPlayback.FirstOrDefault(x => x.IsDefault);
+        var mic = sarCapture.FirstOrDefault(x => x.IsDefault);
+        bool available = play != null && play.Id != s.ListenOutput || mic != null && mic.Id != s.Microphone;
+        FillDefaultDevicesButton.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+        FillDefaultDevicesButton.IsEnabled = running == null && !routeChanging;
+        FillDefaultDevicesButton.ToolTip = string.Join("、", new[] { play?.Label, mic?.Label }.OfType<string>());
+    }
+
+    void FillDefaultDevices(object sender, RoutedEventArgs e)
+    {
+        if (externalAudio || running != null || routeChanging) return;
+        var applied = Applied(settings);
+        var current = draft ?? applied;
+        var play = sarPlayback.FirstOrDefault(x => x.IsDefault);
+        var mic = sarCapture.FirstOrDefault(x => x.IsDefault);
+        var next = current with { ListenOutput = play?.Id ?? current.ListenOutput, Microphone = mic?.Id ?? current.Microphone };
+        if (next == current) return;
+        draft = next == applied ? null : next;
+        refreshing = true;
+        try
+        {
+            if (play != null) ListenOutput.SelectedItem = play;
+            if (mic != null) Mic.SelectedItem = mic;
+        }
+        finally { refreshing = false; }
+        RefreshSarStatus();
+        Confirm("已填入当前系统设备，点「一键配置」或「开始翻译」后生效。");
+    }
+
+    string? cachedRxId, cachedTxId;
+    string cachedRxFriendlyName = "", cachedTxFriendlyName = "";
+    void CacheGameDevices(bool force = false)
+    {
+        var host = sarHost;
+        string? rx = host?.Healthy == true ? host.Endpoints.Rx : null;
+        string? tx = host?.Healthy == true ? host.Endpoints.Tx : null;
+        if (force || rx != cachedRxId) cachedRxFriendlyName = ActualGameDevice(true);
+        if (force || tx != cachedTxId) cachedTxFriendlyName = ActualGameDevice(false);
+        (cachedRxId, cachedTxId) = (rx, tx);
+    }
+
     string ActualGameDevice(bool output)
     {
         var host=sarHost;string? id=output?host?.Endpoints.Rx:host?.Endpoints.Tx;
@@ -91,6 +167,7 @@ public partial class MainWindow
 
     void ShowSarDevices(IReadOnlyList<AudioChoice> devices)
     {
+        CacheGameDevices(true);
         var keep=draft;
         sarCapture=devices.Where(d=>!d.Cable&&!VoiceOutputCheck.IsVirtualAudioAdapter(d.Adapter)&&GameDevicePlan.ValidId(d.Id)).ToList();
         try{sarPlayback=listPlaybackDevices().Where(d=>!VoiceOutputCheck.IsVirtualAudioAdapter(d.Adapter)&&GameDevicePlan.ValidId(d.Id)).ToList();}
@@ -102,12 +179,12 @@ public partial class MainWindow
             Mic.ItemsSource=sarCapture;Mic.SelectedItem=sarCapture.FirstOrDefault(x=>x.Id==selection.Microphone);
             ListenOutput.ItemsSource=sarPlayback;ListenOutput.SelectedItem=sarPlayback.FirstOrDefault(x=>x.Id==selection.ListenOutput);
             var gameOut=AudioSelections.GameChoices(true,settings.JapanMode,PlannedGameDevice(true),
-                sarPlayback.Select(x=>(x.Id,x.Label)),ActualGameDevice(true));
+                sarPlayback.Select(x=>(x.Id,x.Label)),cachedRxFriendlyName);
             var gameIn=AudioSelections.GameChoices(false,settings.JapanMode,PlannedGameDevice(false),
-                sarCapture.Select(x=>(x.Id,x.Label)),ActualGameDevice(false));
+                sarCapture.Select(x=>(x.Id,x.Label)),cachedTxFriendlyName);
             Device.ItemsSource=gameOut;Device.SelectedItem=gameOut.FirstOrDefault(x=>x.Plan==selection.GameOutput);
             GameVoiceInput.ItemsSource=gameIn;GameVoiceInput.SelectedItem=gameIn.FirstOrDefault(x=>x.Plan==selection.GameInput);
-            var spoken=AudioSelections.EnglishChoices(sarPlayback.Select(x=>(x.Id,x.Label)),PlannedGameDevice(false),ActualGameDevice(false));
+            var spoken=AudioSelections.EnglishChoices(sarPlayback.Select(x=>(x.Id,x.Label)),PlannedGameDevice(false),cachedTxFriendlyName);
             var grouped=System.Windows.Data.CollectionViewSource.GetDefaultView(spoken);
             grouped.GroupDescriptions.Add(new System.Windows.Data.PropertyGroupDescription(nameof(EnglishDeviceChoice.Group)));
             EnglishDestination.ItemsSource=grouped;EnglishDestination.SelectedItem=spoken.FirstOrDefault(x=>x.Target==selection.Destination&&
@@ -147,6 +224,8 @@ public partial class MainWindow
                 LocalOutput=settings.JapanMode||english?.Target==EnglishDeliveryTarget.Game?previous.LocalOutput:english?.LocalId??previous.LocalOutput,
                 LocalVolume=Applied(settings).LocalVolume
             };
+            if (draft.GameOutput != previous.GameOutput || draft.GameInput != previous.GameInput ||
+                draft.Destination != previous.Destination || draft.LocalOutput != previous.LocalOutput) sarRouteExpanded = true;
             if(draft==Applied(settings))draft=null;
             RefreshSarStatus();
         }
@@ -466,6 +545,25 @@ public partial class MainWindow
     }
 
 
+    internal static (string Badge, string Detail, string Ink) RouteStatus(SarHostStatus s, bool receive, int fault)
+    {
+        static (string, string, string) Simple(string text, string ink) => (text, text, ink);
+        if (receive)
+        {
+            if (fault != 0) return ("收听播放失败", MonitorFailure, "ErrorInk");
+            if (s.RxDefaultConflict)
+                return ("系统默认输出冲突", "请将 Windows 默认输出和通信输出改为实体耳机，队友识别将自动恢复", "WarningInk");
+            if (s.RxMuted || s.ListenMuted) return Simple("已静音", "WarningInk");
+            if (s.RxAudible) return Simple("已收到声音", "SuccessInk");
+            return s.RxActive ? Simple("已有播放流", "AccentInk") : Simple("等待游戏语音流", "Muted");
+        }
+        if (s.TxDefaultConflict)
+            return ("系统默认输入冲突", "请将 Windows 默认输入和通信输入改为实体麦克风，发送将自动恢复", "WarningInk");
+        if (s.TxMuted || s.MicFaulted) return Simple("静音或麦不可用", "WarningInk");
+        if (s.TxAudible) return Simple("虚拟麦克风有信号", "SuccessInk");
+        return s.TxFlowReady ? Simple("虚拟麦克风已打开", "SuccessInk") : Simple("等待游戏采集", "Muted");
+    }
+
     void RefreshSarStatus()
     {
         if(externalAudio)return;
@@ -485,19 +583,50 @@ public partial class MainWindow
             parts.Add(CoversActual(host,settings.AudioRouting!,settings.JapanMode)?"声卡已准备":host?.Healthy==true?"部分声卡已准备":host?.Faulted==true?"音频服务待恢复":"声卡待配置");
         DisableSarButton.IsEnabled=HasPreparedSar&&!sarQuarantined;
         if(host?.Background==true)parts.Add("后台通话");
-        if(settings.TeamVoiceEnabled)
-            parts.Add(fault!=0?MonitorFailure:!selection.WantsRx||!ReceiveReady(settings)||host==null?"队友待配置":
-                host.RxDefaultConflict?"请将 Windows 默认输出和通信输出改为实体耳机，队友识别将自动恢复":host.RxMuted?"瓦语扬声器已静音":host.ListenMuted?"收听设备已静音":
-                !host.RxActive?"等待游戏语音流":host.RxAudible?"队友声道有信号":"队友声道暂无声音");
-        if(!settings.JapanMode&&(settings.CanVoiceOutput&&selection.WantsGame||selection.WantsTx))parts.Add(!selection.WantsTx?"游戏输入待选择":host?.TxDefaultConflict==true?"请将 Windows 默认输入和通信输入改为实体麦克风，发送将自动恢复":host?.CanSend!=true?"游戏麦克风待配置":
-            host.TxMuted?"瓦语麦克风已静音":host.MicFaulted?"本人麦克风不可用":host.TxAudible?"虚拟麦克风有信号":host.TxFlowReady?"虚拟麦克风已接入":"等待游戏采集");
+        CacheGameDevices();
+        RefreshRouteExpansion();
+        RefreshHomeReadiness();
+        ShowRouteChecklist(host?.Healthy == true ? host.Status : null, selection, fault, parts);
         if(!settings.JapanMode&&selection.WantsTx&&host?.CanSend==true)
             parts.Add(SarMicBridge.Device(settings,host.Route)==null?"请选择本人麦克风":"原声随设备接入直通，暂停翻译时仍有效");
         if(settings.CanVoiceOutput&&selection.WantsLocal)parts.Add(sarPlayback.Any(x=>x.Id==selection.LocalOutput)?"本机设备就绪":"本机待选择");
-        SarStatus.Text=draft!=null?DraftStatus(draft):parts.Count==0?"":string.Join(" · ",parts);
-
+        SarStatus.Text = draft != null ? DraftStatus(draft) : string.Join(" · ", parts);
         RefreshSarModeVisibility();
         VoiceDestinationSummary.Content=DestinationLabel(selection);
+    }
+
+    internal void ShowRouteChecklist(SarHostStatus? status, AudioSelections selection, int fault, List<string> parts)
+    {
+        bool rx = selection.WantsRx && status is { Healthy: true, CanReceive: true, Rx: not null } &&
+            MatchingMonitor(settings, status) != null;
+        bool tx = !settings.JapanMode && selection.WantsTx &&
+            status is { Healthy: true, CanSend: true, Tx: not null, Route: { } route } &&
+            settings.AudioRouting is { Valid: true } plan && plan.Send(false) &&
+            route.Send(false) && route.TxName == plan.TxName;
+        SarGameChecklistCard.Visibility = rx || tx ? Visibility.Visible : Visibility.Collapsed;
+        SarDraftHint.Visibility = draft != null ? Visibility.Visible : Visibility.Collapsed;
+        SarRxRow.Visibility = rx ? Visibility.Visible : Visibility.Collapsed;
+        SarTxRow.Visibility = tx ? Visibility.Visible : Visibility.Collapsed;
+        void Display(TextBlock label, bool receive)
+        {
+            var state = RouteStatus(status!, receive, fault);
+            label.Text = state.Badge;
+            label.SetResourceReference(TextBlock.ForegroundProperty, state.Ink);
+            parts.Add(state.Detail);
+        }
+        if (rx)
+        {
+            SarRxDevice.Text = "输出设备 → " + cachedRxFriendlyName;
+            Display(SarRxState, true);
+        }
+        else if (settings.TeamVoiceEnabled) parts.Add(fault != 0 ? MonitorFailure : "队友待配置");
+        if (tx)
+        {
+            SarTxDevice.Text = "输入设备 → " + cachedTxFriendlyName;
+            Display(SarTxState, false);
+        }
+        else if (!settings.JapanMode && (settings.CanVoiceOutput && selection.WantsGame || selection.WantsTx))
+            parts.Add(selection.WantsTx ? "游戏麦克风待配置" : "游戏输入待选择");
     }
 
     string DestinationLabel(AudioSelections s)

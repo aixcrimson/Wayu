@@ -13,6 +13,119 @@ public partial class WindowsTests
 {
     static void ClickUi(ButtonBase button) => button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
 
+    [Theory]
+    [InlineData(778)]
+    [InlineData(794)]
+    [InlineData(1040)]
+    public Task QuickPlansAndReverseCopyStayDraftUntilSaved(int width) => ui.RunAsync(_ =>
+    {
+        var options = new Options { Services = ModelAccounts.Defaults() };
+        var vault = new MemoryVault();
+        int saves = 0;
+        var w = new MainWindow(options, _ => saves++, vault, () => [], supportFiles: syntheticSupport);
+        try
+        {
+            ClickUi(w.QuickSetupButton);
+            Assert.True(w.NavModels.IsChecked);
+            var mt = w.TranslationCard;
+            var speech = w.SpeechCard;
+            string? opened = null;
+            mt.OpenUrl = url => opened = url;
+            foreach (var (id, url) in new[] {
+                ("deepseek", "https://platform.deepseek.com/api_keys"),
+                ("silicon", "https://cloud.siliconflow.cn/account/ak"),
+                ("tencent", "https://console.cloud.tencent.com/tokenhub/apikey?regionId=1"),
+                ("bailian", "https://bailian.console.aliyun.com/") })
+            {
+                mt.SelectPresetVendor(id);
+                ClickUi(mt.GetKeyLink);
+                Assert.Equal(url, opened);
+            }
+            ClickUi(mt.Undo);
+            w.ModelPresetPicker.SelectedIndex = 2;
+            Assert.Equal(0, w.ModelPresetPicker.SelectedIndex);
+            Assert.Equal(0, saves);
+            Assert.Equal(ModelAccounts.Defaults(), options.Services);
+            RenderPanel((FrameworkElement)w.Content, width, 673, "QuickPlan");
+            Assert.True(mt.Workspace.ActualWidth > 180);
+            Assert.Equal(3, mt.Workspace.TabIndex);
+            Assert.Equal(22, mt.GetKeyLink.MinHeight);
+            Assert.Equal("使用语音的百炼配置", mt.Copy.Content);
+            Assert.Equal("使用翻译的百炼配置", speech.Copy.Content);
+            Assert.Equal(Visibility.Collapsed, mt.Destination.Visibility);
+            mt.Workspace.Text = "bad space";
+            Assert.False(mt.ValidateDraft(out var error));
+            Assert.Contains("业务空间", error);
+            Assert.Equal(Visibility.Visible, mt.Destination.Visibility);
+            mt.Workspace.Clear();
+            speech.Workspace.Text = "ws-ui-bailian";
+            speech.KeyInput.Password = "fake-speech";
+            Assert.True(speech.TrySave());
+            Assert.Equal(Visibility.Visible, mt.Copy.Visibility);
+            ClickUi(mt.Copy);
+            Assert.Equal(speech.Workspace.Text, mt.Workspace.Text);
+            Assert.True(mt.Copying);
+            Assert.Equal("使用语音识别密钥", mt.Copy.Content);
+            Assert.Equal("使用翻译密钥", speech.Copy.Content);
+            mt.Workspace.Text = "ws-other-space";
+            Assert.False(mt.Copying);
+            Assert.Equal(Visibility.Collapsed, mt.Copy.Visibility);
+            mt.Workspace.Clear();
+            ClickUi(mt.Copy);
+            ClickUi(speech.Replace);
+            speech.KeyInput.Password = "demo-new";
+            ClickUi(w.NavSettings);
+            ClickUi(w.SaveDraftButton);
+            Assert.Contains("复制来源", w.DraftNotice.Text);
+            Assert.True(w.NavModels.IsChecked);
+            Assert.True(speech.TrySave());
+            Assert.False(mt.Copying);
+            ClickUi(mt.Copy);
+            ClickUi(w.NavSettings);
+            ClickUi(w.SaveDraftButton);
+            Assert.True(w.NavSettings.IsChecked);
+            Assert.NotEqual(Guid.Empty, options.Services!.Translation.Credential);
+            Assert.NotEqual(options.Services.Speech.Credential, options.Services.Translation.Credential);
+        }
+        finally { w.Close(); }
+    }, 15);
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public Task SaveDraftValidatesBothAndPreservesTargetOnFailure(int failAt) => ui.RunAsync(_ =>
+    {
+        var vault = new MemoryVault { FailWriteAt = failAt };
+        var w = new MainWindow(new Options { Services = ModelAccounts.Defaults() }, _ => { }, vault,
+            () => [], supportFiles: syntheticSupport);
+        try
+        {
+            ClickUi(w.NavModels);
+            w.ModelPresetPicker.SelectedIndex = 3;
+            w.TranslationCard.KeyInput.Password = "demo-text";
+            ClickUi(w.NavHome);
+            ClickUi(w.SaveDraftButton);
+            Assert.True(w.NavModels.IsChecked);
+            Assert.Empty(vault.Values);
+            w.SpeechCard.KeyInput.Password = "fake-speech";
+            ClickUi(w.SaveDraftButton);
+            if (failAt != 0)
+            {
+                Assert.True(w.NavModels.IsChecked);
+                Assert.Equal(Visibility.Visible, w.DiscardPanel.Visibility);
+                Assert.Equal(failAt == 1, w.TranslationCard.Changed);
+                Assert.True(w.SpeechCard.Changed);
+                Assert.Contains("保存失败", w.DraftNotice.Text);
+                vault.FailWriteAt = 0;
+                ClickUi(w.SaveDraftButton);
+            }
+            Assert.True(w.NavHome.IsChecked);
+            Assert.False(w.TranslationCard.Changed || w.SpeechCard.Changed);
+        }
+        finally { w.Close(); }
+    }, 15);
+
     static int VisibleRecommendations(DependencyObject visual)
     {
         if (visual is UIElement { Visibility: not Visibility.Visible }) return 0;
