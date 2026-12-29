@@ -59,8 +59,9 @@ internal sealed class VoiceDelivery(AudioSelections selection,IVoiceOutputPlayer
             new(game==VoiceBranchState.Ready?VoiceBranchState.Unavailable:game));
     }
 
-        internal string? CaptureGameEpoch()=>gameEpoch?.Invoke();
-    internal async Task<VoiceDeliveryResult> PlayAsync(SynthesizedAudio audio,Action<bool,bool>? pttEvent,CancellationToken ct,string? expectedEpoch=null)
+    internal string? CaptureGameEpoch()=>gameEpoch?.Invoke();
+    internal async Task<VoiceDeliveryResult> PlayAsync(SynthesizedAudio audio,Action<bool,bool>? pttEvent,CancellationToken ct,string? expectedEpoch=null,
+        Action<bool,Exception>? onBranchFailed=null,Action? renderCompat=null)
     {
         long start=Environment.TickCount64;
         var local=Task.Run(()=>PlayOne(false),CancellationToken.None);
@@ -71,65 +72,70 @@ internal sealed class VoiceDelivery(AudioSelections selection,IVoiceOutputPlayer
 
         async Task<VoiceBranchResult> PlayOne(bool tx)
         {
-                        if(ct.IsCancellationRequested)return new(VoiceBranchState.Canceled);
-            if(tx&&expectedEpoch!=null&&gameEpoch?.Invoke()!=expectedEpoch)return new(VoiceBranchState.Unavailable);
-            var state=tx?GameReadiness():
-                (selection.WantsLocal?localState():VoiceBranchState.NotSelected);
-            if(state!=VoiceBranchState.Ready)return new(state);
-            var player=tx?gamePlayer:localPlayer;
-            if(player==null)return new(VoiceBranchState.Unavailable);
             long first=-1;
-            int lostFocus=0;
-            // A user-held key belongs to the user. Never inject a second down or release it.
-            bool manual=tx&&ptt!=null&&held?.Invoke(settings.GamePttKey)==true;
-            bool StillHeld()=>!manual||held!(settings.GamePttKey);
-            // A foreground loss cancels only Tx, even while waiting to acquire
-            // its capture flow or to finish the PTT tail. Never replay the old
-            // sentence after switching back; the next utterance is independent.
-            using var guarded=tx&&(gameForeground!=null||manual)?CancellationTokenSource.CreateLinkedTokenSource(ct):null;
-            var token=guarded?.Token??ct;
-            async Task WatchFocus()
+            try{return await PlayReady().ConfigureAwait(false);}
+            catch(OperationCanceledException)when(ct.IsCancellationRequested){return new(VoiceBranchState.Canceled,first);}
+            catch(Exception ex)
             {
-                if(guarded==null)return;
+                try{onBranchFailed?.Invoke(tx,ex);}catch{}
+                return new(VoiceBranchState.Failed,first,Environment.TickCount64-start);
+            }
+
+            async Task<VoiceBranchResult> PlayReady()
+            {
+                if(ct.IsCancellationRequested)return new(VoiceBranchState.Canceled);
+                if(tx&&expectedEpoch!=null&&gameEpoch?.Invoke()!=expectedEpoch)return new(VoiceBranchState.Unavailable);
+                var state=tx?GameReadiness():
+                    (selection.WantsLocal?localState():VoiceBranchState.NotSelected);
+                if(state!=VoiceBranchState.Ready)return new(state);
+                var player=tx?gamePlayer:localPlayer;
+                if(player==null)return new(VoiceBranchState.Unavailable);
+                int lostFocus=0;
+                // A user-held key belongs to the user. Never inject a second down or release it.
+                bool manual=tx&&ptt!=null&&held?.Invoke(settings.GamePttKey)==true;
+                bool StillHeld()=>!manual||held!(settings.GamePttKey);
+                // A foreground loss cancels only Tx, even while waiting to acquire
+                // its capture flow or to finish the PTT tail. Never replay the old
+                // sentence after switching back; the next utterance is independent.
+                using var guarded=tx&&(gameForeground!=null||manual)?CancellationTokenSource.CreateLinkedTokenSource(ct):null;
+                var token=guarded?.Token??ct;
+                async Task WatchFocus()
+                {
+                    if(guarded==null)return;
+                    try
+                    {
+                        while(!token.IsCancellationRequested)
+                        {
+                            if(!Foreground()){Interlocked.Exchange(ref lostFocus,1);guarded.Cancel();return;}
+                            if(!StillHeld()){guarded.Cancel();return;}
+                            await Task.Delay(20,token).ConfigureAwait(false);
+                        }
+                    }
+                    catch(OperationCanceledException)when(token.IsCancellationRequested){}
+                }
+                var watching=WatchFocus();
                 try
                 {
-                    while(!token.IsCancellationRequested)
-                    {
-                        if(!Foreground()){Interlocked.Exchange(ref lostFocus,1);guarded.Cancel();return;}
-                        if(!StillHeld()){guarded.Cancel();return;}
-                        await Task.Delay(20,token).ConfigureAwait(false);
-                    }
+                    var r=new VoicePlaybackRequest(audio,tx?SarVoicePlayer.Target:selection.LocalOutput,
+                        (tx?settings.VoiceOutputVolume:selection.LocalVolume)/100f,null,0)
+                    { RenderCompat=renderCompat,PrimaryStarted=()=>Interlocked.CompareExchange(ref first,Environment.TickCount64-start,-1),RouteEpoch=tx?expectedEpoch:null };
+                    // No lease or automatic keypress for the physical output. The
+                    // game player alone owns the lease and verifies stream continuity.
+                    await StreamingVoicePlayback.PlayCompleteAsync(player,r,tx&&!manual?ptt:null,
+                        settings.GamePttKey,tx?pttEvent:null,token).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
+                    return new(VoiceBranchState.Completed,Interlocked.Read(ref first),Environment.TickCount64-start);
                 }
-                catch(OperationCanceledException)when(token.IsCancellationRequested){}
-            }
-            var watching=WatchFocus();
-            try
-            {
-                var r=new VoicePlaybackRequest(audio,tx?SarVoicePlayer.Target:selection.LocalOutput,
-                    (tx?settings.VoiceOutputVolume:selection.LocalVolume)/100f,null,0)
-                { PrimaryStarted=()=>Interlocked.CompareExchange(ref first,Environment.TickCount64-start,-1),RouteEpoch=tx?expectedEpoch:null };
-                // No lease or automatic keypress for the physical output. The
-                // game player alone owns the lease and verifies stream continuity.
-                await StreamingVoicePlayback.PlayCompleteAsync(player,r,tx&&!manual?ptt:null,
-                    settings.GamePttKey,tx?pttEvent:null,token).ConfigureAwait(false);
-                token.ThrowIfCancellationRequested();
-                return new(VoiceBranchState.Completed,Interlocked.Read(ref first),Environment.TickCount64-start);
-            }
-            catch(OperationCanceledException)when(ct.IsCancellationRequested){return new(VoiceBranchState.Canceled,Interlocked.Read(ref first));}
-            catch(Exception)when(tx&&(Volatile.Read(ref lostFocus)!=0||!Foreground()))
-            {return new(VoiceBranchState.NotForeground,Interlocked.Read(ref first),Environment.TickCount64-start);}
-            catch(OperationCanceledException)when(manual&&token.IsCancellationRequested)
-            {return new(VoiceBranchState.Canceled,Interlocked.Read(ref first));}
-            catch(TimeoutException)when(tx){return new(VoiceBranchState.Waiting,Interlocked.Read(ref first),Environment.TickCount64-start);}
-            catch
-            {
-                // A failed or invalidated Tx (including its own cancellation)
-                // is not a cancellation of the utterance's physical branch.
-                return new(VoiceBranchState.Failed,Interlocked.Read(ref first),Environment.TickCount64-start);
-            }
-            finally
-            {
-                if(guarded!=null){guarded.Cancel();await watching.ConfigureAwait(false);}
+                catch(OperationCanceledException)when(ct.IsCancellationRequested){return new(VoiceBranchState.Canceled,Interlocked.Read(ref first));}
+                catch(Exception)when(tx&&(Volatile.Read(ref lostFocus)!=0||!Foreground()))
+                {return new(VoiceBranchState.NotForeground,Interlocked.Read(ref first),Environment.TickCount64-start);}
+                catch(OperationCanceledException)when(manual&&token.IsCancellationRequested)
+                {return new(VoiceBranchState.Canceled,Interlocked.Read(ref first));}
+                catch(TimeoutException)when(tx){return new(VoiceBranchState.Waiting,Interlocked.Read(ref first),Environment.TickCount64-start);}
+                finally
+                {
+                    if(guarded!=null){guarded.Cancel();await watching.ConfigureAwait(false);}
+                }
             }
         }
     }

@@ -6,6 +6,43 @@ namespace Wayu.Tests;
 
 public class SarPersistentTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BranchFailuresStayIndependentEvenWhenLoggingThrows(bool both)
+    {
+        var mode=new AudioSelections(new(GameDeviceKind.SarRx),new(GameDeviceKind.SarTx),"mic","ear",
+            EnglishDeliveryTarget.Both,"ear",60);
+        var error=new NAudio.CoreAudioApi.CoreAudioException(unchecked((int)0x80070057));
+        error.Data["renderStage"]="render_init";
+        var delivery=new VoiceDelivery(mode,new MockPlayer(_=>throw error),new MockPlayer(_=>{}),
+            ()=>VoiceBranchState.Ready,()=>both?throw new InvalidOperationException():VoiceBranchState.Ready,null,new());
+        var failures=new System.Collections.Concurrent.ConcurrentDictionary<bool,Exception>();
+        var result=await delivery.PlayAsync(new([.1f,.2f],24000),null,default,onBranchFailed:(tx,ex)=>{
+            failures[tx]=ex;throw new InvalidOperationException();
+        });
+        Assert.Equal(VoiceBranchState.Failed,result.Local.State);
+        Assert.Equal(both?VoiceBranchState.Failed:VoiceBranchState.Completed,result.Game.State);
+        Assert.Same(error,failures[false]);
+        Assert.Equal("render_init",failures[false].Data["renderStage"]);
+        Assert.Equal(both,failures.ContainsKey(true));
+    }
+
+    [Fact]
+    public async Task FocusLossAndCancellationDoNotReportBranchFailures()
+    {
+        var mode=new AudioSelections(new(GameDeviceKind.SarRx),new(GameDeviceKind.SarTx),"mic","ear",
+            EnglishDeliveryTarget.Both,"ear",60);
+        var delivery=new VoiceDelivery(mode,new MockPlayer(_=>{}),new MockPlayer(_=>{}),
+            ()=>VoiceBranchState.Ready,()=>VoiceBranchState.Ready,null,new(),()=>false);
+        int failures=0;
+        Task<VoiceDeliveryResult> Play(CancellationToken ct)=>delivery.PlayAsync(new([.1f,.2f],24000),null,ct,
+            onBranchFailed:(_,_)=>Interlocked.Increment(ref failures));
+        Assert.Equal(VoiceBranchState.NotForeground,(await Play(default)).Game.State);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>Play(new CancellationToken(true)));
+        Assert.Equal(0,failures);
+    }
+
     [Fact]
     public async Task DetachedAndDisconnectedClientsCanReconnectToSameBackgroundServer()
     {

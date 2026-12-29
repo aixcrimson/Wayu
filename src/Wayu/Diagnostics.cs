@@ -183,7 +183,7 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
             "voiceId" => VoiceTtsCatalog.IsKnownVoice(value.ToString()),
             "ttsBackend" => VoiceTtsBackends.Supported(value.ToString()),
             "ttsModel" => VoiceTtsCatalog.IsKnownCloudModel(value.ToString()) || value is "kitten-en-v1",
-            "stage" => value is "tts" or "tts_play" or "queue" or "asr" or "language" or "missing_key" or "translation" or "clipboard" or "dispatch"
+            "stage" => value is "render_init" or "render_compat" or "render_device" or "render_mix" or "render_play" or "tts" or "tts_play" or "queue" or "asr" or "language" or "missing_key" or "translation" or "clipboard" or "dispatch"
                 or "prepare" or "end_to_end" or "recognize" or "parse" or "review" or "align" or "join"
                 or "queue_worker" or "queue_asr" or "queue_translation" or "cancel_exit"
                 or "queue_cache" or "queue_cloud" or "queue_join",

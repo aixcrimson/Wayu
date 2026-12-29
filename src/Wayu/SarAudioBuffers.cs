@@ -81,7 +81,7 @@ internal sealed class SarSpeechResampler
     }
 }
 
-// WASAPI callback uses its independent clock. Target 40ms, ±300ppm small
+// WASAPI callback uses its independent clock. Target 40ms (80ms polling), ±300ppm small
 // water-level correction, and bounded startup / underflow refill; never
 // consume the queue from the producer thread. No audio sample is persisted.
 internal sealed class SarMonitorSamples : ISampleProvider
@@ -89,6 +89,9 @@ internal sealed class SarMonitorSamples : ISampleProvider
     readonly SarRxQueue rx;
     readonly int channels,rate;
     readonly short[] pair=new short[4];
+    const int MaxTarget=9600;
+    int targetFrames=1920;
+    internal void SetTargetFrames(int frames)=>Volatile.Write(ref targetFrames,frames);
     int initial,underflows;
     double fraction;
     bool ready;
@@ -110,16 +113,18 @@ internal sealed class SarMonitorSamples : ISampleProvider
     {
         int frames=buffer.Length/channels;buffer.Clear();
         long now=currentGeneration();
-        if(generation!=now){rx.Discard();generation=now;ready=false;initial=0;fraction=0;}
+        if(generation!=now){rx.Discard();generation=now;ready=false;initial=0;fraction=0;CorrectionPpm=0;}
+        int needed=(int)Math.Ceiling(frames*48000d/rate)+2;
+        int target=Math.Clamp(Volatile.Read(ref targetFrames),1920,MaxTarget);
         if(!ready)
         {
             // A large WASAPI callback must be able to consume a complete block.
-            int needed=(int)Math.Ceiling(frames*48000d/rate)+2;
-            if(rx.Depth<Math.Max(1920,needed+240))return frames*channels;
+            if(rx.Depth<Math.Min(MaxTarget,Math.Max(target,needed+480)))return frames*channels;
             if(rx.Read(pair,2)!=2)return frames*channels;
             ready=true;initial=2;fraction=0;
         }
-        CorrectionPpm=Math.Clamp((rx.Depth-1920)*.8,-300,300);
+        int steadyTarget=Math.Min(MaxTarget,Math.Max(target,Math.Min(4800,needed)+480));
+        CorrectionPpm=Math.Clamp((rx.Depth-steadyTarget)*.8,-300,300);
         double step=48000d/rate*(1+CorrectionPpm/1_000_000);
         for(int i=0;i<frames;i++)
         {

@@ -8,6 +8,19 @@ namespace Wayu.Tests;
 
 public sealed class DiagnosticTests : IDisposable
 {
+    [Fact]
+    public void RenderDiagnosticsAcceptOnlyKnownStages()
+    {
+        void Check(string code,string fields)=>Assert.Equal(code,LogEntry.Create("test",1,"WARN",code,fields).Code);
+        Check("sar.monitor_failed","hr=0x80070057");
+        Check("sar.monitor_compat","enabled=True");
+        Check("tts.render_compat","enabled=True");
+        foreach(string code in new[]{"tts.local_failed","tts.game_failed","tts.preview_failed"})
+            foreach(string stage in new[]{"render_device","render_mix","render_init","render_compat","render_play","tts_play"})
+                Check(code,$"type=CoreAudioException hr=0x80070057 stage={stage}");
+        Assert.Equal("log.invalid",LogEntry.Create("test",1,"WARN","tts.local_failed","stage=unknown").Code);
+    }
+
     [Theory]
     [InlineData("local=-1")]
     [InlineData("local=1.2")]

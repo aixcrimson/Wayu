@@ -5,6 +5,87 @@ namespace Wayu.Tests;
 
 public sealed class SarRoutingTests
 {
+    [Theory]
+    [InlineData(48000,10)]
+    [InlineData(44100,50)]
+    [InlineData(48000,50)]
+    [InlineData(96000,50)]
+    public void MonitorWaterLevelRemainsStable(int rate,int ms)
+    {
+        var queue=new SarRxQueue(19200);
+        long generation=0;
+        var samples=new SarMonitorSamples(queue,rate,1,()=>generation);
+        int target=ms==50?3840:1920;
+        if(ms==50)
+        {
+            samples.SetTargetFrames(target);
+            samples.Read(new float[rate/10]);
+        }
+        var block=new float[rate*ms/1000];
+        short[] packet=Enumerable.Repeat((short)8192,240).ToArray();
+        for(int i=0;i<target/240;i++)queue.Write(packet,240,1);
+        for(int i=0;i<60000/ms;i++)
+        {
+            samples.Read(block);
+            Assert.True(block[0]>0&&block[^1]>0);
+            for(int j=0;j<ms/5;j++)queue.Write(packet,240,1);
+        }
+        Assert.Equal(0,samples.Underflows);
+        Assert.Equal(0,queue.Lost);
+        Assert.InRange(queue.Depth,target-10,target+10);
+        queue.Write(packet,240,1);
+        samples.Read(block);
+        Assert.True(samples.CorrectionPpm>0);
+        generation++;
+        samples.Read(block);
+        Assert.Equal(0,samples.CorrectionPpm);
+        Assert.Equal(0,queue.Depth);
+        Assert.All(block,x=>Assert.Equal(0,x));
+    }
+
+    [Fact]
+    public void OversizedMonitorReadStillStarts()
+    {
+        var queue=new SarRxQueue(19200);
+        var samples=new SarMonitorSamples(queue,48000,1,()=>0);
+        queue.Write(Enumerable.Repeat((short)1000,9600).ToArray(),9600,1);
+        float[] block=new float[24000];
+        samples.Read(block);
+        Assert.True(block[0]>0);
+    }
+
+    [Fact]
+    public void MonitorRejectsStaleResultsAndKeepsPlaybackError()
+    {
+        var state=new SarAudioHost.MonitorState();
+        state.Publish(0,0,true);
+        state.Change();
+        Assert.False(state.Compat);
+        Assert.Equal(0,state.Error);
+        var error=new NAudio.CoreAudioApi.CoreAudioException(unchecked((int)0x88890004));
+        Assert.Same(error,SarAudioHost.StopError(error));
+        Assert.IsType<System.IO.IOException>(SarAudioHost.StopError(null));
+        Assert.True(state.Publish(1,error.HResult,false));
+        Assert.False(state.Publish(0,0,true));
+        Assert.Equal(error.HResult,state.Error);
+        Assert.True(state.Publish(1,0,true));
+        Assert.False(state.Publish(0,error.HResult,false));
+        Assert.True(state.Compat);
+        Assert.Equal(0,state.Error);
+        Assert.Equal(2,SarAudioHost.UnderflowDelta(2,9));
+        Assert.Equal(3,SarAudioHost.UnderflowDelta(8,5));
+    }
+
+    [Fact]
+    public void MonitorStatusReadsLegacyJsonAndRoundTrips()
+    {
+        var old=JsonSerializer.Deserialize<SarHostStatus>("{}")!;
+        Assert.False(old.MonitorCompat);
+        Assert.Equal(0,old.MonitorError);
+        var next=old with{MonitorCompat=true,MonitorError=-1};
+        Assert.Equal(next,JsonSerializer.Deserialize<SarHostStatus>(JsonSerializer.Serialize(next)));
+    }
+
     [Fact]
     public void LegacyFieldsAreNotRoutingIntent()
     {

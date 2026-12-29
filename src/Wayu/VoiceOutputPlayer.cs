@@ -90,6 +90,7 @@ internal readonly record struct VoicePlaybackRequest(
     internal StreamingVoiceBuffer? Stream { get; init; }
     internal Func<CancellationToken,Task<IAsyncDisposable>>? StartPrimary { get; init; }
     internal Action<IAsyncDisposable>? EndPrimary { get; init; }
+    internal Action? RenderCompat { get; init; }
     internal Action? PrimaryStarted { get; init; } internal string? RouteEpoch { get; init; }
 }
 
@@ -212,41 +213,53 @@ internal sealed class VoiceOutputPlayer(Func<VoicePlaybackRequest, string, float
     static async Task PlaySingleDeviceAsync(VoicePlaybackRequest request, string id, float gain, bool monitor, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        using var devices = new MMDeviceEnumerator();
-        using var endpoint = devices.GetDevice(id);
-        if (!SarWindowsIdentity.Physical(endpoint, DataFlow.Render))
-            throw new InvalidOperationException();
-        using var client = endpoint.CreateAudioClient();
-        var mix = client.MixFormat;
-        var audio = request.Audio;
-        var reader=request.Stream?.Reader(gain,monitor,ct,requireStart:true);
-        ISampleProvider pipeline = reader is null ? new CancelFadeSampleProvider(audio.Samples, audio.SampleRate, gain, ct) : reader;
-        int sampleRate=request.Stream==null?audio.SampleRate:VoiceTtsCatalog.SampleRate;
-        if (sampleRate != mix.SampleRate) pipeline = new WdlResamplingSampleProvider(pipeline, mix.SampleRate);
-        var source = new SampleToWaveProvider(AdaptChannels(pipeline, mix.Channels));
-        await using var player = new WasapiPlayerBuilder().WithDevice(endpoint).WithSharedMode()
-            .WithEventSync().WithLatency(30).Build();
-        var stopped = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        player.PlaybackStopped += (_, args) => stopped.TrySetResult(args.Exception);
-        player.Init(source);
-        ct.ThrowIfCancellationRequested();
-        await WithPrimaryLeaseAsync(request,monitor,ct,async()=>
+        string stage="render_device";
+        try
         {
-            player.Play();
-            try
+            using var devices = new MMDeviceEnumerator();
+            using var endpoint = RenderSetup.Endpoint(devices,id);
+            if (!SarWindowsIdentity.Physical(endpoint, DataFlow.Render))
+                throw new InvalidOperationException();
+            stage="render_mix";
+            using var client = endpoint.CreateAudioClient();
+            var mix = client.MixFormat;
+            var audio = request.Audio;
+            var reader=request.Stream?.Reader(gain,monitor,ct,requireStart:true);
+            ISampleProvider pipeline = reader is null ? new CancelFadeSampleProvider(audio.Samples, audio.SampleRate, gain, ct) : reader;
+            int sampleRate=request.Stream==null?audio.SampleRate:VoiceTtsCatalog.SampleRate;
+            if (sampleRate != mix.SampleRate) pipeline = new WdlResamplingSampleProvider(pipeline, mix.SampleRate);
+            var source = new SampleToWaveProvider(AdaptChannels(pipeline, mix.Channels));
+            stage="render_init";
+            await using var player = RenderSetup.Open(endpoint,mix,source,ct,out bool compat);
+            var stopped = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            player.PlaybackStopped += (_, args) => stopped.TrySetResult(args.Exception);
+
+            ct.ThrowIfCancellationRequested();
+            await WithPrimaryLeaseAsync(request,monitor,ct,async()=>
             {
-                if(request.Stream!=null && await Task.WhenAny(stopped.Task,request.Stream.Terminal).WaitAsync(TimeSpan.FromSeconds(19),ct).ConfigureAwait(false)==request.Stream.Terminal)
-                    ct.ThrowIfCancellationRequested();
-                var error=await stopped.Task.WaitAsync(TimeSpan.FromMilliseconds(request.Stream==null?audio.DurationMs+4000:(reader?.RemainingMs??0)+4000),ct).ConfigureAwait(false);
-                if(error!=null)throw error;
-                if(reader?.Failed==true)throw new HubException("音频缓冲欠载。",reason:"tts_underrun");
-                if(reader!=null&&!reader.Finished)throw new HubException("设备未播放完整音频。",reason:"invalid_response");
-            }
-            catch(OperationCanceledException)when(ct.IsCancellationRequested)
-            {
-                if(await Task.WhenAny(stopped.Task,Task.Delay(25))!=stopped.Task)player.Stop();
-                throw;
-            }
-        }).ConfigureAwait(false);
+                stage="render_play";
+                player.Play();
+                try
+                {
+                    if(request.Stream!=null && await Task.WhenAny(stopped.Task,request.Stream.Terminal).WaitAsync(TimeSpan.FromSeconds(19),ct).ConfigureAwait(false)==request.Stream.Terminal)
+                        ct.ThrowIfCancellationRequested();
+                    var error=await stopped.Task.WaitAsync(TimeSpan.FromMilliseconds(request.Stream==null?audio.DurationMs+4000:(reader?.RemainingMs??0)+4000),ct).ConfigureAwait(false);
+                    if(error!=null)throw error;
+                    if(reader?.Failed==true)throw new HubException("音频缓冲欠载。",reason:"tts_underrun");
+                    if(reader!=null&&!reader.Finished)throw new HubException("设备未播放完整音频。",reason:"invalid_response");
+                }
+                catch(OperationCanceledException)when(ct.IsCancellationRequested)
+                {
+                    if(await Task.WhenAny(stopped.Task,Task.Delay(25))!=stopped.Task)player.Stop();
+                    throw;
+                }
+            }).ConfigureAwait(false);
+            if(compat)request.RenderCompat?.Invoke();
+        }
+        catch(CoreAudioException error)
+        {
+            error.Data["renderStage"] ??= stage;
+            throw;
+        }
     }
 }

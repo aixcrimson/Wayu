@@ -25,7 +25,7 @@ internal sealed record SarHostStatus(bool Healthy, bool CanReceive,bool CanSend,
     bool ListenMuted,bool TxMuted,bool MicFaulted,AudioRouting? Route,string? Rx,string? Tx,
     long RxFrames,long Skipped,long MonitorDrops,int MonitorUnderflows,long SpeechDrops,
     bool Background,bool Faulted=false,int RxPeak=0,int ListenPeak=0,int SpeechPeak=0,long Generation=0,long MicFrames=0,long MicReports=0,int MicPeak=0,long MicLastMs=0,long MicErrors=0,
-    bool RxDefaultConflict=false,bool TxDefaultConflict=false);
+    bool RxDefaultConflict=false,bool TxDefaultConflict=false,int MonitorError=0,bool MonitorCompat=false);
 internal sealed record SarRequest(string Op)
 {
     public int Protocol {get;init;}=SarIpc.Protocol;

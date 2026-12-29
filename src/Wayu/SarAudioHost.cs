@@ -14,7 +14,20 @@ internal sealed class SarAudioHost : IDisposable
     readonly SarControl control;
     volatile AudioRouting route;
     readonly CancellationTokenSource lifetime=new();
-    int monitorRevision;
+    readonly object monitorLock=new();
+    readonly MonitorState monitorState=new();
+    internal sealed class MonitorState
+    {
+        internal volatile int Revision,Error;
+        internal volatile bool Compat;
+        internal void Change(){Revision++;Error=0;Compat=false;}
+        internal bool Publish(int revision,int error,bool compat)
+        {
+            if(revision!=Revision)return false;
+            Error=error;Compat=compat;
+            return true;
+        }
+    }
     int monitorFault;
     readonly SarRxQueue monitorQueue=new(19200), speechQueue=new(19200);
     readonly TaskCompletionSource ready=new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -86,14 +99,20 @@ internal sealed class SarAudioHost : IDisposable
     internal bool HasTx=>send;
     internal void ChangeMonitor(string id)
     {
-        if(id==route.PhysicalPlayback)return;
-        if(!SarWire.ValidDeviceId(id))throw new ArgumentException("Invalid monitor.");
-        monitorReady=false;
-        route=route with{PhysicalPlayback=id};
-        watch.SetMonitor(id);
-        Interlocked.Increment(ref monitorRevision);
-        Interlocked.Increment(ref monitorGeneration);
-        Interlocked.Increment(ref rxGeneration);
+        lock(monitorLock)
+        {
+            if(id==route.PhysicalPlayback)return;
+            if(!SarWire.ValidDeviceId(id))throw new ArgumentException("Invalid monitor.");
+            monitorReady=false;
+            route=route with{PhysicalPlayback=id};
+            monitorState.Change();
+            monitorSamples=null;
+            ListenMuted=false;
+            Interlocked.Exchange(ref monitorFault,0);
+            Interlocked.Increment(ref monitorGeneration);
+            Interlocked.Increment(ref rxGeneration);
+            watch.SetMonitor(id);
+        }
     }
     bool MicReady()=>TxFlowReady&&!TxMuted&&!SpeechReserved&&Environment.TickCount64>=Interlocked.Read(ref muteUntil)&&disconnected?.Invoke()!=true&&translating?.Invoke()!=true;
     int reserved;
@@ -147,6 +166,8 @@ internal sealed class SarAudioHost : IDisposable
     internal long RxGeneration=>Interlocked.Read(ref rxGeneration);
     internal long Skipped=>Interlocked.Read(ref skipped);
     internal long RxFrames=>Interlocked.Read(ref rxFrames);
+    internal int MonitorError=>monitorState.Error;
+    internal bool MonitorCompat=>monitorState.Compat;
     internal long MonitorDrops=>monitorQueue.Lost;
     internal int MonitorUnderflows=>monitorSamples?.Underflows??0;
     internal int MonitorDepth=>monitorQueue.Depth;
@@ -203,58 +224,102 @@ internal sealed class SarAudioHost : IDisposable
     {
         while(!lifetime.IsCancellationRequested)
         {
-            var id=route.PhysicalPlayback;
-            int revision=Volatile.Read(ref monitorRevision);
-            watch.SetMonitor(id);
+            string id;
+            int revision;
+            lock(monitorLock)
+            {
+                id=route.PhysicalPlayback;
+                revision=monitorState.Revision;
+                watch.SetMonitor(id);
+            }
             try
             {
                 using var e=new MMDeviceEnumerator();
-                using var endpoint=e.GetDevice(id);
+                using var endpoint=RenderSetup.Endpoint(e,id);
                 if(!SarWindowsIdentity.Physical(endpoint,DataFlow.Render))throw new IOException("Physical endpoint unavailable.");
                 using var client=endpoint.CreateAudioClient();
                 var mix=client.MixFormat;
                 var samples=new SarMonitorSamples(monitorQueue,mix.SampleRate,mix.Channels,()=>Interlocked.Read(ref monitorGeneration));
-                monitorSamples=samples;
-                await using var player=new WasapiPlayerBuilder().WithDevice(endpoint).WithSharedMode().WithEventSync().WithLatency(30).Build();
+                await using var player=RenderSetup.Open(endpoint,mix,new SampleToWaveProvider(samples),lifetime.Token,out bool compat);
+                samples.SetTargetFrames(compat?3840:1920);
                 var stopped=new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
                 player.PlaybackStopped+=(_,a)=>stopped.TrySetResult(a.Exception);
-                player.Init(new SampleToWaveProvider(samples));
+
                 lifetime.Token.ThrowIfCancellationRequested();
-                if(revision!=Volatile.Read(ref monitorRevision))continue;
-                Interlocked.Increment(ref monitorGeneration);
-                player.Play();monitorReady=true;Interlocked.Exchange(ref monitorFault,0);
-                ready.TrySetResult();
-                while(!lifetime.IsCancellationRequested&&revision==Volatile.Read(ref monitorRevision)&&!watch.MonitorRevoked&&
+                if(revision!=monitorState.Revision)continue;
+                player.Play();
+                if(stopped.Task.IsCompleted)throw StopError(await stopped.Task.ConfigureAwait(false));
+                lock(monitorLock)
+                {
+                    if(lifetime.IsCancellationRequested||!monitorState.Publish(revision,0,compat))continue;
+                    monitorSamples=samples;
+                    Interlocked.Exchange(ref monitorFault,0);
+                    monitorReady=true;
+                    ready.TrySetResult();
+                }
+                while(!lifetime.IsCancellationRequested&&revision==monitorState.Revision&&!watch.MonitorRevoked&&
                     Volatile.Read(ref monitorFault)==0&&!stopped.Task.IsCompleted)
                     await Task.Delay(50,lifetime.Token).ConfigureAwait(false);
-                if(stopped.Task.IsCompleted&&!lifetime.IsCancellationRequested)throw new IOException("Physical playback stopped.");
+                if(stopped.Task.IsCompleted&&!lifetime.IsCancellationRequested)throw StopError(await stopped.Task.ConfigureAwait(false));
             }
             catch(OperationCanceledException)when(lifetime.IsCancellationRequested){}
-            catch{RevokeMonitor();ready.TrySetResult();}
-            finally{monitorReady=false;Interlocked.Increment(ref monitorGeneration);monitorQueue.Discard();}
-            if(!lifetime.IsCancellationRequested&&revision==Volatile.Read(ref monitorRevision))
+            catch(Exception ex)
+            {
+                lock(monitorLock)
+                    if(!lifetime.IsCancellationRequested&&monitorState.Publish(revision,ex.HResult,false))
+                    {RevokeMonitor();ready.TrySetResult();}
+            }
+            finally
+            {
+                lock(monitorLock)
+                    if(revision==monitorState.Revision||lifetime.IsCancellationRequested)
+                    {
+                        monitorReady=false;monitorState.Compat=false;
+                        Interlocked.Increment(ref monitorGeneration);
+                        monitorQueue.Discard();
+                    }
+            }
+            if(!lifetime.IsCancellationRequested&&revision==monitorState.Revision)
                 try{await Task.Delay(1000,lifetime.Token).ConfigureAwait(false);}catch(OperationCanceledException){}
         }
         ready.TrySetResult();
     }
+    internal static Exception StopError(Exception? error)=>error??new IOException("Physical playback stopped.");
+    internal static int UnderflowDelta(int current,int previous)=>current>=previous?current-previous:current;
+
     async Task SuperviseAsync()
     {
         try
         {
             using var e=new MMDeviceEnumerator();
-            long drops=MonitorDrops;int under=MonitorUnderflows,bad=0;int check=0;
+            long drops=MonitorDrops;
+            int under=MonitorUnderflows,bad=0,check=0;
+            var observed=monitorSamples;
             while(!lifetime.IsCancellationRequested)
             {
-                if(receive&&watch.MonitorRevoked)RevokeMonitor();
+                lock(monitorLock)if(receive&&watch.MonitorRevoked)RevokeMonitor();
                 if(++check>=4)
                 {
                     check=0;
+                    int revision=monitorState.Revision;
+                    var samples=monitorSamples;
                     RxMuted=receive&&Muted(e,Endpoints.Rx);
-                    ListenMuted=receive&&Muted(e,route.PhysicalPlayback);
+                    bool muted=receive&&Muted(e,route.PhysicalPlayback);
                     TxMuted=send&&Muted(e,Endpoints.Tx);
-                    long lost=MonitorDrops-drops;int underrun=MonitorUnderflows-under;
-                    drops=MonitorDrops;under=MonitorUnderflows;
-                    if(rxActive&&(lost>4800||underrun>=4)){if(++bad>=3)RevokeMonitor();}else bad=0;
+                    long total=MonitorDrops;
+                    int current=samples?.Underflows??0;
+                    if(samples!=observed){bad=0;under=0;drops=total;observed=samples;}
+                    int underrun=UnderflowDelta(current,under);
+                    bad=rxActive&&(total-drops>4800||underrun>=4)?bad+1:0;
+                    drops=total;under=current;
+                    lock(monitorLock)
+                    {
+                        if(revision==monitorState.Revision&&samples==monitorSamples)
+                        {
+                            ListenMuted=muted;
+                            if(bad>=3&&monitorReady)RevokeMonitor();
+                        }
+                    }
                 }
                 watch.RefreshDefaults(e);
                 if(watch.Revoked)
@@ -510,5 +575,84 @@ internal sealed class SarAudioHost : IDisposable
                 }
             }
         }
+    }
+}
+
+// Shared by preview, local delivery and the out-of-process teammate monitor.
+// Retry only before Play: a streaming reader must never be consumed twice.
+internal static class RenderSetup
+{
+    internal static bool Retryable(int hr) => (uint)hr is 0x80070057 or 0x88890008 or 0x88890018 or 0x88890019;
+
+    internal static T Initialize<T>(IWaveProvider source, WaveFormat mix, Func<bool,T> build,
+        Action<T,IWaveProvider> init, CancellationToken ct, out bool compat) where T:class,IDisposable
+    {
+        var native=NativeFloat(source,mix);
+        for(int step=0;;step++)
+        {
+            if(step==1&&ReferenceEquals(source,native))continue;
+            ct.ThrowIfCancellationRequested();
+            compat=step==2;
+            T? player=null;
+            try
+            {
+                player=build(compat);
+                init(player,step==1?source:native);
+                return player;
+            }
+            catch(Exception error)
+            {
+                error.Data["renderStage"]=compat?"render_compat":"render_init";
+                try{player?.Dispose();}catch{}
+                if(compat||error is not CoreAudioException||!Retryable(error.HResult))throw;
+            }
+        }
+    }
+
+    internal static MMDevice Endpoint(MMDeviceEnumerator devices,string id)
+    {
+        try { return devices.GetDevice(id); }
+        catch(CoreAudioException ex) when ((uint)ex.HResult == 0x80070057)
+        {
+            using var collection=devices.EnumerateAudioEndPoints(DataFlow.Render,DeviceState.Active);
+            foreach(var device in collection)
+            {
+                bool match=false;
+                try
+                {
+                    match=string.Equals(device.ID,id,StringComparison.OrdinalIgnoreCase);
+                    if(match)return device;
+                }
+                catch(Exception) { /* An unrelated endpoint may have disconnected. */ }
+                finally { if(!match)device.Dispose(); }
+            }
+            throw;
+        }
+    }
+
+    // Keep the engine's channel mask only when the byte layout really is float32.
+    internal static IWaveProvider NativeFloat(IWaveProvider source,WaveFormat mix)
+    {
+        if(mix is WaveFormatExtensible ext && ext.SubFormat==new Guid("00000003-0000-0010-8000-00aa00389b71")
+            && mix.BitsPerSample==32 && mix.BlockAlign==4*mix.Channels
+            && source.WaveFormat.Encoding==WaveFormatEncoding.IeeeFloat && source.WaveFormat.BitsPerSample==32
+            && source.WaveFormat.BlockAlign==4*source.WaveFormat.Channels
+            && mix.SampleRate==source.WaveFormat.SampleRate && mix.Channels==source.WaveFormat.Channels)
+            return new NativeProvider(source,mix);
+        return source;
+    }
+
+    sealed class NativeProvider(IWaveProvider source,WaveFormat mix):IWaveProvider
+    {
+        public WaveFormat WaveFormat=>mix;
+        public int Read(Span<byte> buffer)=>source.Read(buffer);
+    }
+
+    internal static WasapiPlayer Open(MMDevice endpoint,WaveFormat mix,IWaveProvider source,CancellationToken ct,out bool compat)
+    {
+        return Initialize(source,mix,polling=>{
+            var builder=new WasapiPlayerBuilder().WithDevice(endpoint).WithSharedMode();
+            return (polling?builder.WithPollingSync().WithLatency(100):builder.WithEventSync().WithLatency(30)).Build();
+        },(player,input)=>player.Init(input),ct,out compat);
     }
 }

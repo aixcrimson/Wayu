@@ -121,7 +121,7 @@ internal sealed class AudioServer(string? fixture)
             h?.Route,h?.Endpoints.Rx,h?.Endpoints.Tx,h?.RxFrames??0,h?.Skipped??0,h?.MonitorDrops??0,
             h?.MonitorUnderflows??0,h?.SpeechDrops??0,intent?.Background==true,blocked,
             h?.TakeRxPeak()??0,h?.TakeListenPeak()??0,h?.TakeSpeechPeak()??0,generation,h?.MicFrames??0,h?.MicReports??0,h?.MicPeak??0,h?.MicLastMs??0,h?.MicErrors??0,
-            h?.RxDefaultConflict==true,h?.TxDefaultConflict==true);
+            h?.RxDefaultConflict==true,h?.TxDefaultConflict==true,h?.MonitorError??0,h?.MonitorCompat==true);
     }
     async Task Session(NamedPipeServerStream pipe,CancellationToken ct)
     {

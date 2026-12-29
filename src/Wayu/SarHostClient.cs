@@ -43,6 +43,7 @@ internal sealed class SarHostClient : IDisposable
     internal SarBoundEndpoints Endpoints=>new(state.Rx,state.Tx);
     internal long RxFrames=>state.RxFrames;
     internal long Skipped=>state.Skipped;
+    internal SarHostStatus Status=>state;
     internal long MonitorDrops=>state.MonitorDrops;
     internal int MonitorUnderflows=>state.MonitorUnderflows;
     internal long SpeechDrops=>state.SpeechDrops;

@@ -387,7 +387,7 @@ public partial class MainWindow
                     {
                         var request=new VoicePlaybackRequest(default,o.VoiceOutputDevice,o.VoiceOutputVolume/100f,
                             o.VoiceOutputMonitor?AudioChoice.ResolveMonitorDevice(o.TeamListenOutput,voiceDevices)?.Id:null,
-                            o.VoiceOutputMonitorVolume/100f);
+                            o.VoiceOutputMonitorVolume/100f){RenderCompat=()=>appLog.Debug("tts.render_compat","enabled=True")};
                         await StreamingVoicePlayback.PlayAsync((IStreamingSpeechSynthesizer)tts,(IStreamingVoiceOutputPlayer)player,
                             request,key,voiceCache,null,0,null,ct,m=>appLog.Info("tts.stream",m.Fields));
                         return;
@@ -398,14 +398,14 @@ public partial class MainWindow
                     voiceCache.Put(key, audio);
                 }
                 await player.PlayAsync(new(audio, o.VoiceOutputDevice, previewGain,
-                    o.VoiceOutputMonitor ? AudioChoice.ResolveMonitorDevice(o.TeamListenOutput, voiceDevices)?.Id : null, o.VoiceOutputMonitorVolume / 100f), ct);
+                    o.VoiceOutputMonitor ? AudioChoice.ResolveMonitorDevice(o.TeamListenOutput, voiceDevices)?.Id : null, o.VoiceOutputMonitorVolume / 100f){RenderCompat=()=>appLog.Debug("tts.render_compat","enabled=True")}, ct);
             }, ct);
             Feedback.Text = "试听完成。";
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { Feedback.Text = "已停止试听。"; }
         catch (Exception ex)
         {
-            appLog.Error("tts.preview_failed", ex);
+            appLog.Error("tts.preview_failed", ex, ex.Data["renderStage"] is string stage ? $"stage={stage}" : "");
             Feedback.Text = settings.VoiceOutputBackend==VoiceTtsBackends.Tencent ?
                 ExternalCloudTtsSynthesizer.TokenHubUserFailure(ex)??"试听失败，请检查合成配置和输出设备。" :
                 "试听失败，请检查合成配置和输出设备。";

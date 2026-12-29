@@ -5,6 +5,8 @@ namespace Wayu;
 
 public partial class MainWindow
 {
+    internal static string TeamStartNotice(int error,bool blocked)=>error!=0?MonitorFailure:
+        blocked?"所选功能均未就绪，请配置设备。":"队友语音待配置";
     readonly StartupConnections connections = new();
     internal Func<LiveSession, LiveSession.PreparedInputs> PrepareSession { get; init; } = session => session.PrepareInputs();
     internal Func<LiveSession, LiveSession.PreparedInputs, CancellationToken, Task> RunSession { get; init; } =
@@ -184,12 +186,13 @@ public partial class MainWindow
                 var selection=Applied(config);
                 var micProblem=config.NeedsMicrophone?await Task.Run(()=>MicProblem(config),ct).WaitAsync(ct):null;
                 var effective=selection.EnabledInputs(config,ReceiveReady(config),micProblem==null);
-                if(config.TeamVoiceEnabled&&!effective.Team)notice="队友语音待配置";
+                int monitorError=config.TeamVoiceEnabled&&!effective.Team?ActiveMonitorError(config):0;
+                if(config.TeamVoiceEnabled&&!effective.Team)notice=TeamStartNotice(monitorError,false);
                 if(config.NeedsMicrophone&&!effective.Mic)notice+=(notice.Length==0?"":" · ")+(micProblem??"本人麦克风待配置");
                 config.TeamVoiceEnabled=effective.Team;
                 config.DictationEnabled=effective.Mic;
                 if(!config.ReadsChat&&!config.TeamVoiceEnabled&&!config.NeedsMicrophone)
-                {BlockStart(log,"reason=voice_route",NavSettings,"所选功能均未就绪，请配置设备。",AudioCard);return;}
+                {BlockStart(log,"reason=voice_route",NavSettings,TeamStartNotice(monitorError,true),AudioCard);return;}
                 if(config.CanVoiceOutput)
                 {
                     await CheckVoiceOutputAsync(ct);

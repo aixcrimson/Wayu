@@ -5,6 +5,31 @@ namespace Wayu.Tests;
 
 public partial class WindowsTests
 {
+    [Fact]
+    public void TeamOnlyStartIgnoresPreviousMonitorFailure()
+    {
+        var route=new AudioRouting{Mode=SarRouteMode.ReceiveOnly,PhysicalPlayback="ear"};
+        var config=new Options{TeamVoiceEnabled=true,TextEnabled=false,DictationEnabled=false,
+            TeamListenOutput="ear",AudioRouting=route};
+        var status=System.Text.Json.JsonSerializer.Deserialize<SarHostStatus>("{}")! with
+            {Healthy=true,Route=route,MonitorError=unchecked((int)0x80070057)};
+        int error=MainWindow.MatchingMonitor(config,status)?.MonitorError??0;
+        Assert.Equal("收听设备播放失败，请检查语音收听",MainWindow.TeamStartNotice(error,true));
+        Assert.Null(MainWindow.MatchingMonitor(config,status with{Healthy=false}));
+        Assert.Null(MainWindow.MatchingMonitor(config,status with{Route=route with{PhysicalPlayback="old"}}));
+        config.TeamListenOutput="new";
+        Assert.Null(MainWindow.MatchingMonitor(config,status));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TeamPlaybackFailureExplainsBlockedOrPartialStart(bool blocked)
+    {
+        Assert.Equal("收听设备播放失败，请检查语音收听",MainWindow.TeamStartNotice(unchecked((int)0x80070057),blocked));
+        Assert.DoesNotContain("播放失败",MainWindow.TeamStartNotice(0,blocked));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

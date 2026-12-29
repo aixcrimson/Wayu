@@ -434,7 +434,10 @@ public sealed class LiveSession
             if(Delivery!=null)
             {
                 start=Environment.TickCount64;
-                var result=await Delivery.PlayAsync(audio,(down,forced)=>Log.Info(down?"tts.ptt_down":"tts.ptt_up",$"{trace} forced={forced}"),ct,gameEpoch);
+                var result=await Delivery.PlayAsync(audio,(down,forced)=>Log.Info(down?"tts.ptt_down":"tts.ptt_up",$"{trace} forced={forced}"),ct,gameEpoch,
+                    (tx,ex)=>Log.Error(tx?"tts.game_failed":"tts.local_failed",ex,
+                        $"{trace} stage={(!tx&&ex.Data["renderStage"] is string stage?stage:"tts_play")}"),
+                    ()=>Log.Debug("tts.render_compat",$"{trace} enabled=True"));
                 Log.Info("tts.delivery",$"{trace} {result.Fields}");
                 stats?.TtsPlay.Add(Environment.TickCount64-start);
                 if(stats!=null)

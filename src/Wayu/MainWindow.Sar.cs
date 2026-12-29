@@ -171,6 +171,23 @@ public partial class MainWindow
         return null;
     }
 
+    int lastMonitorError;
+    bool lastMonitorCompat;
+    const string MonitorFailure="收听设备播放失败，请检查语音收听";
+    SarHostStatus? ActiveMonitor(Options config)
+    {
+        var host=sarHost;
+        if(!Applied(config).WantsRx||host?.Healthy!=true)return null;
+        return MatchingMonitor(config,host.Status);
+    }
+    internal static SarHostStatus? MatchingMonitor(Options config,SarHostStatus status)
+    {
+        var plan=config.AudioRouting;
+        return status.Healthy&&plan?.Receive(config.JapanMode)==true&&status.Route is {} route&&route.Receive(config.JapanMode)&&
+            route.RxName==plan.RxName&&route.PhysicalPlayback==config.TeamListenOutput&&
+            plan.PhysicalPlayback==config.TeamListenOutput?status:null;
+    }
+    int ActiveMonitorError(Options config)=>ActiveMonitor(config)?.MonitorError??0;
     bool ReceiveReady(Options config)
     {
         var plan=config.AudioRouting;var host=sarHost;
@@ -454,6 +471,13 @@ public partial class MainWindow
         if(externalAudio)return;
         var selection=Applied(settings);var host=sarHost;
         var parts=new List<string>();
+        var monitor=ActiveMonitor(settings);
+        int fault=monitor?.MonitorError??0;
+        bool compat=monitor?.MonitorCompat==true;
+        if(compat&&!lastMonitorCompat)appLog.Info("sar.monitor_compat","enabled=True");
+        lastMonitorCompat=compat;
+        if(fault!=0 && fault!=lastMonitorError)appLog.Warn("sar.monitor_failed",$"hr=0x{fault:X8}");
+        lastMonitorError=fault;
         RefreshDriverButton();
         if(driverState==SarProvisionState.Missing)parts.Add("SAR 未安装");
         else if(driverState==SarProvisionState.ExistingUnavailable)parts.Add("SAR 未就绪");
@@ -462,7 +486,7 @@ public partial class MainWindow
         DisableSarButton.IsEnabled=HasPreparedSar&&!sarQuarantined;
         if(host?.Background==true)parts.Add("后台通话");
         if(settings.TeamVoiceEnabled)
-            parts.Add(!selection.WantsRx||!ReceiveReady(settings)||host==null?"队友待配置":
+            parts.Add(fault!=0?MonitorFailure:!selection.WantsRx||!ReceiveReady(settings)||host==null?"队友待配置":
                 host.RxDefaultConflict?"请将 Windows 默认输出和通信输出改为实体耳机，队友识别将自动恢复":host.RxMuted?"瓦语扬声器已静音":host.ListenMuted?"收听设备已静音":
                 !host.RxActive?"等待游戏语音流":host.RxAudible?"队友声道有信号":"队友声道暂无声音");
         if(!settings.JapanMode&&(settings.CanVoiceOutput&&selection.WantsGame||selection.WantsTx))parts.Add(!selection.WantsTx?"游戏输入待选择":host?.TxDefaultConflict==true?"请将 Windows 默认输入和通信输入改为实体麦克风，发送将自动恢复":host?.CanSend!=true?"游戏麦克风待配置":

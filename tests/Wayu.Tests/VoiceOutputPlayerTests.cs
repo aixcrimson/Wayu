@@ -1,7 +1,94 @@
+using NAudio.Wave;
+using NAudio.CoreAudioApi;
+
 namespace Wayu.Tests;
 
 public class VoiceOutputPlayerTests
 {
+    sealed class Source(int channels):IWaveProvider
+    {
+        public WaveFormat WaveFormat=>WaveFormat.CreateIeeeFloatWaveFormat(48000,channels);
+        public int Reads;
+        public int Read(Span<byte> buffer){Reads++;BitConverter.TryWriteBytes(buffer,.25f);return 4;}
+    }
+    sealed class Player(Action dispose):IDisposable
+    {
+        public void Dispose()=>dispose();
+    }
+
+    [Theory]
+    [InlineData(1,"N")]
+    [InlineData(2,"NR")]
+    [InlineData(3,"NRP")]
+    public void RenderTriesNativeThenRawThenPolling(int success,string expected)
+    {
+        var source=new Source(2);
+        string calls="";
+        int released=0;
+        bool polling=false;
+        using var result=RenderSetup.Initialize(source,new WaveFormatExtensible(48000,32,2,3),
+            p=>{polling=p;return new Player(()=>released++);},(_,input)=>{
+                calls+=polling?"P":input==source?"R":"N";
+                if(polling)Assert.NotSame(source,input);
+                if(calls.Length<success)throw new CoreAudioException(unchecked((int)0x80070057));
+            },default,out bool compat);
+        Assert.Equal(expected,calls);
+        Assert.Equal(success==3,compat);
+        Assert.Equal(success-1,released);
+        Assert.Equal(0,source.Reads);
+    }
+
+    [Theory]
+    [InlineData(0x80070057u,2)]
+    [InlineData(0x88890008u,2)]
+    [InlineData(0x88890018u,2)]
+    [InlineData(0x88890019u,2)]
+    [InlineData(0x88890004u,1)]
+    [InlineData(0x80070005u,1)]
+    public void RenderFailureIsBounded(uint hr,int expected)
+    {
+        var source=new Source(2);
+        int released=0;
+        var error=Assert.Throws<CoreAudioException>(()=>RenderSetup.Initialize(source,source.WaveFormat,
+            _=>new Player(()=>{released++;throw new InvalidOperationException();}),
+            (_,_)=>throw new CoreAudioException((int)hr),default,out _));
+        Assert.Equal(expected,released);
+        Assert.Equal((int)hr,error.HResult);
+        Assert.Equal(expected==2?"render_compat":"render_init",error.Data["renderStage"]);
+        Assert.Equal(0,source.Reads);
+    }
+
+    [Fact]
+    public void CancelSuppressesRenderRetry()
+    {
+        using var stop=new CancellationTokenSource();
+        var source=new Source(2);
+        int count=0;
+        var error=new CoreAudioException(unchecked((int)0x80070057));
+        Assert.Throws<OperationCanceledException>(()=>RenderSetup.Initialize<Player>(source,source.WaveFormat,
+            _=>{count++;stop.Cancel();throw error;},(_,_)=>{},stop.Token,out _));
+        Assert.Equal(1,count);
+        Assert.Equal("render_init",error.Data["renderStage"]);
+    }
+
+    [Theory]
+    [InlineData(2,3)]
+    [InlineData(6,63)]
+    [InlineData(8,1599)]
+    public void CompatibleMixPreservesMaskAndFloatSamplesOnly(int channels,int mask)
+    {
+        var source=new Source(channels);
+        var native=new WaveFormatExtensible(48000,32,channels,mask);
+        Assert.Same(source,RenderSetup.NativeFloat(source,new WaveFormatExtensible(48000,16,channels,mask)));
+        Assert.Same(source,RenderSetup.NativeFloat(source,new WaveFormatExtensible(44100,32,channels,mask)));
+        Assert.Same(source,RenderSetup.NativeFloat(source,new WaveFormatExtensible(48000,32,1,4)));
+        var wrapped=RenderSetup.NativeFloat(source,native);
+        Assert.Same(native,wrapped.WaveFormat);
+        byte[] data=new byte[4];
+        Assert.Equal(4,wrapped.Read(data.AsSpan()));
+        Assert.Equal(.25f,BitConverter.ToSingle(data));
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
