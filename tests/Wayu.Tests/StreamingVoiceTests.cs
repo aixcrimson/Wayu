@@ -302,4 +302,88 @@ public class StreamingVoiceTests
 
 
 
+
+    sealed class StreamOutput(Func<VoicePlaybackRequest,CancellationToken,Task> play):IStreamingVoiceOutputPlayer
+    {
+        public Task PlayAsync(VoicePlaybackRequest r,CancellationToken token)=>throw new InvalidOperationException();
+        public Task PlayStreamAsync(VoicePlaybackRequest r,CancellationToken token)=>play(r,token);
+    }
+
+    [Theory]
+    [InlineData(EnglishDeliveryTarget.Earphones,"ok")]
+    [InlineData(EnglishDeliveryTarget.Game,"ok")]
+    [InlineData(EnglishDeliveryTarget.Both,"ok")]
+    [InlineData(EnglishDeliveryTarget.Both,"local")]
+    [InlineData(EnglishDeliveryTarget.Both,"underrun")]
+    [InlineData(EnglishDeliveryTarget.Both,"focus")]
+    public async Task DeliveryStreamSharesProducerAndIsolatesFailures(EnglishDeliveryTarget target,string fault)
+    {
+        var mode=new AudioSelections(new(GameDeviceKind.SarRx),new(GameDeviceKind.SarTx),"mic","ear",target,"ear",60);
+        using var deadline=new CancellationTokenSource(5000);
+        var ready=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int started=0,focus=1;
+        var cache=new VoiceSynthesisCache();
+        using var synth=new FakeSynth(async(append,ct)=>{
+            await append(Pcm(5000),ct);
+            await ready.Task.WaitAsync(ct);
+            await append(Pcm(2000),ct);
+            return new(default,14000);
+        });
+        StreamOutput Player(bool game)=>new(async(r,ct)=>{
+            var stream=r.Stream!;
+            var reader=stream.Reader(1,false,ct,abortOwnerOnUnderrun:false);
+            Assert.True(r.IsolateReader);
+            if(game&&fault=="underrun")
+            {
+                float[] block=new float[240];
+                while(reader.Read(block)>0)ct.ThrowIfCancellationRequested();
+                Assert.True(reader.Failed);
+                Assert.False(stream.Fault.IsCompleted);
+            }
+            if(Interlocked.Increment(ref started)==(target==EnglishDeliveryTarget.Both?2:1))ready.TrySetResult();
+            if(game&&fault=="focus")
+            {
+                Volatile.Write(ref focus,0);
+                await Task.Delay(Timeout.Infinite,ct);
+            }
+            if(reader.Failed||!game&&fault=="local")throw new IOException();
+            await stream.Terminal.WaitAsync(ct);
+            Assert.True(reader.Read(new float[10000])>=7000);
+            Assert.True(reader.Finished);
+        });
+        var delivery=new VoiceDelivery(mode,Player(false),Player(true),()=>VoiceBranchState.Ready,
+            ()=>VoiceBranchState.Ready,null,new(),()=>Volatile.Read(ref focus)!=0);
+        Assert.False(StreamingVoicePlayback.ValidatedByDefault(TestKey.ModelId));
+        Assert.False(delivery.CanStream(null,TestKey,synth));
+        Assert.True(delivery.CanStream(true,TestKey,synth));
+        var result=await delivery.PlayStreamAsync(synth,TestKey,cache,null,deadline.Token);
+        Assert.Equal(1,synth.Calls);
+        Assert.True(cache.TryGet(TestKey,out _));
+        Assert.Equal(mode.WantsLocal&&fault!="local",result.Local.Complete);
+        Assert.Equal(mode.WantsGame&&fault is not ("underrun" or "focus"),result.Game.Complete);
+        if(fault=="focus")Assert.Equal(VoiceBranchState.NotForeground,result.Game.State);
+    }
+
+    [Fact]
+    public async Task DeliveryStreamRejectsPartialCacheAndWaitsForBothPlayersToExit()
+    {
+        using var deadline=new CancellationTokenSource(5000);
+        var ready=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int entered=0,exited=0;
+        var player=new StreamOutput(async(r,ct)=>{
+            if(Interlocked.Increment(ref entered)==2)ready.TrySetResult();
+            try{await Task.Delay(Timeout.Infinite,ct);}
+            finally{Interlocked.Increment(ref exited);}
+        });
+        var mode=new AudioSelections(new(GameDeviceKind.SarRx),new(GameDeviceKind.SarTx),"mic","ear",
+            EnglishDeliveryTarget.Both,"ear",60);
+        var delivery=new VoiceDelivery(mode,player,player,()=>VoiceBranchState.Ready,()=>VoiceBranchState.Ready,null,new());
+        using var synth=new FakeSynth(async(append,ct)=>{
+            await append(Pcm(5000),ct);await ready.Task.WaitAsync(ct);
+            throw new IOException();
+        });
+        var cache=new VoiceSynthesisCache();
+        await Assert.ThrowsAsync<IOException>(()=>delivery.PlayStreamAsync(synth,TestKey,cache,null,deadline.Token));
+        Assert.Equal(2,exited);Assert.False(cache.TryGet(TestKey,out _));
+    }
 }

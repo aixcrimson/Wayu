@@ -1,3 +1,4 @@
+using System.Runtime.Intrinsics;
 using NAudio.Wave;
 using System.Runtime.InteropServices;
 
@@ -49,7 +50,8 @@ internal sealed class SarSpeechResampler
 {
     const int Taps=63;
     static readonly double[] Coeff=MakeCoefficients();
-    readonly double[] history=new double[Taps];
+    // Mirrored ring keeps the oldest-to-newest window contiguous, plus one padding lane.
+    readonly double[] history=new double[2*Taps];
     int at,phase;
     static double[] MakeCoefficients()
     {
@@ -62,18 +64,35 @@ internal sealed class SarSpeechResampler
             h[i]=sinc*(.54-.46*Math.Cos(2*Math.PI*i/(Taps-1)));
         }
         double sum=h.Sum();for(int i=0;i<h.Length;i++)h[i]/=sum;
+        Array.Reverse(h);
+        Array.Resize(ref h, Taps + 1);
         return h;
     }
+
+    double Filter()
+    {
+        var window = history.AsSpan(at, Taps + 1);
+        if (!Vector256.IsHardwareAccelerated)
+        {
+            double value = 0;
+            for (int j = 0; j < Taps; j++) value += window[j] * Coeff[j];
+            return value;
+        }
+        var sum = Vector256<double>.Zero;
+        for (int j = 0; j < Coeff.Length; j += Vector256<double>.Count)
+            sum += Vector256.Create<double>(window.Slice(j, 4)) * Vector256.Create<double>(Coeff.AsSpan(j, 4));
+        return Vector256.Sum(sum);
+    }
+
     internal void Reset(){Array.Clear(history);at=phase=0;}
     internal int Convert(ReadOnlySpan<short> stereo,Span<short> mono)
     {
         int n=0;
         for(int i=0;i+1<stereo.Length;i+=2)
         {
-            history[at]=((int)stereo[i]+stereo[i+1])*.5;at=(at+1)%Taps;
+            history[at+Taps]=history[at]=((int)stereo[i]+stereo[i+1])*.5;at=(at+1)%Taps;
             if(++phase!=3)continue;phase=0;
-            double v=0;int pos=at;
-            for(int j=0;j<Taps;j++){v+=history[pos]*Coeff[j];pos=(pos+1)%Taps;}
+            double v=Filter();
             if(n>=mono.Length)throw new ArgumentException("Speech destination too short.");
             mono[n++]=(short)Math.Clamp(Math.Round(v),short.MinValue,short.MaxValue);
         }
@@ -99,7 +118,7 @@ internal sealed class SarMonitorSamples : ISampleProvider
     readonly Func<long> currentGeneration;
     internal SarMonitorSamples(SarRxQueue rx,int rate,int channels,Func<long> currentGeneration)
     {
-        if(rate is <16000 or >192000||channels is <1 or >32)throw new ArgumentOutOfRangeException();
+        if(rate is <8000 or >384000||channels is <1 or >32)throw new ArgumentOutOfRangeException();
         this.rx=rx; this.rate=rate;this.channels=channels;this.currentGeneration=currentGeneration;
         WaveFormat=WaveFormat.CreateIeeeFloatWaveFormat(rate,channels);
     }

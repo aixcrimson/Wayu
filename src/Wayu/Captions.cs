@@ -257,13 +257,66 @@ public sealed class CaptionBoard : Border
     static Border Separator() => new() { Height = 1, Background = Divider, Margin = new(0, 6, 0, 6) };
 
     // Only the overlay has separate bounds above and below the saved position.
-    static FrameworkElement Viewport(FrameworkElement body, double limit) =>
-        double.IsFinite(limit) ? new ScrollViewer
+    readonly RowSlot[] slots = Enumerable.Range(0, Timeline.HistoryCapacity).Select(_ => new RowSlot()).ToArray();
+    readonly StackPanel older = new(), recent = new() { VerticalAlignment = VerticalAlignment.Top };
+    readonly ScrollViewer olderScroll = CreateScroll(), recentScroll = CreateScroll();
+    readonly TextBlock brand = Text("瓦语", 14, Neutral);
+
+    static ScrollViewer CreateScroll() => new()
+    {
+        VerticalAlignment = VerticalAlignment.Top,
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false
+    };
+
+    static FrameworkElement Viewport(ScrollViewer view, StackPanel body, double limit)
+    {
+        if (!double.IsFinite(limit)) return body;
+        view.MaxHeight = limit;
+        view.Content = body;
+        return view;
+    }
+
+    sealed class RowSlot
+    {
+        public readonly Grid Line = new();
+        public readonly Border Rule = Separator();
+        public readonly TextBlock Who = Text("", 14, Team);
+        public readonly TextBlock Primary = Text("", 18, Brushes.White);
+        public readonly TextBlock Original = Text("", 14, Brushes.White);
+        public readonly StackPanel Pair = new();
+
+        public RowSlot()
         {
-            Content = body, MaxHeight = limit, VerticalAlignment = VerticalAlignment.Top,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false
-        } : body;
+            Line.ColumnDefinitions.Add(new());
+            Line.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+            Who.FontWeight = Primary.FontWeight = FontWeights.SemiBold;
+            Grid.SetColumn(Pair, 1);
+            Line.Children.Add(Who);
+            Line.Children.Add(Pair);
+            Pair.Children.Add(Primary);
+        }
+
+        public void Reset()
+        {
+            if (Pair.Children.Count > 1) Pair.Children.RemoveAt(1);
+            Clear(Who, 14, Team);
+            Clear(Primary, 18, Brushes.White);
+            Clear(Original, 14, Brushes.White);
+        }
+
+        static void Clear(TextBlock block, double size, Brush brush)
+        {
+            block.Text = "";
+            ApplyLanguage(block, CaptionLanguage.Neutral);
+            block.FontSize = size;
+            block.Foreground = brush;
+            block.Margin = default;
+            block.MinHeight = 0;
+            block.Visibility = Visibility.Visible;
+            AutomationProperties.SetHelpText(block, "");
+        }
+    }
 
     public void Render(Caption[] rows, double fontSize, bool hideReply = false,
         double above = double.PositiveInfinity, double below = double.PositiveInfinity)
@@ -273,6 +326,12 @@ public sealed class CaptionBoard : Border
         bool reuse = showPanel && Above == replyPanel.Container;
         if (reuse) layout.Children.RemoveRange(1, layout.Children.Count - 1);
         else layout.Children.Clear();
+        olderScroll.Content = recentScroll.Content = null;
+        olderScroll.ScrollToTop();
+        recentScroll.ScrollToTop();
+        older.Children.Clear();
+        recent.Children.Clear();
+        foreach (var slot in slots) slot.Reset();
         layout.InvalidateMeasure();
         InvalidateMeasure();
         Above = null;
@@ -280,20 +339,16 @@ public sealed class CaptionBoard : Border
         if (showPanel) replyPanel.Configure(fontSize, labelSize, ReserveReply, above);
         UpdateReply();
         if (rows.Length == 0 && !showPanel) return;
-        var older = new StackPanel();
-        var recent = new StackPanel { VerticalAlignment = VerticalAlignment.Top };
         int split = double.IsFinite(above) && hideReply ? Math.Max(0, rows.Length - Timeline.DefaultCapacity) : 0;
         for (int i = 0; i < rows.Length; i++)
         {
             var row = rows[i];
             var lines = i < split ? older : recent;
-            if (lines.Children.Count > 0) lines.Children.Add(Separator());
+            var slot = i < slots.Length ? slots[i] : new RowSlot();
 
             var m = row.Message;
             bool all = m.Source == Source.Chat && m.Channel != null && ChatLine.NormalizeChannel(m.Channel) == "全体";
-            var line = new Grid();
-            line.ColumnDefinitions.Add(new() { Width = new(4 * labelSize + 12) });
-            line.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+            slot.Line.ColumnDefinitions[0].Width = new(4 * labelSize + 12);
             var (label, brush) = (m.FromSelf, all) switch
             {
                 (true, true) => ("我·全体", Self),
@@ -301,32 +356,34 @@ public sealed class CaptionBoard : Border
                 (false, true) => ("全体玩家", m.TeamColor ? Team : All),
                 _ => ("队伍", Team)
             };
-            var who = Text(label, labelSize, brush);
-            who.FontWeight = FontWeights.SemiBold;
+            var who = slot.Who;
+            who.Text = label;
+            who.FontSize = labelSize;
+            who.Foreground = brush;
             who.Margin = new(0, (fontSize - labelSize) * 0.75, 0, 0);
             AutomationProperties.SetHelpText(who, m.Source switch
             {
                 Source.Voice => "语音", _ => "文字"
             });
-            line.Children.Add(who);
 
-            var pair = new StackPanel();
-            var primary = Text(row.Primary, fontSize, Brushes.White, row.PrimaryLanguage);
-            primary.FontWeight = FontWeights.SemiBold;
-            if (m.PendingTranslation && row.Latest)
-                primary.MinHeight = fontSize * 1.4;
-            pair.Children.Add(primary);
+            var primary = slot.Primary;
+            primary.Text = row.Primary;
+            primary.FontSize = fontSize;
+            ApplyLanguage(primary, row.PrimaryLanguage);
+            if (m.PendingTranslation && row.Latest) primary.MinHeight = fontSize * 1.4;
             if (row.Secondary is { } secondary)
             {
-                var original = Text(secondary, Math.Max(13, fontSize - 4), Brushes.White, m.OriginalLanguage);
+                var original = slot.Original;
+                original.Text = secondary;
+                original.FontSize = Math.Max(13, fontSize - 4);
+                ApplyLanguage(original, m.OriginalLanguage);
                 original.Margin = new(0, 2, 0, 0);
-                pair.Children.Add(original);
+                slot.Pair.Children.Add(original);
             }
-            Grid.SetColumn(pair, 1); line.Children.Add(pair);
-            lines.Children.Add(line);
+            lines.Children.Add(slot.Line);
+            if (i + 1 < rows.Length) lines.Children.Add(slot.Rule);
         }
-        if (split > 0) older.Children.Add(Separator());
-        Above = split > 0 ? Viewport(older, above) : showPanel ? replyPanel.Container : null;
+        Above = split > 0 ? Viewport(olderScroll, older, above) : showPanel ? replyPanel.Container : null;
         if (Above != null)
         {
             DockPanel.SetDock(Above, Dock.Top);
@@ -336,7 +393,6 @@ public sealed class CaptionBoard : Border
             Above.Measure(new Size(width, double.PositiveInfinity));
             MinHeight += Above.DesiredSize.Height;
         }
-        var brand = Text("瓦语", 14, Neutral);
         brand.FontWeight = FontWeights.Bold;
         brand.HorizontalAlignment = HorizontalAlignment.Left;
         brand.VerticalAlignment = VerticalAlignment.Bottom;
@@ -344,7 +400,7 @@ public sealed class CaptionBoard : Border
         layout.Children.Add(brand);
         brand.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         double chrome = Padding.Top + Padding.Bottom + BorderThickness.Top + BorderThickness.Bottom;
-        layout.Children.Add(Viewport(recent, Math.Max(1, below - chrome - brand.DesiredSize.Height)));
+        layout.Children.Add(Viewport(recentScroll, recent, Math.Max(1, below - chrome - brand.DesiredSize.Height)));
     }
 }
 

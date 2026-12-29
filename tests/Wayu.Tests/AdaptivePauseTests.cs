@@ -16,6 +16,7 @@ public sealed class AdaptivePauseTests(ITestOutputHelper output)
 
     sealed class MarkerDetector(short voiceMarker = 2100) : IVoiceDetector
     {
+        public void Dispose() { }
         public int Calls { get; private set; }
         public int Resets { get; private set; }
 
@@ -31,6 +32,7 @@ public sealed class AdaptivePauseTests(ITestOutputHelper output)
 
     sealed class ScriptedDetector(float[] probs) : IVoiceDetector
     {
+        public void Dispose() { }
         int index;
         public int Calls { get; private set; }
         public int Resets { get; private set; }
@@ -177,7 +179,7 @@ public sealed class AdaptivePauseTests(ITestOutputHelper output)
 
     static (int First, int Last) MeasureCleanSpeechBounds(SileroModel model, ReadOnlySpan<short> pcm)
     {
-        var detector = model.CreateDetector();
+        using var detector = model.CreateDetector();
         var frameBuf = new short[Utterances.Frame];
         int totalFrames = (pcm.Length + Utterances.Frame - 1) / Utterances.Frame;
         int firstConsecutive = -1;
@@ -890,7 +892,7 @@ public sealed class AdaptivePauseTests(ITestOutputHelper output)
         List<EmittedClip> emitted = [];
         long currentTimeMs = 0;
 
-        var detector = model.CreateDetector();
+        using var detector = model.CreateDetector();
         var utterances = new Utterances(detector, clip =>
         {
             var snap = clip.Boundary.Pause;

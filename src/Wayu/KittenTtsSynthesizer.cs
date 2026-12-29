@@ -70,6 +70,19 @@ internal sealed partial class CmuDictPhonemizer
     static readonly string[] Units = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".Split();
     static readonly string[] Tens = "zero ten twenty thirty forty fifty sixty seventy eighty ninety".Split();
 
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string,(long Size,DateTime Stamp,Lazy<CmuDictPhonemizer> Value)> dictionaries=new(StringComparer.OrdinalIgnoreCase);
+    internal static CmuDictPhonemizer Shared(string path)
+    {
+        var file=new FileInfo(path);
+        var size=file.Length;
+        var stamp=file.LastWriteTimeUtc;
+        var next=(size,stamp,new Lazy<CmuDictPhonemizer>(()=>new(file.FullName)));
+        var entry=dictionaries.AddOrUpdate(file.FullName,next,(_,old)=>
+            old.Size==size&&old.Stamp==stamp?old:next);
+        try{return entry.Value.Value;}
+        catch{dictionaries.TryRemove(new(file.FullName,entry));throw;}
+    }
+
     internal CmuDictPhonemizer(string path)
     {
         foreach (string line in File.ReadLines(path))
@@ -255,9 +268,13 @@ internal sealed class LocalVoiceModel(Func<string, ISpeechSynthesizer> create)
         old?.Dispose();
     }
 
-    sealed class Lease(LocalVoiceModel owner, string path, int ticket, ISpeechSynthesizer model) : ISpeechSynthesizer
+    sealed class Lease(LocalVoiceModel owner, string path, int ticket, ISpeechSynthesizer model) : IStreamingSpeechSynthesizer
     {
         ISpeechSynthesizer? current = model;
+        public bool SupportsStreaming=>current is IStreamingSpeechSynthesizer {SupportsStreaming:true};
+        public Task<StreamCompletion> ProduceAsync(string text,SpeechSynthesisOptions options,
+            Func<ReadOnlyMemory<byte>,CancellationToken,ValueTask> append,CancellationToken ct)=>
+            ((IStreamingSpeechSynthesizer)(current??throw new ObjectDisposedException(nameof(Lease)))).ProduceAsync(text,options,append,ct);
         public bool IsCloud => false;
         public ValueTask<SynthesizedAudio> SynthesizeAsync(string text, SpeechSynthesisOptions options, CancellationToken ct) =>
             (current ?? throw new ObjectDisposedException(nameof(Lease))).SynthesizeAsync(text, options, ct);
@@ -280,7 +297,7 @@ internal sealed class LocalVoiceModel(Func<string, ISpeechSynthesizer> create)
     }
 }
 
-internal sealed class KittenTtsSynthesizer : ISpeechSynthesizer
+internal sealed class KittenTtsSynthesizer : IStreamingSpeechSynthesizer
 {
     readonly InferenceSession session;
     readonly TtsInferenceCores inferenceCores;
@@ -295,23 +312,25 @@ internal sealed class KittenTtsSynthesizer : ISpeechSynthesizer
     readonly Dictionary<string, float[]> loadedVoices = new(StringComparer.Ordinal);
     int disposed;
 
+    internal static int Threads(nuint mask)=>System.Numerics.BitOperations.PopCount(mask)>=8?4:2;
+    public bool SupportsStreaming=>true;
     internal KittenTtsSynthesizer(string modelDir)
     {
         this.modelDir = modelDir;
+        inferenceCores = TtsInferenceCores.Detect();
         using var opts = new SessionOptions
         {
-            IntraOpNumThreads = 2,
+            IntraOpNumThreads = Threads(inferenceCores.Mask),
             InterOpNumThreads = 1,
             GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL
         };
-        inferenceCores = TtsInferenceCores.Detect();
         if (inferenceCores.Mask != 0)
-            opts.AddSessionConfigEntry("session.intra_op_thread_affinities", inferenceCores.WorkerAffinities);
+            opts.AddSessionConfigEntry("session.intra_op_thread_affinities", string.Join(";",Enumerable.Repeat(inferenceCores.WorkerAffinities,opts.IntraOpNumThreads-1)));
         using var config = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(modelDir, "config.json")));
         priors = config.RootElement.TryGetProperty("speed_priors", out var speeds)
             ? speeds.Deserialize<Dictionary<string, float>>() ?? [] : [];
 
-        var dictionary = Task.Run(() => new CmuDictPhonemizer(Path.Combine(modelDir, "cmudict.dict")));
+        var dictionary = Task.Run(() => CmuDictPhonemizer.Shared(Path.Combine(modelDir, "cmudict.dict")));
         try { session = new InferenceSession(Path.Combine(modelDir, VoiceTtsCatalog.LocalFiles[0].RelativePath), opts); }
         catch
         {
@@ -342,7 +361,32 @@ internal sealed class KittenTtsSynthesizer : ISpeechSynthesizer
         return table;
     }
 
-    public async ValueTask<SynthesizedAudio> SynthesizeAsync(
+    public ValueTask<SynthesizedAudio> SynthesizeAsync(string normalizedText,SpeechSynthesisOptions options,CancellationToken ct)
+        =>RunAsync(null,normalizedText,options,ct);
+
+    public async Task<StreamCompletion> ProduceAsync(string normalizedText,SpeechSynthesisOptions options,
+        Func<ReadOnlyMemory<byte>,CancellationToken,ValueTask> append,CancellationToken ct)
+    {
+        long bytes=0;
+        await RunAsync(async samples=>{
+            byte[] pcm=EncodePcm(samples);
+            await append(pcm,ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            bytes+=pcm.Length;
+        },normalizedText,options,ct).ConfigureAwait(false);
+        return new(default,bytes);
+    }
+
+    internal static byte[] EncodePcm(float[] samples)
+    {
+        var pcm=new byte[samples.Length*2];
+        for(int i=0;i<samples.Length;i++)
+            BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(i*2),
+                (short)Math.Clamp(Math.Round(samples[i]*32768),short.MinValue,short.MaxValue));
+        return pcm;
+    }
+
+    async ValueTask<SynthesizedAudio> RunAsync(Func<float[],ValueTask>? emit,
         string normalizedText, SpeechSynthesisOptions options, CancellationToken ct)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
@@ -356,13 +400,13 @@ internal sealed class KittenTtsSynthesizer : ISpeechSynthesizer
         try
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
-            return await Task.Run(() => SynthesizeChunksSync(chunks, options.VoiceId, speed, ct), ct)
+            return await Task.Run(() => SynthesizeChunks(emit,chunks, options.VoiceId, speed, ct), ct)
                 .ConfigureAwait(false);
         }
         finally { inferGate.Release(); }
     }
 
-    SynthesizedAudio SynthesizeChunksSync(string[] chunks, string voiceId, float speed, CancellationToken ct)
+    async Task<SynthesizedAudio> SynthesizeChunks(Func<float[],ValueTask>? emit,string[] chunks, string voiceId, float speed, CancellationToken ct)
     {
         float[] voiceTable = GetVoiceTable(voiceId);
         int maxStyleSlots = voiceTable.Length / VoiceTtsCatalog.LocalStyleDim;
@@ -386,17 +430,23 @@ internal sealed class KittenTtsSynthesizer : ISpeechSynthesizer
             using var cancel = ct.Register(() => run.Terminate = true);
             var feeds = new Dictionary<string, OrtValue> { [tokenInputName] = ids, ["style"] = style, ["speed"] = rate };
             float[] raw;
+            var thread=Thread.CurrentThread;
+            var oldPriority=thread.Priority;
+            bool lower=Threads(inferenceCores.Mask)==4;
             try
             {
+                if(lower)thread.Priority=ThreadPriority.BelowNormal;
                 using var placement = inferenceCores.Enter();
                 using var results = session.Run(run, feeds, [audioOutputName]);
                 raw = results.First().GetTensorDataAsSpan<float>().ToArray();
             }
             catch (OnnxRuntimeException) when (ct.IsCancellationRequested) { throw new OperationCanceledException(ct); }
+            finally { if(lower)thread.Priority=oldPriority; }
             ct.ThrowIfCancellationRequested();
             // The model does not guarantee a silent suffix. Let the signal determine the end.
             float[] polished = PolishChunk(raw);
             if (polished.Length == 0) continue;
+            if(emit!=null){await emit(polished).ConfigureAwait(false);continue;}
             segments.Add(polished);
             totalSamples += polished.Length;
         }

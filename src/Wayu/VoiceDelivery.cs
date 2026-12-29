@@ -59,9 +59,57 @@ internal sealed class VoiceDelivery(AudioSelections selection,IVoiceOutputPlayer
             new(game==VoiceBranchState.Ready?VoiceBranchState.Unavailable:game));
     }
 
+    internal bool CanStream(bool? requested,VoiceSynthesisCache.CacheKey key,ISpeechSynthesizer synth)=>
+        (!selection.WantsLocal||StreamingVoicePlayback.CanUse(requested,key,synth,localPlayer))&&
+        (!selection.WantsGame||gamePlayer!=null&&StreamingVoicePlayback.CanUse(requested,key,synth,gamePlayer))&&
+        (selection.WantsLocal||selection.WantsGame);
+
+    internal async Task<VoiceDeliveryResult> PlayStreamAsync(IStreamingSpeechSynthesizer synth,
+        VoiceSynthesisCache.CacheKey key,VoiceSynthesisCache? cache,Action<bool,bool>? pttEvent,
+        CancellationToken ct,string? expectedEpoch=null,Action<bool,Exception>? onBranchFailed=null,
+        Action? renderCompat=null,Action<StreamPlaybackMetrics>? report=null)
+    {
+        using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var buffer=new StreamingVoiceBuffer(lifetime.Token);
+        long start=Environment.TickCount64,synthDone=-1;
+        ModelUsage usage=default;
+        async Task Produce()
+        {
+            try
+            {
+                var done=await synth.ProduceAsync(key.NormalizedText,new(key.VoiceId,key.SpeedPercent),
+                    (pcm,token)=>{token.ThrowIfCancellationRequested();buffer.Append(pcm);return ValueTask.CompletedTask;},
+                    lifetime.Token).ConfigureAwait(false);
+                buffer.Complete();
+                usage=done.Usage;
+                synthDone=Environment.TickCount64-start;
+                ct.ThrowIfCancellationRequested();
+                if(cache!=null&&buffer.Cacheable)cache.Put(key,buffer.ToAudio());
+            }
+            catch(Exception ex){buffer.Fail(ex);lifetime.Cancel();throw;}
+        }
+        async Task<VoiceDeliveryResult> Play()
+        {
+            await buffer.Ready.ConfigureAwait(false);
+            return await PlayAsync(default,pttEvent,lifetime.Token,expectedEpoch,onBranchFailed,renderCompat,buffer).ConfigureAwait(false);
+        }
+        var producer=Produce();
+        var playing=Play();
+        try
+        {
+            await Task.WhenAll(producer,playing).ConfigureAwait(false);
+            return await playing;
+        }
+        finally
+        {
+            report?.Invoke(new(buffer.FirstPcmMs,buffer.BufferReadyMs,buffer.FirstOutputMs,synthDone,
+                Environment.TickCount64-start,buffer.Underruns,buffer.GapMs,buffer.AudioMs,usage));
+        }
+    }
+
     internal string? CaptureGameEpoch()=>gameEpoch?.Invoke();
     internal async Task<VoiceDeliveryResult> PlayAsync(SynthesizedAudio audio,Action<bool,bool>? pttEvent,CancellationToken ct,string? expectedEpoch=null,
-        Action<bool,Exception>? onBranchFailed=null,Action? renderCompat=null)
+        Action<bool,Exception>? onBranchFailed=null,Action? renderCompat=null,StreamingVoiceBuffer? stream=null)
     {
         long start=Environment.TickCount64;
         var local=Task.Run(()=>PlayOne(false),CancellationToken.None);
@@ -118,12 +166,13 @@ internal sealed class VoiceDelivery(AudioSelections selection,IVoiceOutputPlayer
                 {
                     var r=new VoicePlaybackRequest(audio,tx?SarVoicePlayer.Target:selection.LocalOutput,
                         (tx?settings.VoiceOutputVolume:selection.LocalVolume)/100f,null,0)
-                    { RenderCompat=renderCompat,PrimaryStarted=()=>Interlocked.CompareExchange(ref first,Environment.TickCount64-start,-1),RouteEpoch=tx?expectedEpoch:null };
+                    { Stream=stream,IsolateReader=stream!=null,RenderCompat=renderCompat,PrimaryStarted=()=>Interlocked.CompareExchange(ref first,Environment.TickCount64-start,-1),RouteEpoch=tx?expectedEpoch:null };
                     // No lease or automatic keypress for the physical output. The
                     // game player alone owns the lease and verifies stream continuity.
                     await StreamingVoicePlayback.PlayCompleteAsync(player,r,tx&&!manual?ptt:null,
                         settings.GamePttKey,tx?pttEvent:null,token).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
+                    if(stream is {CompleteSuccessfully:false})throw new InvalidOperationException("Incomplete playback.");
                     return new(VoiceBranchState.Completed,Interlocked.Read(ref first),Environment.TickCount64-start);
                 }
                 catch(OperationCanceledException)when(ct.IsCancellationRequested){return new(VoiceBranchState.Canceled,Interlocked.Read(ref first));}

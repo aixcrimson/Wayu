@@ -2,6 +2,95 @@ using System.Diagnostics;
 
 namespace Wayu;
 
+internal sealed class ModelLease<T>(T value, Action<T> release) : IDisposable where T : class, IDisposable
+{
+    Action<T>? callback = release;
+    internal T Value { get; } = value;
+    internal static ModelLease<T> Owned(T value) => new(value, static item => item.Dispose());
+    public void Dispose() => Interlocked.Exchange(ref callback, null)?.Invoke(Value);
+}
+
+internal sealed class ModelPool<T>(Func<T> create, Action<T>? onReturn = null, TimeSpan? idleTimeout = null)
+    : IDisposable where T : class, IDisposable
+{
+    readonly Lock gate = new();
+    int generation, inUse;
+    bool disposed;
+    T? idle;
+    System.Threading.Timer? timer;
+
+    internal ModelLease<T> Rent()
+    {
+        T? item;
+        int gen;
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            gen = generation;
+            item = TakeIdle();
+            inUse++;
+        }
+        try { return new(item ?? create(), value => Return(value, gen)); }
+        catch { lock (gate) inUse--; throw; }
+    }
+
+    T? TakeIdle()
+    {
+        timer?.Dispose();
+        timer = null;
+        var item = idle;
+        idle = null;
+        return item;
+    }
+
+    void Return(T value, int gen)
+    {
+        bool ready = false, retained = false;
+        try
+        {
+            onReturn?.Invoke(value);
+            ready = true;
+        }
+        finally
+        {
+            lock (gate)
+            {
+                inUse--;
+                if (ready && !disposed && generation == gen && idle == null)
+                {
+                    // A callback already queued before Rent must not expire a later lease.
+                    System.Threading.Timer? expiry = null;
+                    expiry = new(_ =>
+                    {
+                        T? expired;
+                        lock (gate) expired = timer == expiry ? TakeIdle() : null;
+                        expired?.Dispose();
+                    }, null, idleTimeout ?? TimeSpan.FromMinutes(5), Timeout.InfiniteTimeSpan);
+                    timer = expiry;
+                    idle = value;
+                    retained = true;
+                }
+            }
+            if (!retained) value.Dispose();
+        }
+    }
+
+    void Clear(bool close)
+    {
+        T? item;
+        lock (gate)
+        {
+            disposed |= close;
+            generation++;
+            item = TakeIdle();
+        }
+        item?.Dispose();
+    }
+
+    internal void Reset() => Clear(false);
+    public void Dispose() => Clear(true);
+}
+
 internal enum InputSection { Chat, Audio, VoiceOutput }
 
 public sealed class LiveSession
@@ -325,10 +414,13 @@ public sealed class LiveSession
     internal IReplyClipboard ReplyClipboard { get; init; } = new WindowsReplyClipboard(0);
     internal Func<SideButtonListener?>? ListenForSideButton { get; init; }
     internal Action<DictationRequest, ReplyPhase>? ReplyPhaseChanged { get; init; }
+    internal Func<SileroModel, IVoiceDetector> CreateDetector { get; init; } = model => model.CreateDetector();
     internal Func<AudioLane, CancellationToken, Task> RunAudio { get; init; } = (lane, token) => lane.RunAsync(token);
     internal Func<string, CaptureScreen?> FindScreen { get; init; } = CaptureScreen.Find;
     internal Func<CaptureScreen, Region, ICaptureFeed> OpenCapture { get; init; } =
         (screen, box) => new DxgiCapture(screen, box);
+    internal Func<ModelLease<LocalOcr>>? RentOcr { get; init; }
+    internal Func<ModelLease<SileroModel>>? RentVoice { get; init; }
     internal Func<LocalOcr> CreateOcr { get; init; } = () => new LocalOcr();
     internal Func<SileroModel> CreateVoice { get; init; } = () => new SileroModel();
 
@@ -387,6 +479,25 @@ public sealed class LiveSession
                 Log.Info("tts.start", $"{fields} ttsCached=False ttsChars={normalized.Length} ttsChunks={TtsTextNormalizer.SplitChunks(normalized).Length}");
                 ct.ThrowIfCancellationRequested();
                 if (synth.IsCloud) Interlocked.Increment(ref Translator.CloudRequests);
+                if(Delivery?.CanStream(StreamingVoice,key,synth)==true)
+                {
+                    var result=await Delivery.PlayStreamAsync((IStreamingSpeechSynthesizer)synth,key,VoiceCache,
+                        (down,forced)=>Log.Info(down?"tts.ptt_down":"tts.ptt_up",$"{trace} forced={forced}"),ct,gameEpoch,
+                        (tx,ex)=>Log.Error(tx?"tts.game_failed":"tts.local_failed",ex,$"{trace} stage=tts_play"),
+                        ()=>Log.Debug("tts.render_compat",$"{trace} enabled=True"),m=>{
+                            Log.Info("tts.stream",$"{fields} {m.Fields}");
+                            if(m.SynthDoneMs>=0)stats?.TtsSynth.Add(m.SynthDoneMs);
+                            if(m.FirstOutputMs>=0)stats?.TtsPlay.Add(m.PlayDoneMs-m.FirstOutputMs);
+                        });
+                    Log.Info("tts.delivery",$"{trace} {result.Fields}");
+                    if(stats!=null)
+                    {
+                        if(result.AnyCompleted)Interlocked.Increment(ref stats.TtsPlayed);
+                        else Interlocked.Increment(ref stats.TtsFailed);
+                    }
+                    if(request.Current)ReplyVoiceFinished?.Invoke(id,result.Summary);
+                    return;
+                }
                 if (Delivery==null && StreamingVoicePlayback.CanUse(StreamingVoice,key,synth,VoicePlayer!))
                 {
                     var streamMonitor=settings.VoiceOutputMonitor
@@ -525,8 +636,8 @@ public sealed class LiveSession
     {
         internal long LoadMs;
         internal ISpeechSynthesizer? Tts;
-        internal SileroModel? Voice;
-        internal LocalOcr? Ocr;
+        internal ModelLease<SileroModel>? Voice;
+        internal ModelLease<LocalOcr>? Ocr;
         internal (CaptureScreen Screen, Region Box)? Geometry;
         internal ICaptureFeed? Feed;
 
@@ -561,16 +672,29 @@ public sealed class LiveSession
         try
         {
             stop.ThrowIfCancellationRequested();
-            inputs.Voice = LoadVoice(preflight);
-            stop.ThrowIfCancellationRequested();
-            if(settings.CanVoiceOutput)
+            void LoadOutput()
             {
-                try{inputs.Tts=LoadTts(preflight);}
-                catch(InputException ex)when(Delivery!=null&&ex.Section==InputSection.VoiceOutput&&!stop.IsCancellationRequested)
-                { VoiceOutputEnabled=false; }
+                try { inputs.Tts = LoadTts(preflight); }
+                catch (InputException ex) when (Delivery != null && ex.Section == InputSection.VoiceOutput && !stop.IsCancellationRequested)
+                { VoiceOutputEnabled = false; }
             }
-            stop.ThrowIfCancellationRequested();
-            inputs.Ocr = LoadOcr(preflight);
+
+            List<Action> loaders = [];
+            if (ReadsVoice) loaders.Add(() => inputs.Voice = LoadVoice(preflight));
+            if (settings.CanVoiceOutput) loaders.Add(LoadOutput);
+            if (ReadsChat) loaders.Add(() => inputs.Ocr = LoadOcr(preflight));
+            if (loaders.Count == 1) loaders[0]();
+            else if (loaders.Count > 1)
+            {
+                // Each worker owns one slot. Join all before cleanup, then replay failures in input order.
+                var tasks = loaders.Select(action => Task.Run(action)).ToArray();
+                try { Task.WhenAll(tasks).GetAwaiter().GetResult(); }
+                catch
+                {
+                    foreach (var task in tasks) task.GetAwaiter().GetResult();
+                    throw;
+                }
+            }
             stop.ThrowIfCancellationRequested();
             if (preflight && ReadsChat)
             {
@@ -639,26 +763,44 @@ public sealed class LiveSession
         else Log.Warn("language.fallback", resource);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop);
         var ct = lifetime.Token;
-        var model = prepared.Voice;
-        var ocr = prepared.Ocr;
+        var model = prepared.Voice?.Value;
+        var ocr = prepared.Ocr?.Value;
         Log.Info("session.loaded", $"ocr={ocr != null} vad={model != null} ms={prepared.LoadMs}");
         var tasks = new List<Task>();
         if (model != null)
         {
             void Submit(Clip clip, DictationRequest? request) => _ = SubmitSegment(clip, request, ct);
             if (ocr == null) State("listening", ReadsTeam ? "语音翻译中" : "等待按键");
-            AudioLane Lane(bool microphone) => new(microphone, settings, model.CreateDetector(),
-                Submit, warn, Log, ReplyClipboard,
-                ListenForSideButton, ReplyPhaseChanged, () => VoiceOutputToken, SarHost);
-            if (ReadsTeam) tasks.Add(RunAudio(Lane(false), ct));
-            if (ReadsMicrophone) tasks.Add(RunAudio(Lane(true), ct));
+            AudioLane Lane(bool microphone)
+            {
+                var detector = CreateDetector(model);
+                try
+                {
+                    return new(microphone, settings, detector, Submit, warn, Log, ReplyClipboard,
+                        ListenForSideButton, ReplyPhaseChanged, () => VoiceOutputToken, SarHost);
+                }
+                catch { detector.Dispose(); throw; }
+            }
+
+            async Task Capture(AudioLane lane)
+            {
+                using (lane) await RunAudio(lane, ct);
+            }
+
+            // Build both before starting either worker, so setup failure cannot orphan a capture.
+            var team = ReadsTeam ? Lane(false) : null;
+            AudioLane? mic;
+            try { mic = ReadsMicrophone ? Lane(true) : null; }
+            catch { team?.Dispose(); throw; }
+            if (team != null) tasks.Add(Capture(team));
+            if (mic != null) tasks.Add(Capture(mic));
         }
         if (ocr != null) tasks.Add(ReadChatAsync(ocr, prepared, ct));
         if (tasks.Count == 0) return;
         // Join the capture workers before disposing either inference session.
         await Task.WhenAny(tasks);
-        await lifetime.CancelAsync();
-        await Task.WhenAll(tasks);
+        try { await lifetime.CancelAsync(); }
+        finally { await Task.WhenAll(tasks); }
     }
 
     ISpeechSynthesizer LoadTts(bool preflight)
@@ -681,10 +823,10 @@ public sealed class LiveSession
         }
     }
 
-    SileroModel? LoadVoice(bool preflight)
+    ModelLease<SileroModel>? LoadVoice(bool preflight)
     {
         if (!ReadsVoice) return null;
-        try { return CreateVoice(); }
+        try { return RentVoice?.Invoke() ?? ModelLease<SileroModel>.Owned(CreateVoice()); }
         catch (Exception ex)
         {
             Log.Error("vad.load_failed", ex);
@@ -693,10 +835,10 @@ public sealed class LiveSession
         }
     }
 
-    LocalOcr? LoadOcr(bool preflight)
+    ModelLease<LocalOcr>? LoadOcr(bool preflight)
     {
         if (!ReadsChat) return null;
-        try { return CreateOcr(); }
+        try { return RentOcr?.Invoke() ?? ModelLease<LocalOcr>.Owned(CreateOcr()); }
         catch (Exception ex)
         {
             Log.Error("ocr.load_failed", ex);
@@ -737,7 +879,7 @@ public sealed class LiveSession
             while (!ct.IsCancellationRequested)
             {
                 long now = Environment.TickCount64;
-                int interval = 220;
+                int interval = 100;
                 try
                 {
                     var screen = FindScreen(settings.ChatDisplay);
@@ -793,7 +935,9 @@ public sealed class LiveSession
                         {
                             var timer = Stopwatch.StartNew();
                             if (retryOcr) ocrRetries++;
-                            var scan = ocr.ReadDetailed(image, ct);
+                            var mode = retryOcr ? OcrCacheMode.BypassAll :
+                                pending != null || !changed ? OcrCacheMode.ExactOnly : OcrCacheMode.Normal;
+                            var scan = ocr.ReadDetailed(image, ct, cacheMode: mode);
                             stage = "parse";
                             var rows = ChatParser.Parse(scan.Rows);
                             stage = "review";
@@ -801,6 +945,7 @@ public sealed class LiveSession
                             stage = "align";
                             OcrMs = timer.ElapsedMilliseconds;
                             ct.ThrowIfCancellationRequested();
+                            CaptureScreen.InvalidateCache();
                             if (FindScreen(settings.ChatDisplay) != screen)
                             {
                                 CloseCapture();

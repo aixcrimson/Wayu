@@ -75,7 +75,7 @@
 点 × 或按 **Alt + F4** 只收起窗口。用启停快捷键暂停翻译，或右击托盘图标选「退出瓦语」。
 
 <a id="找不到提示词和游戏术语设置"></a>
-游戏术语和提示词随语言包更新。0.7.3 内置 r27，点「检查更新 → 检查语言包更新 → 仅更新语言包」，暂停再开始即可使用新包。
+游戏术语和提示词随语言包更新。0.7.4 内置 r27，点「检查更新 → 检查语言包更新 → 仅更新语言包」，暂停再开始即可使用新包。
 
 ## 还有问题？
 
@@ -106,8 +106,8 @@
 在下载文件夹中打开 PowerShell，运行对应的命令，把输出的 **Hash** 和发布页上同名文件的 SHA-256 逐位对照。两者不同请勿运行。
 
 ```powershell
-Get-FileHash -LiteralPath .\Wayu-0.7.3-Setup.exe
-Get-FileHash -LiteralPath .\Wayu-0.7.3-win-x64.zip
+Get-FileHash -LiteralPath .\Wayu-0.7.4-Setup.exe
+Get-FileHash -LiteralPath .\Wayu-0.7.4-win-x64.zip
 ```
 
 </details>

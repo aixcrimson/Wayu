@@ -12,6 +12,141 @@ public class OcrTests(ITestOutputHelper output)
         Purple = SKColor.Parse("#BAAFFF"), Blue = SKColor.Parse("#9AC6DA"),
         Yellow = SKColor.Parse("#EAEEB2"), Red = SKColor.Parse("#F05C57");
 
+    [Fact]
+    public void DirectOrtMatchesRapidForSingleAndEqualWidthBatches()
+    {
+        using var direct = new LocalOcr();
+        using var reference = new RapidOcrNet.TextRecognizer();
+        var models = System.IO.Path.Combine(AppContext.BaseDirectory, "models");
+        reference.InitModel(System.IO.Path.Combine(models, "zh.onnx"), System.IO.Path.Combine(models, "zh.txt"), 2);
+        using var face = SKTypeface.FromFamilyName("Microsoft YaHei UI");
+        using var font = new SKFont(face, 22);
+        using var paint = new SKPaint { IsAntialias = true };
+        string[] texts = ["(Team) Alpha: go B!", "队伍 甲: 中路 120", "数字 A1 + B2?", "Echo: 30 HP / 2"];
+        float max = 0;
+        foreach (int width in new[] { 321, 389 })
+        {
+            using var frame = new SKBitmap(width + 24, 160, SKColorType.Bgra8888, SKAlphaType.Opaque);
+            using var canvas = new SKCanvas(frame);
+            canvas.Clear(new SKColor(38, 50, 68));
+            var boxes = new SKRectI[4];
+            var expected = new OcrRow[4];
+            for (int i = 0; i < 4; i++)
+            {
+                paint.Color = i == 3 ? new SKColor(158, 165, 174) : new SKColor(210, 234, 255);
+                canvas.DrawText(texts[i], 18, 40 * i + 29, SKTextAlign.Left, font, paint);
+                boxes[i] = new(12, i * 40, width + 12, i * 40 + 40);
+                using var subset = new SKBitmap();
+                Assert.True(frame.ExtractSubset(subset, boxes[i]));
+                using var crop = subset.Copy();
+                var raw = reference.GetTextLine(crop, default);
+                expected[i] = OcrRow.Decode(raw.Chars, raw.CharScores);
+                Assert.NotEmpty(expected[i].Text);
+            }
+            void Check(OcrRow actual, int i)
+            {
+                Assert.Equal(expected[i].Text, actual.Text);
+                Assert.Equal(expected[i].Scores!.Length, actual.Scores!.Length);
+                for (int j = 0; j < actual.Scores.Length; j++)
+                    max = Math.Max(max, Math.Abs(expected[i].Scores![j] - actual.Scores[j]));
+                Assert.True(max < 1e-4f, $"max score difference {max}");
+            }
+            for (int i = 0; i < 4; i++) Check(direct.Infer(frame, [boxes[i]], default)[0], i);
+            for (int n = 2; n <= 4; n++)
+            {
+                var batch = direct.Infer(frame, boxes[..n], default);
+                for (int i = 0; i < n; i++) Check(batch[i], i);
+            }
+        }
+        output.WriteLine($"26 comparisons, max score difference {max}");
+    }
+
+    static SKBitmap MovingScene(string text, int phase, int rows = 1)
+    {
+        var frame = new SKBitmap(360, rows * 36, SKColorType.Bgra8888, SKAlphaType.Opaque);
+        using var canvas = new SKCanvas(frame);
+        using var gradient = SKShader.CreateRadialGradient(new(phase * 17, phase * 7), 180,
+            [new SKColor(95, 110, 120), new SKColor(22, 30, 42)], SKShaderTileMode.Clamp);
+        using var paint = new SKPaint { Shader = gradient };
+        canvas.DrawPaint(paint);
+        paint.Shader = null;
+        paint.Color = new SKColor(0, 0, 0, 90);
+        canvas.DrawPaint(paint);
+        using var face = SKTypeface.FromFamilyName("Consolas");
+        using var font = new SKFont(face, 22) { Edging = SKFontEdging.Alias };
+        paint.Color = SKColors.White;
+        for (int i = 0; i < rows; i++)
+            canvas.DrawText($"Team {i}  {text}  end", 10, 26 + i * 36, SKTextAlign.Left, font, paint);
+        return frame;
+    }
+
+    static OcrRow Strong(string text) => new(text, Scores: Enumerable.Repeat(.99f, text.Length).ToArray());
+
+    [Fact]
+    public void FiveMovingBackgroundRowsReuseWithoutChangingResults()
+    {
+        int calls = 0, hits = 0;
+        using var pool = new ModelPool<LocalOcr>(() => new((_, _) => Strong($"row {calls++}")), o => o.ClearCache());
+        using var lease = pool.Rent();
+        using var first = MovingScene("hold", 0, 5);
+        var baseline = lease.Value.ReadDetailed(first, default);
+        Assert.Equal(5, baseline.Inferred);
+        for (int i = 1; i <= 20; i++)
+        {
+            using var frame = MovingScene("hold", i, 5);
+            var scan = lease.Value.ReadDetailed(frame, default);
+            Assert.Equal(baseline.Rows.Select(r => r.Text), scan.Rows.Select(r => r.Text));
+            hits += scan.Reused;
+        }
+        output.WriteLine($"moving background hits {hits}/100");
+        Assert.True(hits >= 95);
+        lease.Dispose();
+        using var again = pool.Rent();
+        Assert.Same(lease.Value, again.Value);
+        Assert.Equal(5, again.Value.ReadDetailed(first, default).Inferred);
+    }
+
+    [Theory]
+    [InlineData("1", "2")]
+    [InlineData("c", "o")]
+    [InlineData("l", "i")]
+    [InlineData("120", "130")]
+    [InlineData("A", "B")]
+    [InlineData(".", ",")]
+    public void ChangedStrokesAlwaysInvalidateBothDirections(string a, string b)
+    {
+        using var engine = new LocalOcr((_, _) => Strong("test"));
+        foreach (var text in new[] { a, b, a })
+        {
+            using var frame = MovingScene(text, 2);
+            Assert.Equal(1, engine.ReadDetailed(frame, default).Inferred);
+        }
+    }
+
+    [Fact]
+    public void InkWeakEvidenceAndStrictModesCannotReuseGlyphs()
+    {
+        using var engine = new LocalOcr((_, _) => Strong("test"));
+        foreach (var color in new[] { Blue, Yellow, Blue })
+        {
+            using var frame = InkFixture(color, color, 1, SKColors.Black, 1);
+            Assert.Equal(1, engine.ReadDetailed(frame, default).Inferred);
+        }
+        using var a = MovingScene("hold", 1);
+        using var b = MovingScene("hold", 4);
+        Assert.Equal(1, engine.ReadDetailed(a, default).Inferred);
+        Assert.Equal(1, engine.ReadDetailed(b, default, cacheMode: OcrCacheMode.ExactOnly).Inferred);
+        Assert.Equal(1, engine.ReadDetailed(b, default, cacheMode: OcrCacheMode.ExactOnly).Reused);
+        Assert.Equal(1, engine.ReadDetailed(b, default, cacheMode: OcrCacheMode.BypassAll).Inferred);
+        foreach (var row in new[] { new OcrRow(""), new OcrRow("x", Scores: [ChatTracker.WeakScore]),
+            Strong("x") with { Segmented = true } })
+        {
+            using var weak = new LocalOcr((_, _) => row);
+            Assert.Equal(1, weak.ReadDetailed(a, default).Inferred);
+            Assert.Equal(1, weak.ReadDetailed(b, default).Inferred);
+        }
+    }
+
     static SKColor Blend(SKColor ink, SKColor background, double opacity)
     {
         byte Mix(byte a, byte b) => (byte)Math.Round(a * opacity + b * (1 - opacity));

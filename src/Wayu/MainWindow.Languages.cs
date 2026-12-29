@@ -19,7 +19,11 @@ public partial class MainWindow
         else if (TrySave(settings with { JapanMode = japan }))
         {
             settings.JapanMode = japan;
-            if (japan) localVoiceModel.Reset();
+            if (japan)
+            {
+                ocrPool.Reset();
+                localVoiceModel.Reset();
+            }
             translationMemory.Clear();
             ApplyMode();
             if(!externalAudio&&settings.AudioRouting is {Valid:true} plan&&(sarHost!=null||AudioRouting.ShouldRestore(plan,japan)))

@@ -412,7 +412,7 @@ internal sealed class SarAudioHost : IDisposable
                 {
                     Array.Clear(tx);
                     var active=job;
-                    if(active!=null&&active.Token.IsCancellationRequested){Interlocked.CompareExchange(ref job,null,active);active.Fail();active=null;}
+                    if(active!=null&&(active.Token.IsCancellationRequested||TxMuted||!CanSend)){Interlocked.CompareExchange(ref job,null,active);active.Fail();active=null;}
                     bool eligible=CanSend&&active!=null&&++txStable>=20;
                     if(eligible)
                     {
@@ -425,7 +425,11 @@ internal sealed class SarAudioHost : IDisposable
                         Volatile.Read(ref microphone)?.Fill(tx,t.Channels,t.Gen);
                     // Zero samples until a valid current request, and after any
                     // canceled/ended request. Generation is verified again by Copy.
-                    if(TxDefaultConflict){Array.Clear(tx);eligible=false;}
+                    if(TxDefaultConflict||eligible&&(active!.Done.Task.IsCanceled||active.Token.IsCancellationRequested||TxMuted))
+                    {
+                        Array.Clear(tx);eligible=false;
+                        if(active!=null){active.Fail();Interlocked.CompareExchange(ref job,null,active);}
+                    }
                     if(control.Copy(1,t,tx))
                     {
                         tlane.Published(t);
@@ -464,21 +468,27 @@ internal sealed class SarAudioHost : IDisposable
         }
         internal SpeechBlock? Read()
         {
+            int samples=ReadInto(mono,out bool gap,out long position,fullFrame:false);
+            return samples==0?null:new(MemoryMarshal.AsBytes(mono.AsSpan(0,samples)).ToArray(),gap,position);
+        }
+        internal long Generation=>generation;
+        internal int ReadInto(Span<short> target,out bool gap,out long position,bool fullFrame=true)
+        {
+            gap=false;position=pos;
             if(disposed||!host.CanReceive)throw new IOException("SAR receive unavailable.");
-            if(host.RxDefaultConflict){host.speechQueue.Discard();resampler.Reset();pendingGap=true;return null;}
+            if(host.RxDefaultConflict){host.speechQueue.Discard();resampler.Reset();pendingGap=true;return 0;}
             long current=host.RxGeneration,missing=host.speechQueue.Lost;
             if(current!=generation||missing!=lost)
             {
                 resampler.Reset();host.speechQueue.Discard();generation=current;lost=missing;pendingGap=true;
             }
+            if(fullFrame&&host.speechQueue.Depth<480)return 0;
             int n=host.speechQueue.Read(stereo,480);
-            if(n==0)return null;
-            int samples=resampler.Convert(stereo.AsSpan(0,n*2),mono);
-            if(samples==0)return null;
-            host.speechPeak.Observe(SarSignal.Peak(mono.AsSpan(0,samples)));
-            byte[] pcm=MemoryMarshal.AsBytes(mono.AsSpan(0,samples)).ToArray();
-            var block=new SpeechBlock(pcm,pendingGap,pos);pos+=samples;pendingGap=false;
-            return block;
+            if(n==0)return 0;
+            int samples=resampler.Convert(stereo.AsSpan(0,n*2),target);
+            if(samples==0)return 0;
+            host.speechPeak.Observe(SarSignal.Peak(target[..samples]));
+            gap=pendingGap;pos+=samples;pendingGap=false;return samples;
         }
         public void Dispose()
         {
@@ -503,12 +513,12 @@ internal sealed class SarAudioHost : IDisposable
         ct.ThrowIfCancellationRequested();
     }
 #endif
-    internal SendJob BeginSend(short[] samples,CancellationToken ct,bool requireActive=false)
+    internal SendJob BeginSend(short[] samples,CancellationToken ct,bool requireActive=false,SarRings? rings=null,long ticket=0)
     {
-        if(!CanSend||samples.Length is <1 or >720000)throw new IOException("SAR send unavailable.");
+        if(!CanSend||TxMuted||rings==null&&(samples.Length is <1 or >720000))throw new IOException("SAR send unavailable.");
         long generation=Interlocked.Read(ref txReadyGeneration);
         if(requireActive&&generation<0)throw new IOException("No active SAR capture stream.");
-        var work=new SendJob(samples,ct){ExpectedGeneration=requireActive?(uint)generation:null};
+        var work=new SendJob(samples,ct,rings,ticket){ExpectedGeneration=requireActive?(uint)generation:null};
         if(Interlocked.CompareExchange(ref job,work,null)!=null)throw new IOException("SAR transmit is occupied.");
         return work;
     }
@@ -516,11 +526,16 @@ internal sealed class SarAudioHost : IDisposable
     {
         Interlocked.CompareExchange(ref job,null,work);
         work.Fail();
+        work.Drain();
     }
 
-    internal sealed class SendJob(short[] samples,CancellationToken ct)
+    internal sealed class SendJob(short[] samples,CancellationToken ct,SarRings? rings=null,long ticket=0)
     {
-        int position,tail;
+        int position,tail,pending,busy;
+        bool audible;
+        // Only the control thread waits. Once Done is terminal no new clock
+        // operation can touch the mapping, even if it previously captured job.
+        internal void Drain()=>SpinWait.SpinUntil(()=>Volatile.Read(ref busy)==0);
         internal bool Bound{get;private set;}
         internal uint? ExpectedGeneration{get;init;}
         internal uint Generation{get;private set;}
@@ -530,12 +545,47 @@ internal sealed class SarAudioHost : IDisposable
         internal void Bind(uint gen){Bound=true;Generation=gen;}
         internal void Fill(Span<short> dst,int channels)
         {
+            if(rings!=null)
+            {
+                Interlocked.Increment(ref busy);
+                try
+                {
+                    if(Done.Task.IsCompleted)return;
+                    pending=rings.Copy(ticket,position,dst,channels,ref audible);
+                    if(pending<0){dst.Clear();Fail();}
+                }
+                finally{Interlocked.Decrement(ref busy);}
+                return;
+            }
             int n=Math.Min(SarWire.Frames,samples.Length-position);
             for(int i=0;i<n;i++)for(int c=0;c<channels;c++)dst[i*channels+c]=samples[position+i];
         }
         internal bool Commit()
         {
-            if(ct.IsCancellationRequested){Fail();return true;}
+            Interlocked.Increment(ref busy);
+            try
+            {
+                if(Done.Task.IsCompleted)return true;
+                if(ct.IsCancellationRequested||rings?.Canceled(ticket)==true){Fail();return true;}
+                if(rings!=null)
+                {
+                    if(pending>0)
+                    {
+                        position+=pending;
+                        rings.Advance(position);
+                        First.TrySetResult();
+                        return false;
+                    }
+                    if(++tail<20)return false;
+                    if(Done.TrySetResult())rings.End(ticket,true);
+                    return true;
+                }
+                return CommitArray();
+            }
+            finally{Interlocked.Decrement(ref busy);}
+        }
+        bool CommitArray()
+        {
             if(position<samples.Length)
             {
                 First.TrySetResult();
@@ -545,7 +595,12 @@ internal sealed class SarAudioHost : IDisposable
             if(++tail<20)return false;
             Done.TrySetResult();return true;
         }
-        internal void Fail(){First.TrySetCanceled();Done.TrySetCanceled();}
+        internal void Fail()
+        {
+            Interlocked.Increment(ref busy);
+            try{First.TrySetCanceled();if(Done.TrySetCanceled())rings?.End(ticket,false);}
+            finally{Interlocked.Decrement(ref busy);}
+        }
     }
 
     public void Dispose()
@@ -582,7 +637,7 @@ internal sealed class SarAudioHost : IDisposable
 // Retry only before Play: a streaming reader must never be consumed twice.
 internal static class RenderSetup
 {
-    internal static bool Retryable(int hr) => (uint)hr is 0x80070057 or 0x88890008 or 0x88890018 or 0x88890019;
+    internal static bool Retryable(int hr) => (uint)hr is 0x80070057 or 0x88890008 or 0x88890018 or 0x88890019 or 0x88890011 or 0x88890020;
 
     internal static T Initialize<T>(IWaveProvider source, WaveFormat mix, Func<bool,T> build,
         Action<T,IWaveProvider> init, CancellationToken ct, out bool compat) where T:class,IDisposable
@@ -590,31 +645,31 @@ internal static class RenderSetup
         var native=NativeFloat(source,mix);
         for(int step=0;;step++)
         {
-            if(step==1&&ReferenceEquals(source,native))continue;
+            if((step&1)!=0&&ReferenceEquals(source,native))continue;
             ct.ThrowIfCancellationRequested();
-            compat=step==2;
+            compat=step>=2;
             T? player=null;
             try
             {
                 player=build(compat);
-                init(player,step==1?source:native);
+                init(player,(step&1)!=0?source:native);
                 return player;
             }
             catch(Exception error)
             {
                 error.Data["renderStage"]=compat?"render_compat":"render_init";
                 try{player?.Dispose();}catch{}
-                if(compat||error is not CoreAudioException||!Retryable(error.HResult))throw;
+                if(step==3||(step==2&&ReferenceEquals(source,native))||error is not CoreAudioException||!Retryable(error.HResult))throw;
             }
         }
     }
 
-    internal static MMDevice Endpoint(MMDeviceEnumerator devices,string id)
+    internal static MMDevice Endpoint(MMDeviceEnumerator devices,string id,DataFlow flow=DataFlow.Render)
     {
         try { return devices.GetDevice(id); }
         catch(CoreAudioException ex) when ((uint)ex.HResult == 0x80070057)
         {
-            using var collection=devices.EnumerateAudioEndPoints(DataFlow.Render,DeviceState.Active);
+            using var collection=devices.EnumerateAudioEndPoints(flow,DeviceState.Active);
             foreach(var device in collection)
             {
                 bool match=false;

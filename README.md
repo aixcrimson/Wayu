@@ -2,12 +2,12 @@
 
 瓦语为 VALORANT 提供中文字幕。港服支持英文聊天、队友语音和中译英，日服支持日英混合语音和中译日。按键翻译可以复制文字，港服还可以把英文译文读给队友听。
 
-**[下载安装版](https://github.com/wxt328345174/Wayu/releases/download/v0.7.3/Wayu-0.7.3-Setup.exe)**　·　[下载 ZIP](https://github.com/wxt328345174/Wayu/releases/download/v0.7.3/Wayu-0.7.3-win-x64.zip)　｜　**[使用说明](#使用说明)**　·　[安装和配置 API](docs/start.md)　·　[常见问题](docs/faq.md)　·　[更新记录](CHANGELOG.md)
+**[下载安装版](https://github.com/wxt328345174/Wayu/releases/download/v0.7.4/Wayu-0.7.4-Setup.exe)**　·　[下载 ZIP](https://github.com/wxt328345174/Wayu/releases/download/v0.7.4/Wayu-0.7.4-win-x64.zip)　｜　**[使用说明](#使用说明)**　·　[安装和配置 API](docs/start.md)　·　[常见问题](docs/faq.md)　·　[更新记录](CHANGELOG.md)
 
 **QQ 交流群** `1109370057`（[入群二维码](support/codes/qq.png)）　｜　**抖音号** `84130924263`（瓦语 Wayu）
 
 <a id="从旧版升级"></a>
-[从旧版升级或迁移语音设备](docs/faq.md#怎么更新或回退) · 瓦语 0.7.3 已内置语言包 r27。
+[从旧版升级或迁移语音设备](docs/faq.md#怎么更新或回退) · 瓦语 0.7.4 已内置语言包 r27。
 
 ## 使用说明
 
@@ -59,7 +59,7 @@ dotnet restore Wayu.slnx --locked-mode
 dotnet test Wayu.slnx -c Release --no-restore
 ```
 
-源码内含[中英日游戏词表](https://github.com/wxt328345174/Wayu/blob/v0.7.3/src/Wayu/Assets/Glossary.tsv)。每行一个概念，别名用顿号分隔。自行编译时使用这份词表和基础指令。官方安装版和 ZIP 内置签名语言资源，词表相同，识别和翻译指令经过单独调整，输出可能有差异。
+源码内含[中英日游戏词表](https://github.com/wxt328345174/Wayu/blob/v0.7.4/src/Wayu/Assets/Glossary.tsv)。每行一个概念，别名用顿号分隔。自行编译时使用这份词表和基础指令。官方安装版和 ZIP 内置签名语言资源，词表相同，识别和翻译指令经过单独调整，输出可能有差异。
 
 ---
 

@@ -217,6 +217,7 @@ public partial class VoiceTests
 
     sealed class FailingDetector : IVoiceDetector
     {
+        public void Dispose() { }
         public float Probability(ReadOnlySpan<short> frame) => throw new ArithmeticException();
         public void Reset() { }
     }

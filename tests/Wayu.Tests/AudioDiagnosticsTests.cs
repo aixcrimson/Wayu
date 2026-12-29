@@ -298,6 +298,7 @@ public class AudioDiagnosticsTests(ITestOutputHelper output)
 {
     sealed class SilentDetector : IVoiceDetector
     {
+        public void Dispose() { }
         public float Probability(ReadOnlySpan<short> frame) => .1f;
         public void Reset() { }
     }
@@ -484,6 +485,7 @@ public class AudioDiagnosticsTests(ITestOutputHelper output)
 
     sealed class ScriptedProbDetector : IVoiceDetector
     {
+        public void Dispose() { }
         public float Probability(ReadOnlySpan<short> frame) => frame[0] switch
         {
             2100 => 0.85f,
@@ -630,6 +632,7 @@ public class AudioDiagnosticsTests(ITestOutputHelper output)
 
     sealed class MeasuringDetector(Action onFrame) : IVoiceDetector
     {
+        public void Dispose() { }
         public float Probability(ReadOnlySpan<short> frame)
         {
             onFrame();
@@ -640,6 +643,7 @@ public class AudioDiagnosticsTests(ITestOutputHelper output)
 
     sealed class PositiveOnceDetector : IVoiceDetector
     {
+        public void Dispose() { }
         public float Probability(ReadOnlySpan<short> frame) => frame[0] == 2100 ? 0.9f : 0.05f;
         public void Reset() { }
     }

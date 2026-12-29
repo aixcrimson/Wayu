@@ -293,6 +293,15 @@ public class GlossaryTests
             Assert.Equal("updated", status);
             Assert.True(updated.Phrases.TryGet(false, Source.Chat, "alpha", out var result));
             Assert.Equal("甲", result);
+            Assert.Same(updated, Load().Pack);
+            Assert.Equal((updated, "older"), LanguagePack.Load(path, updated, trusted));
+            Assert.Equal((Pack, "invalid"), LanguagePack.Load(path, Pack, other.ExportSubjectPublicKeyInfo()));
+            var stamp = File.GetLastWriteTimeUtc(path);
+            var tampered = File.ReadAllBytes(path);
+            tampered[^1] ^= 1;
+            File.WriteAllBytes(path, tampered);
+            File.SetLastWriteTimeUtc(path, stamp);
+            Assert.Equal((Pack, "signature"), Load());
             var second = new TranslationPlan(resources: updated);
             File.Delete(path);
             Assert.Equal((Pack, "builtin"), Load());

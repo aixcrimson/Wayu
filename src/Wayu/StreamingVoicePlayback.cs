@@ -41,7 +41,9 @@ internal static class StreamingVoicePlayback
             try{lifetime.Cancel();}catch(ObjectDisposedException){}
         },pttEvent,lifetime.Token);
         try{
-            if(player is IPrimaryLeaseVoiceOutputPlayer){
+            if(request.Stream!=null){
+                await ((IStreamingVoiceOutputPlayer)player).PlayStreamAsync(wrapped,lifetime.Token).ConfigureAwait(false);
+            }else if(player is IPrimaryLeaseVoiceOutputPlayer){
                 await player.PlayAsync(wrapped,lifetime.Token).ConfigureAwait(false);
             }else{
                 IAsyncDisposable? lease=null;bool ok=false;

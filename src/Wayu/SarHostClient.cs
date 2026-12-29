@@ -16,6 +16,9 @@ internal sealed class SarHostClient : IDisposable
     volatile SarHostIntent? lastIntent;
     int guardKey,guardOther,stopping,connectionVersion;
     readonly SarPttBroker ptt=new();
+    // Multiple sessions can briefly share this client. Only one producer
+    // may prepare its Tx cursor, including the time before beginSendStream.
+    internal readonly SemaphoreSlim PlaybackGate=new(1,1);
     volatile SarHostStatus state=new(false,false,false,false,false,false,false,false,false,false,false,null,null,null,0,0,0,0,0,false);
     int disposed;
     SarHostClient(SarRpcConnection rpc,string executable)
@@ -71,7 +74,9 @@ internal sealed class SarHostClient : IDisposable
                 if(!exe.StartsWith(Path.GetFullPath(SarIpc.Root)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)||
                     !string.Equals(Path.GetFileName(exe),SarIpc.HostExe,StringComparison.OrdinalIgnoreCase))
                     throw new IOException("Unexpected audio host image.");
-                return(new SarRpcConnection(pipe),exe);
+                var connection=new SarRpcConnection(pipe);
+                await connection.Negotiate();
+                return(connection,exe);
             }catch{pipe.Dispose();throw;}
         }
         if(AudioHostStartup.Running())return await Connect(6000);
@@ -167,6 +172,12 @@ internal sealed class SarHostClient : IDisposable
             if(r.Ticket<=0)throw new IOException("Invalid speech ticket");
             return r.Ticket;
         }
+        internal SarRings? Acquire()=>connection.Acquire();
+        internal async Task BeginStream(long ticket,bool requireActive,CancellationToken ct)
+        {
+            var reply=await owner.CallOn(connection,new("beginSendStream"){Ticket=ticket,RequireActive=requireActive},ct);
+            if(reply.Ticket!=ticket)throw new IOException();
+        }
         internal Task<SarReply> Status(long ticket)=>owner.CallOn(connection,new("sendStatus"){Ticket=ticket});
         internal async Task Cancel(long ticket)
         {if(connection.Connected)try{await owner.CallOn(connection,new("cancel"){Ticket=ticket});}catch{connection.Dispose();}}
@@ -194,7 +205,29 @@ internal sealed class SarHostClient : IDisposable
         }
         try
         {
-            await CallOn(connection,new("subscribe"));subscribed=true;
+            using var shared=connection.Acquire();
+            var reply=await CallOn(connection,new("subscribe"){Shared=shared?.Valid==true});subscribed=true;
+            if(shared!=null&&reply.Epoch==shared.Epoch)
+            {
+                await Task.Factory.StartNew(()=>{
+                    var buffer=new byte[320];
+                    while(gate.Poll()&&!ct.IsCancellationRequested)
+                    {
+                        connection.Token.ThrowIfCancellationRequested();
+                        if(!shared.Valid||shared.Stopped)throw new IOException("SAR receive stopped.");
+                        int count=shared.Read(buffer,out bool gap,out long position);
+                        if(count>0)
+                        {
+                            gate.Samples(buffer.AsSpan(0,count),gap?AudioClientBufferFlags.DataDiscontinuity:0,position,0);
+                            observe();
+                        }
+                        else shared.Received.WaitOne(20);
+                        if(Environment.TickCount64>=reportAt)Report();
+                    }
+                    ct.ThrowIfCancellationRequested();
+                },ct,TaskCreationOptions.LongRunning,TaskScheduler.Default).ConfigureAwait(false);
+                return;
+            }
             while(gate.Poll()&&!ct.IsCancellationRequested)
             {
                 var r=await CallOn(connection,new("read"));

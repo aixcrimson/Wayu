@@ -11,6 +11,10 @@ namespace Wayu;
 internal sealed partial class ExternalCloudTtsSynthesizer : ICloudSpeechSynthesizer
 {
     static readonly HttpClient Shared=new(new SocketsHttpHandler{
+        EnableMultipleHttp2Connections = true,
+        KeepAlivePingDelay = TimeSpan.FromSeconds(30),
+        KeepAlivePingTimeout = TimeSpan.FromSeconds(10),
+        KeepAlivePingPolicy = HttpKeepAlivePingPolicy.Always,
         AllowAutoRedirect=false,UseCookies=false,UseProxy=true,
         ConnectTimeout=TimeSpan.FromSeconds(4),PooledConnectionLifetime=TimeSpan.FromMinutes(8)
     }){Timeout=TimeSpan.FromSeconds(15)};

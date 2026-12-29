@@ -11,6 +11,120 @@ namespace Wayu.Tests;
 
 public class CaptureChatTests(ITestOutputHelper output)
 {
+    sealed class Probe : IDisposable
+    {
+        public int Disposals;
+        public void Dispose() => Interlocked.Increment(ref Disposals);
+    }
+
+    [Fact]
+    public async Task PoolKeepsOnlyOneIdleAndDefersResetUntilReturn()
+    {
+        using var pool = new ModelPool<Probe>(() => new());
+        var leases = await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => Task.Run(pool.Rent)));
+        Assert.Equal(16, leases.Select(x => x.Value).Distinct().Count());
+        await Task.WhenAll(leases.Skip(1).Select(x => Task.Run(x.Dispose)));
+        Assert.Equal(14, leases.Sum(x => x.Value.Disposals));
+        pool.Reset();
+        Assert.Equal(0, leases[0].Value.Disposals);
+        foreach (var lease in leases) lease.Dispose();
+        Assert.All(leases, x => Assert.Equal(1, x.Value.Disposals));
+        var last = pool.Rent();
+        pool.Dispose();
+        Assert.Equal(0, last.Value.Disposals);
+        last.Dispose();
+        Assert.Equal(1, last.Value.Disposals);
+        Assert.Throws<ObjectDisposedException>(() => pool.Rent());
+    }
+
+    [Fact]
+    public async Task IdleTimeoutReleasesReturnedModel()
+    {
+        using var pool = new ModelPool<Probe>(() => new(), idleTimeout: TimeSpan.FromMilliseconds(30));
+        var lease = pool.Rent();
+        lease.Dispose();
+        for (int i = 0; i < 100 && Volatile.Read(ref lease.Value.Disposals) == 0; i++) await Task.Delay(20);
+        Assert.Equal(1, lease.Value.Disposals);
+    }
+
+    sealed class OutputProbe : ISpeechSynthesizer
+    {
+        public bool IsCloud => false;
+        public int Disposals;
+        public void Dispose() => Disposals++;
+        public ValueTask<SynthesizedAudio> SynthesizeAsync(string text, SpeechSynthesisOptions options, CancellationToken ct)
+            => throw new InvalidOperationException();
+    }
+
+    [Theory]
+    [InlineData("cancel")]
+    [InlineData("voice")]
+    [InlineData("tts")]
+    [InlineData("ocr")]
+    public void AllLoadersJoinBeforeFailureOrCancellation(string failure)
+    {
+        using var stop = new CancellationTokenSource();
+        int voiceReturns = 0, ocrReturns = 0, attempts = 0;
+        var tts = new OutputProbe();
+        using var voice = new ModelPool<SileroModel>(() => new(), _ => voiceReturns++);
+        using var ocr = new ModelPool<LocalOcr>(() => new((_, _) => new("")), _ => ocrReturns++);
+        var options = new Options { TextEnabled = true, DictationEnabled = true, VoiceOutputEnabled = true };
+        var session = new LiveSession(options, new(""), _ => Assert.Fail(), Assert.Fail, Assert.Fail,
+            stop.Token, PhraseFixtures.CloudOnlyPack)
+        {
+            RentVoice = () =>
+            {
+                Interlocked.Increment(ref attempts);
+                if (failure == "voice") throw new InvalidOperationException();
+                return voice.Rent();
+            },
+            CreateTts = () =>
+            {
+                Interlocked.Increment(ref attempts);
+                if (failure is "voice" or "tts") throw new InvalidOperationException();
+                return tts;
+            },
+            RentOcr = () =>
+            {
+                Interlocked.Increment(ref attempts);
+                if (failure != "cancel") throw new InvalidOperationException();
+                stop.Cancel();
+                return ocr.Rent();
+            }
+        };
+        if (failure == "cancel") Assert.Throws<OperationCanceledException>(() => session.PrepareInputs());
+        else Assert.Equal(failure switch
+        {
+            "voice" => InputSection.Audio,
+            "tts" => InputSection.VoiceOutput,
+            _ => InputSection.Chat
+        }, Assert.Throws<LiveSession.InputException>(() => session.PrepareInputs()).Section);
+        Assert.Equal(3, attempts);
+        Assert.Equal(failure == "voice" ? 0 : 1, voiceReturns);
+        Assert.Equal(failure == "cancel" ? 1 : 0, ocrReturns);
+        Assert.Equal(failure is "voice" or "tts" ? 0 : 1, tts.Disposals);
+    }
+
+    [Fact]
+    public void ParallelFailureJoinsAndReturnsSuccessfulOcr()
+    {
+        using var ready = new ManualResetEventSlim();
+        int returned = 0;
+        using var pool = new ModelPool<LocalOcr>(() => new((_, _) => new("")), _ => returned++);
+        var session = new LiveSession(new() { TextEnabled = true, DictationEnabled = true },
+            new(""), _ => Assert.Fail(), Assert.Fail, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
+        {
+            RentVoice = () =>
+            {
+                if (!ready.Wait(TimeSpan.FromSeconds(5))) return ModelLease<SileroModel>.Owned(new());
+                throw new InvalidOperationException();
+            },
+            RentOcr = () => { ready.Set(); return pool.Rent(); }
+        };
+        Assert.Equal(InputSection.Audio, Assert.Throws<LiveSession.InputException>(() => session.PrepareInputs()).Section);
+        Assert.Equal(1, returned);
+    }
+
     [Fact]
     public void DxgiDuplicationPrefersExtendedFormatsAndFallsBackToLegacy()
     {
@@ -322,6 +436,50 @@ public class CaptureChatTests(ITestOutputHelper output)
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PendingScrollAndTimerRefreshRequireExactPixels(bool scroll)
+    {
+        var screen = new CaptureScreen("fixture", 0, 0, 1920, 1080);
+        var options = new Options { TextEnabled = true, TeamVoiceEnabled = false, ChatChineseFilter = false };
+        options.Apply(new(200, 100, 500, 120), screen.Width, screen.Height, screen.Device);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(7));
+        int calls = 0, polls = 0;
+        var subtitles = new ConcurrentQueue<Message>();
+        SKBitmap? Next()
+        {
+            if (++polls > (scroll ? 5 : 26)) { stop.Cancel(); return null; }
+            var frame = new SKBitmap(500, 120, SKColorType.Bgra8888, SKAlphaType.Opaque);
+            using var canvas = new SKCanvas(frame);
+            canvas.Clear(polls == 1 ? SKColors.Black : new SKColor(30, 30, 30));
+            using var paint = new SKPaint { Color = SKColors.White };
+            void Draw(int y, int n)
+            {
+                for (int i = 0; i < n; i++) canvas.DrawRect(12 + 8 * i, y, 4, 12, paint);
+            }
+            bool moved = scroll && polls > 1;
+            Draw(moved ? 20 : 60, 20);
+            if (moved) Draw(60, 25);
+            return frame;
+        }
+        var session = new LiveSession(options, new(""), subtitles.Enqueue, _ => { }, Assert.Fail,
+            stop.Token, PhraseFixtures.CloudOnlyPack)
+        {
+            FindScreen = _ => screen,
+            OpenCapture = (_, _) => new SyntheticCaptureFeed(Next, () => { }),
+            CreateOcr = () => new((crop, _) =>
+            {
+                calls++;
+                string text = crop.Width < 180 ? "（隊伍）蘇法: 111" : "（隊伍）蘇法: 222";
+                return new(text, Scores: Enumerable.Repeat(.99f, text.Length).ToArray());
+            })
+        };
+        try { await session.RunAsync(); } catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        Assert.Equal(scroll ? 3 : 2, calls);
+        Assert.Equal(scroll ? "111,222" : "111", string.Join(",", subtitles.Select(m => m.Original)));
+    }
+
     static SKBitmap SimpleChatFrame(string line)
     {
         var frame = new SKBitmap(500, 120, SKColorType.Bgra8888, SKAlphaType.Opaque);
@@ -360,9 +518,9 @@ public class CaptureChatTests(ITestOutputHelper output)
                 {
                     1 => SimpleChatFrame("（隊伍）蘇法: glitch"),
                     2 => SimpleChatFrame("（隊伍）蘇法: ready"),
-                    3 => SimpleChatFrame("（隊伍）蘇法: ready"),
-                    4 => SimpleChatFrame("（隊伍）蘇法: flash noise"),
-                    5 => SimpleChatFrame("（隊伍）蘇法: ready"),
+                    3 or 4 => SimpleChatFrame("（隊伍）蘇法: ready"),
+                    5 => SimpleChatFrame("（隊伍）蘇法: flash noise"),
+                    6 => SimpleChatFrame("（隊伍）蘇法: ready"),
                     _ => Finish()
                 }, () => { })
             };
@@ -516,6 +674,7 @@ public class CaptureChatTests(ITestOutputHelper output)
                 {
                     1 => new("（隊伍）蘇法: 111"),
                     2 => throw new InvalidOperationException(),
+                    3 when scenario == "append" => new("（隊伍）蘇法: 111"),
                     3 when scenario == "twice" => throw new InvalidOperationException(),
                     _ => new("（隊伍）蘇法: 222")
                 })
@@ -525,7 +684,7 @@ public class CaptureChatTests(ITestOutputHelper output)
             {
                 polls++;
                 if (polls == 3 && scenario == "cancel") stop.Cancel();
-                if (polls == 6) { stop.Cancel(); return null; }
+                if (polls == 7) { stop.Cancel(); return null; }
                 if (polls > 2 && (scenario == "idle" || scenario == "late" && polls == 3)) return null;
                 if (scenario == "append") return ChatFrame(false, polls > 1);
                 return SimpleChatFrame(polls == 1 ? "（隊伍）蘇法: 111" : "（隊伍）蘇法: 222");
@@ -536,14 +695,14 @@ public class CaptureChatTests(ITestOutputHelper output)
             var entries = log.Recent();
             var summary = Assert.Single(entries, e => e.Code == "session.stop");
             Assert.Equal(scenario == "reconnect" ? 2 : 1, opens);
-            Assert.Equal(scenario is "idle" or "cancel" ? 2 : 3, calls);
+            Assert.Equal(scenario is "idle" or "cancel" ? 2 : scenario == "append" ? 4 : 3, calls);
             Assert.Equal(scenario == "twice" ? 2 : 1, Value(summary, "ocrErrors"));
             Assert.Equal(retries, Value(summary, "ocrRetries"));
             Assert.Equal(scenario == "twice" ? 0 : retries,
                 entries.Count(e => e.Code == "ocr.scan" && e.Matches("trigger=retry")));
             Assert.Equal(expected, string.Join(",", subtitles.Select(m => m.Original)));
-            Assert.Equal(scenario == "append" ? 1 : 0, Value(summary, "ocrReused"));
-            Assert.Equal(session.Scans, Value(summary, "ocrInferred"));
+            Assert.Equal(0, Value(summary, "ocrReused"));
+            Assert.Equal(session.Scans + (scenario == "append" ? 1 : 0), Value(summary, "ocrInferred"));
             Assert.Empty(handler.Prompts);
             Assert.DoesNotContain(entries, e => e.Code == "log.invalid");
         }

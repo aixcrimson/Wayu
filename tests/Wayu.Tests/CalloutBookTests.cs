@@ -63,6 +63,31 @@ internal static class CalloutFixtures
 public class CalloutBookTests(ITestOutputHelper output)
 {
     [Fact]
+    public void SyntheticCategoriesBindOnlyTheirOwnIntegerTemplates()
+    {
+        string[][] rows = [
+            ["合成材质", "青瓷", "", "ceramic", "", "ア", ""],
+            ["合成形状", "圆形", "", "circle", "round", "イ", ""]
+        ];
+        var data = new CalloutData(new Dictionary<string, CalloutSlotData>
+        {
+            ["material"] = new("glossary", Category: "合成材质"),
+            ["shape"] = new("glossary", Category: "合成形状"),
+            ["count"] = new("int", Min: 1, Max: 20, NumberMode: "digits")
+        }, [
+            ["英译中", "kind {material} {count}", "{material}共{count}"],
+            ["英译中", "form {shape} {count}", "{count}个{shape}"]
+        ]);
+        var book = CalloutFixtures.Pack(data, rows: rows).Callouts;
+        Assert.True(book.TryTranslate(false, Source.Chat, "kind ceramic 3", null, out var first));
+        Assert.Equal("青瓷共3", first);
+        Assert.True(book.TryTranslate(false, Source.Voice, "form round 12", null, out var second));
+        Assert.Equal("12个圆形", second);
+        foreach (string miss in new[] { "kind circle 3", "form ceramic 3", "form circle 21", "/form circle 2" })
+            Assert.False(book.TryTranslate(false, Source.Chat, miss, null, out _));
+    }
+
+    [Fact]
     public void SyntheticFixtureMatchesExactIndexAndBindingCounts()
     {
         var pack = CalloutFixtures.Pack();

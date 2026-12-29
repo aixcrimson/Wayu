@@ -228,12 +228,12 @@ internal sealed class CalloutBook
             return false;
 
         var sb = new StringBuilder(raw.Length);
-        var halfRun = new StringBuilder();
+        StringBuilder? halfRun = null;
         bool pendingSpace = false;
 
         void FlushHalf()
         {
-            if (halfRun.Length == 0) return;
+            if (halfRun == null || halfRun.Length == 0) return;
             if (pendingSpace) { sb.Append(' '); pendingSpace = false; }
             sb.Append(halfRun.ToString().Normalize(NormalizationForm.FormKC));
             halfRun.Clear();
@@ -248,7 +248,7 @@ internal sealed class CalloutBook
 
             if (IsHalfwidthKanaOrPunct(v))
             {
-                halfRun.Append((char)v);
+                (halfRun ??= new StringBuilder()).Append((char)v);
                 continue;
             }
             FlushHalf();

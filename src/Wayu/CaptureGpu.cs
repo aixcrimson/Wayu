@@ -130,11 +130,30 @@ internal sealed class CaptureGpu : IDisposable
         }
     }
 
-    static void ConvertScRgb(ReadOnlySpan<byte> input, Span<byte> output)
+    static readonly byte[] HalfToSrgbLut = BuildLut();
+
+    static byte[] BuildLut()
     {
+        var table = new byte[65536];
+        for (int i = 0; i < table.Length; i++)
+            table[i] = EncodeSrgb(MathF.Min(1f, ValidLinear(BitConverter.UInt16BitsToHalf((ushort)i))));
+        return table;
+    }
+
+    internal static void ConvertScRgb(ReadOnlySpan<byte> input, Span<byte> output)
+    {
+        var raw = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ushort>(input);
         var texels = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, Half>(input);
         for (int i = 0; i < output.Length; i += 4)
         {
+            if (raw[i] <= 0x3C00 && raw[i + 1] <= 0x3C00 && raw[i + 2] <= 0x3C00)
+            {
+                output[i] = HalfToSrgbLut[raw[i + 2]];
+                output[i + 1] = HalfToSrgbLut[raw[i + 1]];
+                output[i + 2] = HalfToSrgbLut[raw[i]];
+                output[i + 3] = 255;
+                continue;
+            }
             float r = ValidLinear(texels[i]), g = ValidLinear(texels[i + 1]), b = ValidLinear(texels[i + 2]);
             // Keep hue ratios when highlights exceed the SDR range. For in-range colors
             // this is purely the linear scRGB → sRGB transfer, not a second gamma pass.

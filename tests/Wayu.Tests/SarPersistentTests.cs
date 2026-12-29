@@ -267,4 +267,70 @@ public class SarPersistentTests
         try{await second.WaitAsync(TimeSpan.FromSeconds(3));}catch(IOException){}
         Assert.Equal(1,keys.Releases);
     }
+
+    [Fact]
+    public void MappingIsPrivateExclusiveAndBoundToHostEpoch()
+    {
+        using var host=SarRings.Create();
+        Assert.NotNull(host);
+        Assert.Null(SarRings.Create(host.Id));
+        Assert.Null(SarRings.Open(host.Id,host.Epoch+1));
+        using var client=SarRings.Open(host.Id,host.Epoch);
+        Assert.NotNull(client);
+        using var next=SarRings.Create();
+        Assert.NotNull(next);
+        Assert.NotEqual(next.Epoch,host.Epoch);
+        Assert.NotEqual(next.Id,host.Id);
+        foreach(var signal in new[]{client.Received,client.Space,client.Changed})
+        {
+            var acl=signal.GetAccessControl();
+            var sid=typeof(System.Security.Principal.SecurityIdentifier);
+            Assert.Equal(SarIpc.Sid,acl.GetOwner(sid)!.Value);
+            Assert.True(acl.AreAccessRulesProtected);
+            var rules=acl.GetAccessRules(true,true,sid).Cast<System.Security.AccessControl.EventWaitHandleAccessRule>().ToArray();
+            Assert.Equal(2,rules.Length);
+            Assert.Contains(rules,x=>x.IdentityReference.Value=="S-1-5-2"&&x.AccessControlType==System.Security.AccessControl.AccessControlType.Deny);
+            Assert.Contains(rules,x=>x.IdentityReference.Value==SarIpc.Sid&&x.AccessControlType==System.Security.AccessControl.AccessControlType.Allow);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MappingNegotiationWithoutSubscriptionKeepsLegacyPipeUsable(bool valid)
+    {
+        using var rings=SarRings.Create();
+        Assert.NotNull(rings);
+        var name=SarIpc.PipeName(Guid.NewGuid().ToString("N"));
+        using var server=SarIpc.Server(name);
+        using var client=SarIpc.Client(name);
+        using var stop=new CancellationTokenSource(5000);
+        var ct=stop.Token;
+        var wait=server.WaitForConnectionAsync(ct);
+        await client.ConnectAsync(ct);await wait;
+        using var rpc=new SarRpcConnection(client);
+        var handshake=rpc.Negotiate();
+        Assert.Equal("shm",(await SarIpc.Read<SarRequest>(server,ct)).Op);
+        await SarIpc.Write(server,new SarReply(true){Mapping=rings.Id,Epoch=valid?rings.Epoch:0},ct);
+        await handshake;
+        using var shared=rpc.Acquire();
+        if(valid)
+        {
+            Assert.NotNull(shared);
+            var ticket=shared.Prepare();
+            shared.Write([1,2]);shared.Finish();
+            Assert.True(rings.Arm(ticket));
+        }
+        else
+        {
+            Assert.Null(shared);
+            foreach(var op in new[]{"read","send","sendStatus"})
+            {
+                var call=rpc.Call(new(op){Pcm=[1,0]},ct);
+                Assert.Equal(op,(await SarIpc.Read<SarRequest>(server,ct)).Op);
+                await SarIpc.Write(server,new SarReply(true){Done=true},ct);
+                Assert.True((await call).Done);
+            }
+        }
+    }
 }

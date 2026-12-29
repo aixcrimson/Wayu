@@ -34,6 +34,8 @@ public partial class MainWindow : Window
     TrayIcon? tray;
     readonly TranslationMemory translationMemory = new();
     readonly ModelScheduler modelScheduler = new();
+    readonly ModelPool<LocalOcr> ocrPool = new(() => new(), ocr => ocr.ClearCache());
+    readonly ModelPool<SileroModel> vadPool = new(() => new());
     LiveSession? live;
     CancellationTokenSource? running;
     Task? worker;
@@ -178,15 +180,20 @@ public partial class MainWindow : Window
             e.Cancel = true;
             support?.Close();
             Persist();
+            hiddenToTray = true;
             Hide();
             appLog.Info("window.hidden", $"running={live != null}");
         }
         base.OnClosing(e);
     }
 
+    bool hiddenToTray, previewDirty;
+
     internal void RestoreFromTray()
     {
         if (closing || pickingArea) return;
+        hiddenToTray = false;
+        if (previewDirty) RenderPreview();
         if (!IsVisible) Show();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
@@ -236,6 +243,8 @@ public partial class MainWindow : Window
         replyTimer.Stop();
         tray?.Dispose();
         tray = null;
+        ocrPool.Dispose();
+        vadPool.Dispose();
         base.OnClosed(e);
     }
     void RefreshSupport()
@@ -1221,6 +1230,15 @@ public partial class MainWindow : Window
     void Render(Caption[] captions, bool resetPosition = false)
     {
         rows = captions;
+        if (hiddenToTray && overlay != null) previewDirty = true;
+        else RenderPreview();
+        overlay?.Render(rows, settings.Font, historyOpen, resetPosition);
+        SetReplyOpacity(replyOpacity);
+    }
+
+    void RenderPreview()
+    {
+        previewDirty = false;
         FontText.Text = $"{settings.Font:0} px";
         bool hasReplyArea = Preview.ReserveReply || Preview.HasReplyLine;
         // Size the viewport for three sample rows and a reply, independent of the
@@ -1229,8 +1247,6 @@ public partial class MainWindow : Window
         Preview.Render(rows, settings.Font, hideReply: historyOpen);
         if (hasReplyArea && !historyOpen) PreviewScroll.ScrollToTop();
         else PreviewScroll.ScrollToEnd();
-        overlay?.Render(rows, settings.Font, historyOpen, resetPosition);
-        SetReplyOpacity(replyOpacity);
     }
     internal void ReserveReplyArea(bool enabled)
     {
@@ -1498,12 +1514,12 @@ public partial class MainWindow : Window
 
     LiveSession CreateSession(Options config, ModelServices services, LogScope log, CancellationToken ct)
     {
-        void Update(Action apply) => Dispatcher.BeginInvoke(() => { if (!ct.IsCancellationRequested) apply(); });
+        void Update(Action apply) => Dispatcher.BeginInvoke(DispatcherPriority.Normal, () => { if (!ct.IsCancellationRequested) apply(); });
         SessionDiagnostics? diagnostics = null;
         void PostCaption(long id, Source source, Action apply)
         {
             var work = diagnostics?.Track();
-            Dispatcher.BeginInvoke(() =>
+            Dispatcher.BeginInvoke(DispatcherPriority.Normal, () =>
             {
                 using (work)
                 {
@@ -1526,6 +1542,8 @@ public partial class MainWindow : Window
         {
             Log = log,
             ChatAuthorChanged = author => PostCaption(author.Id, Source.Chat, () => RefreshChatAuthor(author)),
+            RentOcr = ocrPool.Rent,
+            RentVoice = vadPool.Rent,
             ReplyClipboard = new WindowsReplyClipboard(owner),
             OutputDevices = OutputDevices,
             CreateTts = config.CanVoiceOutput ? OpenVoiceModel : null,

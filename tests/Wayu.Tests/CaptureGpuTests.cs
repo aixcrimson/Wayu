@@ -6,6 +6,38 @@ namespace Wayu.Tests;
 
 public sealed class CaptureGpuTests(ITestOutputHelper output)
 {
+    [Fact]
+    public void ScRgbMatchesScalarForEveryHalfAndMixedHighlights()
+    {
+        static float Linear(ushort bits)
+        {
+            float x = (float)BitConverter.UInt16BitsToHalf(bits);
+            return float.IsFinite(x) ? MathF.Max(0, x) : 0;
+        }
+        static byte Encode(float v) => (byte)Math.Clamp(MathF.Round(255f *
+            (v <= .0031308f ? 12.92f * v : 1.055f * MathF.Pow(v, 1f / 2.4f) - .055f)), 0, 255);
+
+        ushort[] special = [0x4000, 0xbc00, 0x8000, 0x7e00, 0x7c00, 0xfc00, 0x3800];
+        var raw = new ushort[65536 * 8];
+        var expected = new byte[raw.Length];
+        var actual = new byte[raw.Length];
+        for (int i = 0; i < raw.Length; i += 4)
+        {
+            int k = i / 8;
+            raw[i] = (ushort)k;
+            raw[i + 1] = i % 8 == 0 ? (ushort)0x3400 : special[k % special.Length];
+            raw[i + 2] = i % 8 == 0 ? (ushort)0x3c00 : special[k / special.Length % special.Length];
+            float r = Linear(raw[i]), g = Linear(raw[i + 1]), b = Linear(raw[i + 2]);
+            float peak = MathF.Max(1, MathF.Max(r, MathF.Max(g, b)));
+            expected[i] = Encode(b / peak);
+            expected[i + 1] = Encode(g / peak);
+            expected[i + 2] = Encode(r / peak);
+            expected[i + 3] = 255;
+        }
+        CaptureGpu.ConvertScRgb(System.Runtime.InteropServices.MemoryMarshal.AsBytes(raw.AsSpan()), actual);
+        Assert.Equal(expected, actual);
+    }
+
     static uint Sample(int x, int y) => ((uint)((13 * x + 7 * y) % 251) << 16) |
         ((uint)((x + 19 * y) % 251) << 8) | (uint)((31 * x + y) % 251);
 

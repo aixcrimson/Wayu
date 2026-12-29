@@ -87,6 +87,7 @@ internal readonly record struct VoicePlaybackRequest(
     float MonitorGain)
 {
     internal Action? MonitorFailed { get; init; }
+    internal bool IsolateReader {get;init;}
     internal StreamingVoiceBuffer? Stream { get; init; }
     internal Func<CancellationToken,Task<IAsyncDisposable>>? StartPrimary { get; init; }
     internal Action<IAsyncDisposable>? EndPrimary { get; init; }
@@ -224,7 +225,7 @@ internal sealed class VoiceOutputPlayer(Func<VoicePlaybackRequest, string, float
             using var client = endpoint.CreateAudioClient();
             var mix = client.MixFormat;
             var audio = request.Audio;
-            var reader=request.Stream?.Reader(gain,monitor,ct,requireStart:true);
+            var reader=request.Stream?.Reader(gain,monitor,ct,requireStart:true,abortOwnerOnUnderrun:!request.IsolateReader);
             ISampleProvider pipeline = reader is null ? new CancelFadeSampleProvider(audio.Samples, audio.SampleRate, gain, ct) : reader;
             int sampleRate=request.Stream==null?audio.SampleRate:VoiceTtsCatalog.SampleRate;
             if (sampleRate != mix.SampleRate) pipeline = new WdlResamplingSampleProvider(pipeline, mix.SampleRate);

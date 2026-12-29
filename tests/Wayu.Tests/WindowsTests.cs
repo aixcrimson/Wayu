@@ -17,6 +17,41 @@ namespace Wayu.Tests;
 
 public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.UiHost>
 {
+    [Fact]
+    public Task CaptionSlotsRebindAcrossHistoryReplyAndEmptyViews() => ui.RunAsync(_ =>
+    {
+        var board = new CaptionBoard();
+        var layout = Assert.IsType<DockPanel>(board.Child);
+        var voice = CaptionBoard.Sample(true)[2];
+        var chat = CaptionBoard.Sample()[0];
+        board.Render([voice], 20);
+        var first = Assert.Single(CaptionLines(layout));
+        var who = Assert.IsType<TextBlock>(first.Children[0]);
+        var pair = Assert.IsType<StackPanel>(first.Children[1]);
+        for (int pass = 0; pass < 3; pass++)
+        {
+            board.Render(Enumerable.Repeat(voice, 8 + pass).ToArray(), 20, true, 100, 120);
+            Assert.Equal(8 + pass, CaptionLines(layout).Length);
+            Assert.Same(first, CaptionLines(layout)[0]);
+            Assert.Equal("语音", AutomationProperties.GetHelpText(who));
+            Assert.Equal(2, pair.Children.Count);
+            Assert.Equal("ja-jp", ((TextBlock)pair.Children[1]).Language.IetfLanguageTag);
+            board.Reply = voice.Message;
+            board.Render([chat], 16, false, 80, 120);
+            Assert.NotNull(board.ReplyLine);
+            Assert.Same(first, Assert.Single(CaptionLines(layout)));
+            Assert.Equal("文字", AutomationProperties.GetHelpText(who));
+            Assert.Single(pair.Children);
+            Assert.Equal(16, ((TextBlock)pair.Children[0]).FontSize);
+            board.Reply = null;
+            board.Render([], 18);
+            Assert.Empty(layout.Children);
+            Assert.Empty(AutomationProperties.GetHelpText(who));
+            Assert.Empty(((TextBlock)pair.Children[0]).Text);
+            board.Render([voice], 18);
+        }
+    }, 30);
+
     // WPF permits one Application per AppDomain, even after Shutdown. Both tests
     // run on its STA, with independent windows, services and temporary files.
     public sealed class UiHost : IDisposable
@@ -777,12 +812,19 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                     Assert.False(window.IsVisible);
                     Press(0);
                     Press(Options.DefaultHistoryKey);
-                    CheckVisibleCaptions(window, overlay, 5);
+                    Assert.Equal(5, CaptionLines((DockPanel)overlay.Board.Child).Length);
+                    var preview = (DockPanel)window.Preview.Child;
+                    Assert.Equal(3, CaptionLines(preview).Length);
+                    var label = (TextBlock)CaptionLines(preview)[0].Children[0];
+                    AutomationProperties.SetHelpText(label, "hidden");
                     Assert.True(overlay.IsExcludedFromDuplication);
                     Press(0);
                     CheckVisibleCaptions(window, overlay, 3);
                     if (waitForIdle && i == 0) CheckIdleCaptions(window, overlay);
+                    Assert.Equal("hidden", AutomationProperties.GetHelpText(label));
                     window.RestoreFromTray();
+                    Assert.NotEqual("hidden", AutomationProperties.GetHelpText(label));
+                    CheckVisibleCaptions(window, overlay, 3);
                     Assert.True(window.IsVisible);
                     Assert.Equal("暂停翻译", window.StartButton.Content);
                 }
@@ -2937,12 +2979,13 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         CheckBilingual(voice, "等等", "wait");
         Assert.Equal(Color.FromRgb(0x9A, 0xC6, 0xDA), Ink(Label(voice)));
         Assert.All(Body(voice), text => Assert.Equal(Colors.White, Ink(text)));
+        var voiceInk = Body(voice).Select(Ink).ToArray(); // Layout rebinds the same grid.
         Layout([new(new(1, 1, Source.Chat, "Young", "Behind you", "在你身后"), false),
             new(new(2, 2, Source.Chat, "You", "wait", "等等"), false),
             new(new(3, 3, Source.Chat, "我", "Please wait for everyone before going B.",
                 "等大家都到了以后再一起走，先别着急，注意身后的动静。"), true)], 24);
         Assert.Equal(new[] { "队伍", "队伍", "我" }, CaptionLines(content).Select(l => Label(l).Text));
-        Assert.Equal(Body(voice).Select(Ink), Body(CaptionLines(content)[^1]).Select(Ink));
+        Assert.Equal(voiceInk, Body(CaptionLines(content)[^1]).Select(Ink));
         Layout([new(new(1, 1, Source.Chat, "ME", "wait", "等等"), false),
             new(new(2, 2, Source.Chat, "我 （聖祈）", "Behind you", "在你身后"), true)], 15);
         Assert.Equal(new[] { "队伍", "我" }, CaptionLines(content).Select(line => Label(line).Text));

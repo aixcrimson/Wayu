@@ -1014,8 +1014,10 @@ internal sealed class VoiceGate
 internal sealed class AudioLane(bool microphone, Options config, IVoiceDetector detector, Action<Clip, DictationRequest?> emit,
     Action<string> warn, LogScope log, IReplyClipboard clipboard,
     Func<SideButtonListener?>? listen = null, Action<DictationRequest, ReplyPhase>? phaseChanged = null,
-    Func<CancellationToken>? voiceOutputToken = null, SarHostClient? sar = null)
+    Func<CancellationToken>? voiceOutputToken = null, SarHostClient? sar = null) : IDisposable
 {
+    public void Dispose() => detector.Dispose();
+
     string Input => microphone ? "microphone" : "sar_rx";
     readonly SegmentCounter counter = new();
     string audioStage = "endpoint";

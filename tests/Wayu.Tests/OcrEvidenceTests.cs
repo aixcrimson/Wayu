@@ -301,6 +301,10 @@ public class OcrEvidenceTests
         Assert.Equal(scan.Rows[0].Sample, e.BodySample(0));
         Assert.Equal(scan.Rows[1].Sample, e.BodySample(8));
         frame.SetPixel(12, 5, SKColor.Parse("#FEFEFE"));
+        var stable = Scan(engine, frame);
+        Assert.Equal((2, 0, 3), (stable.Scan.Reused, stable.Scan.Inferred, calls));
+        // Remove a core stroke pixel to force a new header sample.
+        frame.SetPixel(12, 5, SKColor.Parse("#172B39"));
         var next = Scan(engine, frame);
         Assert.Equal((1, 1, 4), (next.Scan.Reused, next.Scan.Inferred, calls));
         var newer = Assert.Single(next.Parsed).Evidence!;

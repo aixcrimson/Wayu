@@ -159,4 +159,63 @@ public class KittenTtsSynthesizerTests
         }
         finally { File.Delete(path); }
     }
+
+    [Fact]
+    public async Task SharedDictionaryRetriesFailedConstructionAndRefreshes()
+    {
+        string path=Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path,"cat K AE1 T");
+            using(var exclusive=File.Open(path,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+                Assert.ThrowsAny<IOException>(()=>CmuDictPhonemizer.Shared(path));
+            var all=await Task.WhenAll(Enumerable.Range(0,16).Select(_=>Task.Run(()=>CmuDictPhonemizer.Shared(path))));
+            Assert.All(all,x=>Assert.Same(all[0],x));
+            File.SetLastWriteTimeUtc(path,File.GetLastWriteTimeUtc(path).AddMinutes(-1));
+            var changed=CmuDictPhonemizer.Shared(path);
+            Assert.NotSame(all[0],changed);
+            File.AppendAllText(path,"\ndog D AO1 G");
+            Assert.NotSame(changed,CmuDictPhonemizer.Shared(path));
+        }
+        finally{File.Delete(path);}
+    }
+
+    [Fact]
+    public async Task KittenStreamUsesPhysicalCoreThresholdAndStopsBetweenChunks()
+    {
+        Assert.Equal(2,KittenTtsSynthesizer.Threads(0x7f));
+        Assert.Equal(4,KittenTtsSynthesizer.Threads(0x5555));
+        var root=new DirectoryInfo(AppContext.BaseDirectory);
+        while(root!=null&&!File.Exists(Path.Combine(root.FullName,"Wayu.slnx")))root=root.Parent;
+        if(root==null)return;
+        string model=Path.Combine(root.FullName,"models","tts","kitten-en-v1");
+        if(!File.Exists(Path.Combine(model,VoiceTtsCatalog.LocalFiles[0].RelativePath)))return;
+        using var synth=new KittenTtsSynthesizer(model);
+        const string text="Go. Wait.";
+        SpeechSynthesisOptions options=new(VoiceTtsCatalog.DefaultLocalVoiceId,100);
+        List<byte[]> chunks=[];
+        var result=await synth.ProduceAsync(text,options,(pcm,ct)=>{
+            chunks.Add(pcm.ToArray());return ValueTask.CompletedTask;
+        },default);
+        Assert.Equal(2,chunks.Count);
+        Assert.Equal(chunks.Sum(x=>x.Length),result.PcmBytes);
+        var full=await synth.SynthesizeAsync(text,options,default);
+        Assert.Equal(24000,full.SampleRate);
+        // The ONNX graph samples noise. Independent runs may trim different
+        // endpoints. Verify exact PCM equivalence on identical raw chunks below.
+        Assert.InRange(Math.Abs(full.DurationMs-result.PcmBytes/48),0,250);
+        var raw=new[]{Enumerable.Repeat(.4f,3000).ToArray(),Enumerable.Repeat(-.6f,4500).ToArray()};
+        var polished=raw.Select(KittenTtsSynthesizer.PolishChunk).ToArray();
+        Assert.Equal(KittenTtsSynthesizer.EncodePcm(polished.SelectMany(x=>x).ToArray()),
+            polished.SelectMany(KittenTtsSynthesizer.EncodePcm).ToArray());
+        var clamped=System.Runtime.InteropServices.MemoryMarshal.Cast<byte,short>(
+            KittenTtsSynthesizer.EncodePcm([-1.5f,-1f,0f,1f,1.5f])).ToArray();
+        Assert.Equal([short.MinValue,short.MinValue,(short)0,short.MaxValue,short.MaxValue],clamped);
+        using var cancel=new CancellationTokenSource();
+        int calls=0;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>synth.ProduceAsync(text,options,(_,ct)=>{
+            calls++;cancel.Cancel();return ValueTask.CompletedTask;
+        },cancel.Token));
+        Assert.Equal(1,calls);
+    }
 }

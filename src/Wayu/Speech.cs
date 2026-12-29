@@ -1,7 +1,6 @@
 using System.IO;
 using System.Runtime.InteropServices;
 using Microsoft.ML.OnnxRuntime;
-using Microsoft.ML.OnnxRuntime.Tensors;
 
 namespace Wayu;
 
@@ -34,7 +33,7 @@ public sealed record Clip(long Start, long LastSound, byte[] Wav)
     }
 }
 
-internal interface IVoiceDetector
+internal interface IVoiceDetector : IDisposable
 {
     float Probability(ReadOnlySpan<short> frame);
     void Reset();
@@ -87,34 +86,46 @@ internal sealed class SileroModel : IDisposable
     {
         readonly float[] samples = new float[64 + Utterances.Frame];
         readonly float[] state = new float[256];
-        readonly NamedOnnxValue[] feed;
+        static readonly string[] InputNames = ["input", "state", "sr"];
+        static readonly string[] OutputNames = ["output", "stateN"];
+        readonly float[] score = new float[1], next = new float[256];
+        readonly OrtValue[] inputs = new OrtValue[3], outputs = new OrtValue[2];
         readonly InferenceSession session;
+        readonly RunOptions options = new();
+        bool disposed;
 
         public Detector(InferenceSession session)
         {
             this.session = session;
-            feed = [
-                NamedOnnxValue.CreateFromTensor("input", new DenseTensor<float>(samples, [1, samples.Length])),
-                NamedOnnxValue.CreateFromTensor("state", new DenseTensor<float>(state, [2, 1, 128])),
-                NamedOnnxValue.CreateFromTensor("sr", new DenseTensor<long>(new long[] { 16000 }, Array.Empty<int>()))
-            ];
+            try
+            {
+                inputs[0] = OrtValue.CreateTensorValueFromMemory(samples, [1, samples.Length]);
+                inputs[1] = OrtValue.CreateTensorValueFromMemory(state, [2, 1, 128]);
+                inputs[2] = OrtValue.CreateTensorValueFromMemory(new long[] { 16000 }, []);
+                outputs[0] = OrtValue.CreateTensorValueFromMemory(score, [1, 1]);
+                outputs[1] = OrtValue.CreateTensorValueFromMemory(next, [2, 1, 128]);
+            }
+            catch { Dispose(); throw; }
+        }
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            foreach (var value in inputs) value?.Dispose();
+            foreach (var value in outputs) value?.Dispose();
+            options.Dispose();
         }
 
         public float Probability(ReadOnlySpan<short> frame)
         {
+            ObjectDisposedException.ThrowIf(disposed, this);
             if (frame.Length != Utterances.Frame) throw new ArgumentException(nameof(frame));
             samples.AsSpan(^64).CopyTo(samples);
             for (int i = 0; i < frame.Length; i++) samples[64 + i] = frame[i] / 32768f;
-            using var outputs = session.Run(feed);
-            DisposableNamedOnnxValue? stateN = null, output = null;
-            foreach (var item in outputs)
-            {
-                if (item.Name == "stateN") stateN = item;
-                else if (item.Name == "output") output = item;
-            }
-            var next = (DenseTensor<float>)(stateN ?? throw new InvalidOperationException()).AsTensor<float>();
-            next.Buffer.Span.CopyTo(state);
-            return (output ?? throw new InvalidOperationException()).AsTensor<float>().GetValue(0);
+            session.Run(options, InputNames, inputs, OutputNames, outputs);
+            next.AsSpan().CopyTo(state);
+            return score[0];
         }
 
         public void Reset()

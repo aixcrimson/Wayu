@@ -20,6 +20,7 @@ public class VoiceOutputPlayerTests
     [InlineData(1,"N")]
     [InlineData(2,"NR")]
     [InlineData(3,"NRP")]
+    [InlineData(4,"NRPQ")]
     public void RenderTriesNativeThenRawThenPolling(int success,string expected)
     {
         var source=new Source(2);
@@ -28,12 +29,11 @@ public class VoiceOutputPlayerTests
         bool polling=false;
         using var result=RenderSetup.Initialize(source,new WaveFormatExtensible(48000,32,2,3),
             p=>{polling=p;return new Player(()=>released++);},(_,input)=>{
-                calls+=polling?"P":input==source?"R":"N";
-                if(polling)Assert.NotSame(source,input);
+                calls+=polling?(input==source?"Q":"P"):input==source?"R":"N";
                 if(calls.Length<success)throw new CoreAudioException(unchecked((int)0x80070057));
             },default,out bool compat);
         Assert.Equal(expected,calls);
-        Assert.Equal(success==3,compat);
+        Assert.Equal(success>=3,compat);
         Assert.Equal(success-1,released);
         Assert.Equal(0,source.Reads);
     }
@@ -43,6 +43,8 @@ public class VoiceOutputPlayerTests
     [InlineData(0x88890008u,2)]
     [InlineData(0x88890018u,2)]
     [InlineData(0x88890019u,2)]
+    [InlineData(0x88890011u,2)]
+    [InlineData(0x88890020u,2)]
     [InlineData(0x88890004u,1)]
     [InlineData(0x80070005u,1)]
     public void RenderFailureIsBounded(uint hr,int expected)
@@ -197,5 +199,88 @@ public class VoiceOutputPlayerTests
             await player.PlayAsync(request with { OutputDeviceId = "next" }, default).WaitAsync(TimeSpan.FromSeconds(2));
         }
         finally { blocked.TrySetResult(); }
+    }
+
+    [Fact]
+    public void CaptureRetriesOnlyFailedStartsAndSuppressesTheirStops()
+    {
+        var calls=new List<(bool,bool)>();
+        int disposed=0,stops=0;
+        Action<bool>? notify=null;
+        using var input=CaptureSetup.Initialize((poll,native)=>{
+            calls.Add((poll,native));
+            return new Player(()=>{disposed++;notify!(false);});
+        },(_,_,callback)=>{
+            notify=callback;
+            if(calls.Count==1) throw new NotSupportedException();
+            if(calls.Count<4) throw new CoreAudioException(unchecked((int)0x88890011));
+        },_=>stops++);
+        Assert.Equal([(false,false),(true,false),(false,true),(true,true)],calls);
+        Assert.Equal(3,disposed);
+        Assert.Equal(0,stops);
+        notify!(true);
+        Assert.Equal(1,stops);
+    }
+
+    [Theory]
+    [InlineData(0x80070005u,1,"pcm_event")]
+    [InlineData(0x88890020u,4,"native_poll")]
+    public void CaptureFailureIsBounded(uint hr,int attempts,string stage)
+    {
+        int disposed=0,stops=0;
+        var ex=Assert.Throws<CoreAudioException>(()=>CaptureSetup.Initialize(
+            (_,_)=>new Player(()=>disposed++),(_,_,_)=>throw new CoreAudioException((int)hr),_=>stops++));
+        Assert.Equal(attempts,disposed);
+        Assert.Equal(stage,ex.Data["captureStage"]);
+        Assert.Equal(0,stops);
+    }
+
+    [Theory]
+    [InlineData(48000,2,32,true,16000)]
+    [InlineData(48000,4,32,true,48000)]
+    [InlineData(48000,8,32,true,16000)]
+    [InlineData(48000,4,32,true,16000)]
+    [InlineData(48000,2,24,false,16000)]
+    [InlineData(48000,8,32,true,48000)]
+    [InlineData(44100,2,24,false,16000)]
+    [InlineData(8000,1,16,false,16000)]
+    [InlineData(8000,1,16,false,48000)]
+    [InlineData(96000,2,32,false,48000)]
+    public void CaptureMixesAndResamplesPackets(int rate,int channels,int bits,bool floating,int target)
+    {
+        WaveFormat format=floating && channels==2 ? WaveFormat.CreateIeeeFloatWaveFormat(rate,channels)
+            : rate==48000 ? new WaveFormatExtensible(rate,bits,channels,(1<<channels)-1)
+            : new WaveFormat(rate,bits,channels);
+        var packet=new byte[rate/100*format.BlockAlign];
+        for(int i=0;i<packet.Length;i+=bits/8)
+        {
+            bool left=channels>1 && i%format.BlockAlign==0;
+            if(floating) BitConverter.TryWriteBytes(packet.AsSpan(i),left?-.25f:.5f);
+            else packet[i+bits/8-1]=left?(byte)224:(byte)64;
+        }
+        int calls=0;
+        AudioClientBufferFlags expected=0;
+        var adapter=new CaptureAdapter(format,target,(data,flags,pos,qpc)=>{
+            Assert.Equal(expected,flags);
+            Assert.Equal(123,pos);
+            Assert.Equal(456,qpc);
+            Assert.Equal(target/100*2,data.Length);
+            if(expected!=0) Assert.False(data.ContainsAnyExcept((byte)0));
+            else
+            {
+                double mean=channels==1?.5:.5-.75/channels;
+                Assert.InRange(Math.Abs(BitConverter.ToInt16(data[^2..])-mean*32768),0,8);
+            }
+            calls++;
+        });
+        for(int i=0;i<20;i++) adapter.Receive(packet,0,123,456);
+        expected=AudioClientBufferFlags.Silent;
+        adapter.Receive(packet,expected,123,456);
+        expected=0;
+        adapter.Receive(packet,0,123,456);
+        Array.Clear(packet);
+        expected=AudioClientBufferFlags.DataDiscontinuity;
+        adapter.Receive(packet,expected,123,456);
+        Assert.Equal(23,calls);
     }
 }

@@ -8,6 +8,7 @@ public sealed class VoiceCallbackPerformanceTests(ITestOutputHelper output)
 {
     sealed class CountingDetector(IVoiceDetector detector) : IVoiceDetector
     {
+        public void Dispose() => detector.Dispose();
         public int Frames { get; private set; }
         public float Probability(ReadOnlySpan<short> frame)
         {
@@ -34,7 +35,7 @@ public sealed class VoiceCallbackPerformanceTests(ITestOutputHelper output)
         {
             long now = 0;
             int mismatches = 0;
-            var detector = new CountingDetector(model.CreateDetector());
+            using var detector = new CountingDetector(model.CreateDetector());
             var gate = new VoiceGate(detector, _ => { }, () => Permit.Capture, clock: () => now, buffered: buffered);
             try
             {

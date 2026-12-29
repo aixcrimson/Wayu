@@ -9,9 +9,47 @@ namespace Wayu.Tests;
 
 public partial class VoiceTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AudioLanesReleaseDetectorsAfterCaptureOrFailedSetup(bool failSecond)
+    {
+        var detectors = new List<Marker>();
+        int started = 0;
+        var session = new LiveSession(new Options
+            { TextEnabled = false, TeamVoiceEnabled = true, DictationEnabled = true },
+            new ModelServices(""), _ => Assert.Fail(), _ => { }, _ => { }, CancellationToken.None, PhraseFixtures.CloudOnlyPack)
+        {
+            CreateDetector = _ =>
+            {
+                if (failSecond && detectors.Count == 1) throw new InvalidOperationException("synthetic");
+                var marker = new Marker();
+                detectors.Add(marker);
+                return marker;
+            },
+            RunAudio = async (_, token) =>
+            {
+                var marker = detectors[started++];
+                if (started == 2)
+                {
+                    try { await Task.Delay(Timeout.Infinite, token); }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+                }
+                Assert.Equal(0, marker.Disposals);
+            }
+        };
+        if (failSecond) await Assert.ThrowsAsync<InvalidOperationException>(() => session.RunAsync());
+        else await session.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(failSecond ? 0 : 2, started);
+        Assert.Equal(failSecond ? 1 : 2, detectors.Count);
+        Assert.All(detectors, marker => Assert.Equal(1, marker.Disposals));
+    }
+
     // The stub maps synthetic frame markers to the boundary probability. No recording devices.
     sealed class Marker : IVoiceDetector
     {
+        public int Disposals { get; private set; }
+        public void Dispose() => Disposals++;
         public int Calls { get; private set; }
         public int Resets { get; private set; }
         public float Probability(ReadOnlySpan<short> frame)
@@ -94,6 +132,7 @@ public partial class VoiceTests
 
     sealed class LingeringVoice : IVoiceDetector
     {
+        public void Dispose() { }
         public float Probability(ReadOnlySpan<short> frame) => .99f;
         public void Reset() { }
     }
@@ -440,8 +479,8 @@ public partial class VoiceTests
     public void RealSileroHasIndependentStreamStateAndRejectsSyntheticNoise()
     {
         using var silero = new SileroModel();
-        var a = silero.CreateDetector();
-        var b = silero.CreateDetector();
+        using var a = silero.CreateDetector();
+        using var b = silero.CreateDetector();
         var silence = new short[512];
         float first = a.Probability(silence);
         Assert.InRange(first, 0, .49f);
@@ -455,6 +494,11 @@ public partial class VoiceTests
         gate.Feed(new short[16000], 2000);
         gate.Gate(false);
         Assert.Equal(first, a.Probability(silence), 5);
+        for (int i = 0; i + 512 <= noise.Length; i += 512)
+            Assert.Equal(a.Probability(noise.AsSpan(i, 512)), b.Probability(noise.AsSpan(i, 512)), 6);
+        a.Dispose();
+        a.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => a.Probability(silence));
     }
 
     [Fact]

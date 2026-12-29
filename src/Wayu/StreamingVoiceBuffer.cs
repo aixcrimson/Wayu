@@ -105,8 +105,8 @@ internal sealed class StreamingVoiceBuffer : IDisposable
         for(int i=0;i<length;i++)result[i]=Get(i);
         return new(result,Rate);
     }
-    internal StreamReader Reader(float gain,bool monitor,CancellationToken cancel,bool requireStart=false)=>new(this,gain,monitor,cancel,requireStart);
-    internal sealed class StreamReader(StreamingVoiceBuffer owner,float gain,bool monitor,CancellationToken cancel,bool requireStart):ISampleProvider
+    internal StreamReader Reader(float gain,bool monitor,CancellationToken cancel,bool requireStart=false,bool abortOwnerOnUnderrun=true)=>new(this,gain,monitor,cancel,requireStart,abortOwnerOnUnderrun);
+    internal sealed class StreamReader(StreamingVoiceBuffer owner,float gain,bool monitor,CancellationToken cancel,bool requireStart,bool abortOwnerOnUnderrun):ISampleProvider
     {
         int cursor,missing;long gapStart;
         internal bool Failed {get;private set;}
@@ -115,6 +115,7 @@ internal sealed class StreamingVoiceBuffer : IDisposable
         public WaveFormat WaveFormat {get;}=WaveFormat.CreateIeeeFloatWaveFormat(Rate,1);
         public int Read(Span<float> dest)
         {
+            if(cancel.IsCancellationRequested&&!abortOwnerOnUnderrun)Failed=true;
             if(cancel.IsCancellationRequested||owner.ct.IsCancellationRequested||Volatile.Read(ref owner.state)==2||Failed)return 0;
             if(requireStart&&!owner.Started.IsCompletedSuccessfully){dest.Clear();return dest.Length;}
             int count=0;float g=Math.Clamp(gain,0,1.5f);bool valid=false;
@@ -135,6 +136,7 @@ internal sealed class StreamingVoiceBuffer : IDisposable
                 dest.Slice(count,fill).Clear();missing+=fill;if(!monitor)Interlocked.Add(ref owner.gapFrames,fill);return count+fill;
             }
             Failed=true;
+            if(!abortOwnerOnUnderrun)return 0;
             if(!monitor)owner.Fail(new HubException("语音流暂时中断。",reason:"tts_underrun"));
             return count;
         }

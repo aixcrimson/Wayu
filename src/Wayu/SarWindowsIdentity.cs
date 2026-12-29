@@ -24,8 +24,14 @@ internal static class SarWindowsIdentity
     internal static bool Physical(MMDevice d,DataFlow direction)
     {
         if(d.DataFlow!=direction||d.State!=DeviceState.Active||!string.IsNullOrEmpty(LogicalId(d)))return false;
-        string? id=ParentInstance(d);if(id==null)return false;string bus=id.Split('\\')[0];
-        return bus is "USB" or "HDAUDIO" or "BTHENUM" or "BTHHFENUM" or "BTHLEDEVICE" or "PCI" or "ACPI";
+        return IsPhysicalBus(ParentInstance(d));
+    }
+
+    internal static bool IsPhysicalBus(string? parentInstanceId)
+    {
+        string? bus=parentInstanceId?.Split('\\',2)[0].ToUpperInvariant();
+        return bus is "USB" or "HDAUDIO" or "BTHENUM" or "BTHHFENUM" or "BTHLEDEVICE" or "PCI" or "ACPI"
+            or "INTELAUDIO" or "AMDACPBUS" or "ACP" or "AMDI2S" or "SDW" or "SOUNDWIRE";
     }
     internal static string?[] ReadDefaults(MMDeviceEnumerator e)
     {

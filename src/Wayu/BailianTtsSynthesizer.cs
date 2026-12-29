@@ -51,6 +51,10 @@ internal sealed class BailianTtsSynthesizer : ICloudSpeechSynthesizer
 
     static readonly HttpClient Shared = new(new SocketsHttpHandler
     {
+        EnableMultipleHttp2Connections = true,
+        KeepAlivePingDelay = TimeSpan.FromSeconds(30),
+        KeepAlivePingTimeout = TimeSpan.FromSeconds(10),
+        KeepAlivePingPolicy = HttpKeepAlivePingPolicy.Always,
         AllowAutoRedirect = false, UseCookies = false, UseProxy = true,
         PooledConnectionLifetime = TimeSpan.FromMinutes(8), ConnectTimeout = TimeSpan.FromSeconds(4)
     }) { Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = MaxPcmBytes + 65536 };

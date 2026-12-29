@@ -232,6 +232,9 @@ internal sealed class LanguagePack
     internal static (LanguagePack Pack, string State) Load(string path)
         => Load(path, Default, BuiltIn.Value.Key);
 
+    static readonly Lock cacheGate = new();
+    static readonly List<(string Content, string Key, LanguagePack Pack)> verified = [];
+
     internal static (LanguagePack Pack, string State) Load(string path, LanguagePack baseline, byte[] trustedKey)
     {
         try
@@ -241,7 +244,38 @@ internal sealed class LanguagePack
             if (file.Length > MaxUpdateBytes) return (baseline, "oversize");
             byte[] raw = new byte[file.Length];
             file.ReadExactly(raw);
-            var pack = Decode(raw, trustedKey);
+            var content = Convert.ToHexString(SHA256.HashData(raw));
+            var key = Convert.ToHexString(SHA256.HashData(trustedKey));
+            LanguagePack? pack = null;
+            lock (cacheGate)
+            {
+                int found = verified.FindIndex(item => item.Content == content && item.Key == key);
+                if (found >= 0)
+                {
+                    var hit = verified[found];
+                    if (found != verified.Count - 1)
+                    {
+                        verified.RemoveAt(found);
+                        verified.Add(hit);
+                    }
+                    pack = hit.Pack;
+                }
+            }
+            if (pack == null)
+            {
+                var decoded = Decode(raw, trustedKey);
+                lock (cacheGate)
+                {
+                    int found = verified.FindIndex(item => item.Content == content && item.Key == key);
+                    if (found >= 0) pack = verified[found].Pack;
+                    else
+                    {
+                        if (verified.Count >= 8) verified.RemoveAt(0);
+                        verified.Add((content, key, decoded));
+                        pack = decoded;
+                    }
+                }
+            }
             return pack.Data.Revision > baseline.Data.Revision ? (pack, "updated") : (baseline, "older");
         }
         catch (FileNotFoundException) { return (baseline, "builtin"); }

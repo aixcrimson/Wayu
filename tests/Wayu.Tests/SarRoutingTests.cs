@@ -6,6 +6,53 @@ namespace Wayu.Tests;
 public sealed class SarRoutingTests
 {
     [Theory]
+    [InlineData(1)]
+    [InlineData(7)]
+    [InlineData(13)]
+    [InlineData(160)]
+    [InlineData(480)]
+    [InlineData(960)]
+    public void SpeechResamplerMatchesScalarRingAcrossChunksAndReset(int chunk)
+    {
+        const int taps = 63, frames = 4811;
+        const double cutoff = 6900d / 48000;
+        var h = new double[taps];
+        for (int j = 0; j < taps; j++)
+        {
+            int x = j - 31;
+            double sinc = x == 0 ? 2 * cutoff : Math.Sin(2 * Math.PI * cutoff * x) / (Math.PI * x);
+            h[j] = sinc * (.54 - .46 * Math.Cos(2 * Math.PI * j / 62));
+        }
+        double sum = h.Sum();
+        var converter = new SarSpeechResampler();
+        foreach (bool impulse in new[] { false, true, false })
+        {
+            converter.Reset();
+            var input = new short[2 * frames];
+            var expected = new List<short>();
+            var history = new double[taps];
+            for (int i = 0; i < frames; i++)
+            {
+                short v = impulse ? (i % 317 == 0 ? short.MinValue : (short)0)
+                    : (short)Math.Round(32767 * Math.Sin(i * .1937));
+                input[2 * i] = v;
+                input[2 * i + 1] = i % 5 == 0 ? (short)0 : v;
+                history[i % taps] = (v + input[2 * i + 1]) * .5;
+                if (i % 3 != 2) continue;
+                double value = 0;
+                for (int j = 0; j < taps; j++) value += history[(i + 1 + j) % taps] * (h[j] / sum);
+                expected.Add((short)Math.Clamp(Math.Round(value), short.MinValue, short.MaxValue));
+            }
+            var result = new short[frames];
+            int n = 0;
+            for (int i = 0; i < frames; i += chunk)
+                n += converter.Convert(input.AsSpan(2 * i, 2 * Math.Min(chunk, frames - i)), result.AsSpan(n));
+            Assert.Equal(expected.Count, n);
+            for (int i = 0; i < n; i++) Assert.InRange(Math.Abs(expected[i] - result[i]), 0, 1);
+        }
+    }
+
+    [Theory]
     [InlineData(48000,10)]
     [InlineData(44100,50)]
     [InlineData(48000,50)]
@@ -270,4 +317,170 @@ public sealed class SarRoutingTests
         guard.Refresh(owned,()=>roles);
         Assert.False(guard.RxBlocked||guard.TxBlocked);
     }
+
+    [Fact]
+    public void RxWrapAndEpochResetMarkExactlyTheFirstSurvivingSample()
+    {
+        using var host=SarRings.Create();Assert.NotNull(host);
+        using var client=SarRings.Open(host.Id,host.Epoch);Assert.NotNull(client);
+        var epoch=host.ResetRx();
+        byte[] data=new byte[320];
+        host.Publish([1],false,0);
+        Assert.Equal(2,client.Read(data,out bool gap,out _));Assert.True(gap);
+        for(short i=1;i<=139;i++)host.Publish([i],i==50,i*160L);
+        for(short i=12;i<=139;i++)
+        {
+            Assert.Equal(2,client.Read(data,out gap,out long pos));
+            Assert.Equal(i*160L,pos);Assert.Equal(i,BitConverter.ToInt16(data));
+            Assert.Equal(i is 12 or 50,gap);
+        }
+        host.Publish([1],false,123);
+        Assert.True(host.ResetRx()>epoch);
+        host.Publish([2],false,456);
+        Assert.Equal(2,client.Read(data,out gap,out long p));Assert.True(gap);Assert.Equal(456,p);
+    }
+
+    [Fact]
+    public async Task ConcurrentFullDuplexWrapPreservesEveryFrameAndCommitBoundary()
+    {
+        using var host=SarRings.Create();Assert.NotNull(host);
+        using var client=SarRings.Open(host.Id,host.Epoch);Assert.NotNull(client);
+        host.ResetRx();
+        using var limit=new CancellationTokenSource(10000);
+        var ct=limit.Token;
+        long ticket=client.Prepare();
+        var samples=Enumerable.Range(1,720000).Select(i=>(short)i).ToArray();
+        var writer=new SarVoicePlayer.Writer(null,samples,1,ct);
+        writer.Prime(client);Assert.True(host.Arm(ticket));
+        var job=new SarAudioHost.SendJob([],ct,host,ticket);
+        var tx=Task.Run(()=>{
+            var dst=new short[240];
+            for(int i=0;i<3000;i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                job.Fill(dst,1);Assert.Equal(i*240,client.Consumed);
+                Assert.True(samples.AsSpan(i*240,240).SequenceEqual(dst));
+                Assert.False(job.Commit());
+                if(i%50==0&&!client.Eof)writer.Prime(client);
+            }
+            for(int i=1;i<=20;i++){Array.Clear(dst);job.Fill(dst,1);Assert.Equal(i==20,job.Commit());}
+            Assert.Equal(SarTxState.Done,client.State);
+        });
+        int read=0;
+        var rx=Task.Run(()=>{
+            short[] frame=new short[160];
+            for(int i=0;i<10000;i++)
+            {
+                while(i-Volatile.Read(ref read)>=120){ct.ThrowIfCancellationRequested();Thread.Yield();}
+                frame.AsSpan().Fill((short)i);
+                host.Publish(frame,false,i*160L);
+            }
+        });
+        var bytes=new byte[320];
+        for(int i=0;i<10000;i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if(client.Read(bytes,out bool gap,out long pos)==0){client.Received.WaitOne(10);i--;continue;}
+            Assert.Equal(i==0,gap);Assert.Equal(i*160L,pos);
+            Assert.False(System.Runtime.InteropServices.MemoryMarshal.Cast<byte,short>(bytes).ContainsAnyExcept((short)i));
+            Volatile.Write(ref read,i+1);
+        }
+        await Task.WhenAll(tx,rx);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SharedJobRejectsSilenceAndUnderrun(bool eof)
+    {
+        using var ring=SarRings.Create();Assert.NotNull(ring);
+        long ticket=ring.Prepare();ring.Write(new short[240]);if(eof){ring.Finish();Assert.False(ring.Arm(ticket));return;}
+        Assert.True(ring.Arm(ticket));
+        var job=new SarAudioHost.SendJob([],default,ring,ticket);
+        var dst=new short[240];job.Fill(dst,1);job.Commit();job.Fill(dst,1);
+        Assert.True(job.Done.Task.IsCanceled);Assert.Equal(SarTxState.Failed,ring.State);
+        Assert.True(ring.Changed.WaitOne(0));
+    }
+
+    [Fact]
+    public void StreamingWriterResamplesPendingChunksAndSignalsFirstAndDone()
+    {
+        using var ring=SarRings.Create();Assert.NotNull(ring);
+        using var buffer=new StreamingVoiceBuffer(default);
+        var pcm=new byte[12000];
+        System.Runtime.InteropServices.MemoryMarshal.Cast<byte,short>(pcm.AsSpan()).Fill(10000);
+        buffer.Append(pcm);
+        var writer=new SarVoicePlayer.Writer(buffer,[],1,default);
+        long ticket=ring.Prepare();
+        writer.Prime(ring);
+        Assert.True(ring.Arm(ticket));Assert.False(ring.Eof);
+        var job=new SarAudioHost.SendJob([],default,ring,ticket);
+        var dst=new short[240];
+        job.Fill(dst,1);Assert.Equal(SarTxState.Armed,ring.State);
+        Assert.False(job.Commit());Assert.Equal(SarTxState.First,ring.State);
+        buffer.Append(pcm);buffer.Complete();
+        for(int i=0;i<200&&!job.Done.Task.IsCompleted;i++)
+        {
+            if(!ring.Eof)writer.Prime(ring);
+            Array.Clear(dst);job.Fill(dst,1);job.Commit();
+        }
+        Assert.Equal(SarTxState.Done,ring.State);
+        Assert.InRange(ring.Consumed,25900,25940);
+        Assert.Equal(ring.Written,ring.Consumed);
+    }
+
+    [Fact]
+    public void CanceledSharedTicketNeverCommitsOrCancelsItsSuccessor()
+    {
+        using var ring=SarRings.Create();Assert.NotNull(ring);
+        var first=ring.Prepare();
+        ring.Write([10,20,30]);ring.Finish();Assert.True(ring.Arm(first));
+        var job=new SarAudioHost.SendJob([],default,ring,first);
+        job.Fill(new short[240],1);
+        ring.End(first,false);
+        Assert.True(job.Commit());Assert.True(job.Done.Task.IsCanceled);
+        Assert.Equal(0,ring.Consumed);
+        Assert.Equal(SarTxState.Failed,ring.State);
+        var next=ring.Prepare();
+        ring.Write([1]);ring.Finish();Assert.True(ring.Arm(next));
+        ring.End(first,false);
+        Assert.False(ring.Canceled(next));Assert.Equal(SarTxState.Armed,ring.State);
+    }
+
+    [Fact]
+    public void PhysicalBusRequiresKnownPrefix()
+    {
+        foreach(string bus in "USB HDAUDIO BTHENUM BTHHFENUM BTHLEDEVICE PCI ACPI INTELAUDIO AMDACPBUS ACP AMDI2S SDW SOUNDWIRE".Split(' '))
+        {
+            Assert.True(SarWindowsIdentity.IsPhysicalBus(bus+@"\Device"));
+            Assert.True(SarWindowsIdentity.IsPhysicalBus(bus.ToLowerInvariant()+@"\Device"));
+        }
+        foreach(string? id in new[]{null,"","SWD","ROOT","VMBUS","UMB","SDWX","USBVIRTUAL"})
+            Assert.False(SarWindowsIdentity.IsPhysicalBus(id==null?null:id+@"\Device"));
+    }
+
+    [Theory]
+    [InlineData(8000,1)]
+    [InlineData(8000,2)]
+    [InlineData(384000,2)]
+    public void MonitorSupportsExtremeRates(int rate,int channels)
+    {
+        var queue=new SarRxQueue(19200);
+        var samples=new SarMonitorSamples(queue,rate,channels,()=>0);
+        var block=new float[rate/100*channels];
+        var packet=Enumerable.Repeat((short)8192,480).ToArray();
+        for(int i=0;i<4;i++)queue.Write(packet,480,1);
+        for(int i=0;i<100;i++)
+        {
+            samples.Read(block);
+            Assert.True(Array.TrueForAll(block,x=>float.IsFinite(x)&&x>0));
+            queue.Write(packet,480,1);
+        }
+    }
+
+    [Theory]
+    [InlineData(7999)]
+    [InlineData(384001)]
+    public void MonitorRejectsOutOfRange(int rate) =>
+        Assert.Throws<ArgumentOutOfRangeException>(()=>new SarMonitorSamples(new SarRxQueue(19200),rate,1,()=>0));
 }

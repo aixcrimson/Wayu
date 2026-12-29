@@ -120,7 +120,8 @@ internal sealed class PhraseBook
 
         // Step 4: single pass removing spaces only between CJK and ASCII alnum (zero prefix copying).
         string mid = folded.ToString();
-        var compact = new StringBuilder(mid.Length);
+        // The folded string is independent, so reuse the builder for compaction.
+        var compact = folded.Clear();
         Rune prev = default;
         bool hasPrev = false, pendingSpace = false, hasLetter = false;
         for (int i = 0; i < mid.Length;)
@@ -146,7 +147,7 @@ internal sealed class PhraseBook
         }
 
         if (!hasLetter || compact.Length is 0 or > MaxTextLength || compact[0] == '/') return "";
-        string result = compact.ToString();
+        string result = compact.Length == mid.Length ? mid : compact.ToString();
         return result.IsNormalized(NormalizationForm.FormKC) ? result : "";
     }
 

@@ -5,13 +5,34 @@ namespace Wayu;
 
 internal sealed record CaptureScreen(string Device, int X, int Y, int Width, int Height)
 {
+    static readonly Lock gate = new();
+    static CaptureScreen[]? snapshot;
+    static long refreshed;
+
+    static CaptureScreen() => Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) => InvalidateCache();
+
+    internal static void InvalidateCache()
+    {
+        lock (gate) snapshot = null;
+    }
+
     internal static CaptureScreen? Find(string device)
     {
-        var screen = string.IsNullOrEmpty(device) ? Screen.PrimaryScreen :
-            Screen.AllScreens.FirstOrDefault(s => string.Equals(s.DeviceName, device, StringComparison.OrdinalIgnoreCase));
-        if (screen == null) return null;
-        var b = screen.Bounds;
-        return new(screen.DeviceName, b.X, b.Y, b.Width, b.Height);
+        lock (gate)
+        {
+            long now = Environment.TickCount64;
+            if (snapshot == null || now - refreshed >= 2000)
+            {
+                snapshot = Screen.AllScreens.OrderByDescending(s => s.Primary).Select(s =>
+                {
+                    var b = s.Bounds;
+                    return new CaptureScreen(s.DeviceName, b.X, b.Y, b.Width, b.Height);
+                }).ToArray();
+                refreshed = now;
+            }
+            return string.IsNullOrEmpty(device) ? snapshot.FirstOrDefault() :
+                snapshot.FirstOrDefault(s => string.Equals(s.Device, device, StringComparison.OrdinalIgnoreCase));
+        }
     }
 
     internal Region? Resolve(Options options)

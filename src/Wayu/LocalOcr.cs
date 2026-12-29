@@ -1,11 +1,13 @@
 using System.IO;
 using System.Numerics;
 using System.Runtime.InteropServices;
-using RapidOcrNet;
+using Microsoft.ML.OnnxRuntime;
+using System.Numerics.Tensors;
 using SkiaSharp;
 
 namespace Wayu;
 
+internal enum OcrCacheMode { Normal, ExactOnly, BypassAll }
 internal enum ChatHeader { Unknown, Broadcast, System, Party, Team, All }
 internal readonly record struct ChatInk(ChatHeader Header, bool Self = false, bool BodyOnly = false);
 internal readonly record struct HeaderInk(int Width, bool Red);
@@ -18,7 +20,14 @@ public sealed class LocalOcr : IDisposable
     internal const int MaxLines = 16;
     const int MaxLineHeight = 60;
     readonly Lock inference = new();
-    readonly TextRecognizer? ocr;
+    readonly InferenceSession? ocr;
+    readonly TtsInferenceCores cores;
+    readonly string[] keys = [], inputNames = [], outputNames = [];
+    const int CrnnDstHeight = 48;
+    const float Mean = 127.5f, Norm = .007843138f;
+    static readonly SKSamplingOptions NetworkSampling = new(SKCubicResampler.Mitchell);
+    SKBitmap? scaled;
+    float[] tensor = [];
     readonly Func<SKBitmap, CancellationToken, OcrRow> recognize;
     long sample;
     List<CachedLine> previous = [];
@@ -28,13 +37,99 @@ public sealed class LocalOcr : IDisposable
     public LocalOcr()
     {
         var path = Path.Combine(AppContext.BaseDirectory, "models");
-        ocr = new();
-        ocr.InitModel(Path.Combine(path, "zh.onnx"), Path.Combine(path, "zh.txt"), 2);
-        recognize = (crop, token) =>
+        keys = ["#", .. File.ReadAllLines(Path.Combine(path, "zh.txt")), " "];
+        using var options = new SessionOptions
         {
-            var result = ocr.GetTextLine(crop, token);
-            return OcrRow.Decode(result.Chars, result.CharScores);
+            IntraOpNumThreads = 2, InterOpNumThreads = 1,
+            GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL
         };
+        cores = TtsInferenceCores.Detect();
+        if (cores.Mask != 0)
+            options.AddSessionConfigEntry("session.intra_op_thread_affinities", cores.WorkerAffinities);
+        ocr = new(Path.Combine(path, "zh.onnx"), options);
+        inputNames = [ocr.InputMetadata.Keys.Single()];
+        outputNames = [ocr.OutputMetadata.Keys.Single()];
+        recognize = (crop, token) => Infer(crop, [crop.Info.Rect], token)[0];
+    }
+
+    static int NetworkWidth(SKRectI box) => Math.Max(1, (int)(box.Width * (48f / box.Height)));
+
+    void PreparePixels(SKBitmap image, SKRectI box, int width, Span<float> target)
+    {
+        if (scaled == null || scaled.Width < width)
+        {
+            scaled?.Dispose();
+            scaled = new SKBitmap(width, CrnnDstHeight, SKColorType.Bgra8888, SKAlphaType.Premul);
+        }
+        using var dst = new SKPixmap(scaled.Info.WithSize(width, CrnnDstHeight), scaled.GetPixels(), scaled.RowBytes);
+        if (image.ColorType == SKColorType.Bgra8888 && image.RowBytes == image.Width * 4)
+        {
+            using var roi = new SKPixmap(image.Info.WithSize(box.Width, box.Height),
+                image.GetPixels() + box.Top * image.RowBytes + box.Left * 4, image.RowBytes);
+            if (!roi.ScalePixels(dst, NetworkSampling)) throw new InvalidOperationException();
+            GC.KeepAlive(image);
+        }
+        else
+        {
+            using var subset = new SKBitmap();
+            if (!image.ExtractSubset(subset, box)) throw new InvalidOperationException();
+            using var copy = subset.Copy(SKColorType.Bgra8888);
+            if (!copy.ScalePixels(dst, NetworkSampling)) throw new InvalidOperationException();
+        }
+        int plane = width * CrnnDstHeight;
+        var bytes = scaled.GetPixelSpan();
+        for (int y = 0; y < CrnnDstHeight; y++)
+        for (int x = 0; x < width; x++)
+        {
+            int p = y * scaled.RowBytes + x * 4, i = y * width + x;
+            target[i] = (bytes[p] - Mean) * Norm;
+            target[i + plane] = (bytes[p + 1] - Mean) * Norm;
+            target[i + 2 * plane] = (bytes[p + 2] - Mean) * Norm;
+        }
+    }
+
+    // Called under the scan lock, including single-crop segment and contrast passes.
+    internal OcrRow[] Infer(SKBitmap image, SKRectI[] boxes, CancellationToken token)
+    {
+        if (boxes.Length is < 1 or > 4) throw new ArgumentOutOfRangeException(nameof(boxes));
+        int width = NetworkWidth(boxes[0]), size = width * CrnnDstHeight * 3;
+        if (tensor.Length < size * boxes.Length) tensor = new float[size * boxes.Length];
+        for (int i = 0; i < boxes.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (NetworkWidth(boxes[i]) != width) throw new ArgumentException(nameof(boxes));
+            PreparePixels(image, boxes[i], width, tensor.AsSpan(i * size, size));
+        }
+        using var input = OrtValue.CreateTensorValueFromMemory<float>(OrtMemoryInfo.DefaultInstance, tensor.AsMemory(0, boxes.Length * size),
+            [boxes.Length, 3, CrnnDstHeight, width]);
+        using var options = new RunOptions();
+        using var scope = cores.Enter();
+        using var outputs = ocr!.Run(options, inputNames, [input], outputNames);
+        var output = outputs.First();
+        var shape = output.GetTensorTypeAndShape().Shape;
+        int steps = checked((int)shape[1]), classes = checked((int)shape[2]);
+        var data = output.GetTensorDataAsSpan<float>();
+        var rows = new OcrRow[boxes.Length];
+        for (int i = 0; i < rows.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            List<string> chars = [];
+            List<float> scores = [];
+            int last = -1;
+            for (int t = 0; t < steps; t++)
+            {
+                var slice = data.Slice((i * steps + t) * classes, classes);
+                int index = TensorPrimitives.IndexOfMax(slice);
+                if (index > 0 && index != last)
+                {
+                    chars.Add(keys[index]);
+                    scores.Add(slice[index]);
+                }
+                last = index;
+            }
+            rows[i] = OcrRow.Decode(chars.ToArray(), scores.ToArray());
+        }
+        return rows;
     }
 
     static bool Bright(SKColor c) =>
@@ -368,10 +463,62 @@ public sealed class LocalOcr : IDisposable
 
     // Keep only the packed model inputs from the last scan. A row can scroll to
     // another position, and even a rejected row has a result worth reusing.
+    sealed record GlyphSignature(int Width, int Height, ulong[] CoreCols, ulong[] SoftCols, int CoreCount)
+    {
+        static int Light(SKColor c) => c.Red + c.Green + c.Blue;
+
+        internal static GlyphSignature? Create(SKBitmap crop)
+        {
+            int w = crop.Width, h = crop.Height, count = 0;
+            if (w is < 3 or > 1800 || h is < 5 or > 64) return null;
+            ReadOnlySpan<SKColor> pixels = crop.ColorType == SKColorType.Bgra8888 && crop.RowBytes == w * 4 &&
+                crop.AlphaType == SKAlphaType.Opaque ? MemoryMarshal.Cast<byte, SKColor>(crop.GetPixelSpan()) : crop.Pixels;
+            var core = new ulong[w];
+            var soft = new ulong[w];
+            for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                var c = pixels[y * w + x];
+                if (!Bright(c)) continue;
+                soft[x] |= 1UL << y;
+                int light = Light(c);
+                if (light < 420 || Math.Max(c.Red, Math.Max(c.Green, c.Blue)) < 185) continue;
+                int below = Light(pixels[Math.Min(h - 1, y + 3) * w + x]);
+                int beside = Light(pixels[y * w + Math.Max(0, x - 3)]);
+                if (light - Math.Min(below, beside) < 75) continue;
+                core[x] |= 1UL << y;
+                count++;
+            }
+            return new(w, h, core, soft, count);
+        }
+
+        internal bool Matches(GlyphSignature old)
+        {
+            if (Width != old.Width || Height != old.Height) return false;
+            int total = 0, window = 0, limit = Math.Max(4, CoreCount / 40);
+            for (int x = 0; x < Width; x++)
+            {
+                if (((CoreCols[x] & ~old.SoftCols[x]) | (old.CoreCols[x] & ~SoftCols[x])) != 0) return false;
+                int diff = BitOperations.PopCount(SoftCols[x] ^ old.SoftCols[x]);
+                total += diff;
+                window += diff;
+                if (x >= 8) window -= BitOperations.PopCount(SoftCols[x - 8] ^ old.SoftCols[x - 8]);
+                if (window > 2 || total > limit) return false;
+            }
+            return true;
+        }
+    }
+
     sealed class CachedLine(SKBitmap crop)
     {
         public SKBitmap Crop { get; } = crop;
         public OcrRow Reading;
+        public GlyphSignature? Glyph;
+        public ChatInk Ink;
+        public HeaderInk HeaderInk;
+        public bool GlyphEligible => Glyph is { CoreCount: >= 16 } && !Reading.Segmented &&
+            Reading.Text.Length > 0 && Reading.Scores is { Length: > 0 } scores &&
+            scores.All(score => score > ChatTracker.WeakScore);
         public bool CanReview, PlayerBody;
         readonly SKImageInfo info = crop.Info;
         readonly int stride = crop.RowBytes;
@@ -417,7 +564,8 @@ public sealed class LocalOcr : IDisposable
         return scan.Rows.Where(row => row.Text.Length > 0).Select(row => row.Text).ToArray();
     }
 
-    internal OcrScan ReadDetailed(SKBitmap image, CancellationToken token, bool useColor = true)
+    internal OcrScan ReadDetailed(SKBitmap image, CancellationToken token, bool useColor = true,
+        OcrCacheMode cacheMode = OcrCacheMode.Normal)
     {
         token.ThrowIfCancellationRequested();
         var boxes = Rows(image);
@@ -431,6 +579,7 @@ public sealed class LocalOcr : IDisposable
                 var info = image.Info;
                 int pitch = image.RowBytes;
                 var pixels = image.GetPixelSpan();
+                List<(CachedLine Line, SKRectI Box, int Index, bool PlayerBody, PlayerSegments Segments)> misses = [];
                 int segmentAttempts = 0;
                 foreach (var box in boxes.TakeLast(MaxLines))
                 {
@@ -445,7 +594,8 @@ public sealed class LocalOcr : IDisposable
                         lines.Add(new("", box, ink));
                         continue;
                     }
-                    var line = CachedLine.Reuse(previous, pixels, info, pitch, box);
+                    var line = cacheMode == OcrCacheMode.BypassAll ? null :
+                        CachedLine.Reuse(previous, pixels, info, pitch, box);
                     if (line != null)
                     {
                         next.Add(line);
@@ -457,28 +607,76 @@ public sealed class LocalOcr : IDisposable
                         if (!image.ExtractSubset(row, box)) { rejected++; lines.Add(new("", box)); continue; }
                         line = new CachedLine(row.Copy() ?? throw new InvalidOperationException());
                         next.Add(line);
-                        inferred++;
-                        line.Reading = recognize(line.Crop, token) with { Sample = ++sample };
-                        line.CanReview = true;
-                        line.PlayerBody = playerBody && (ink.Self || ink.Header is ChatHeader.Team or ChatHeader.All);
-                        if (line.PlayerBody && !ink.Self && segments.BodyStart > segments.HeaderEnd)
+                        line.Ink = ink;
+                        line.HeaderInk = headerInk;
+                        if (useColor) line.Glyph = GlyphSignature.Create(line.Crop);
+                        var match = cacheMode == OcrCacheMode.Normal && line.Glyph is { } glyph
+                            ? previous.Find(old => old.Ink == ink && old.HeaderInk == headerInk &&
+                                old.GlyphEligible && glyph.Matches(old.Glyph!)) : null;
+                        if (match != null)
                         {
-                            var outline = CaptureSpeaker(line.Crop, segments);
-                            if (outline != null && segmentAttempts < 4 &&
-                                NeedsSegmentFallback(line.Reading, ink, segments, out var parsedWhole))
+                            line.Reading = match.Reading;
+                            // Keep comparing against the inferred strokes to prevent cumulative drift.
+                            line.Glyph = match.Glyph;
+                            reused++;
+                        }
+                        else
+                        {
+                            inferred++;
+                            if (ocr != null)
                             {
-                                segmentAttempts++;
-                                if (TryRecoverPlayerSegments(line.Crop, line.Reading, parsedWhole, segments, outline, token, ref inferred, out var recovered))
-                                {
-                                    line.Reading = recovered;
-                                    line.CanReview = false;
-                                }
+                                misses.Add((line, box, lines.Count, playerBody, segments));
+                                lines.Add(default);
+                                continue;
                             }
-                            line.Reading = line.Reading with { Outline = outline };
+                            line.Reading = recognize(line.Crop, token);
+                            Finish(line, playerBody, segments);
                         }
                     }
+                    Append(line, box, ink, headerInk, lines.Count);
+                }
+
+                foreach (var group in misses.GroupBy(m => NetworkWidth(m.Box)))
+                foreach (var batch in group.Chunk(4))
+                {
+                    var readings = Infer(image, batch.Select(m => m.Box).ToArray(), token);
+                    for (int i = 0; i < batch.Length; i++) batch[i].Line.Reading = readings[i];
+                }
+                foreach (var (line, box, index, playerBody, segments) in misses)
+                {
+                    Finish(line, playerBody, segments);
+                    Append(line, box, line.Ink, line.HeaderInk, index);
+                }
+
+                void Append(CachedLine line, SKRectI box, ChatInk ink, HeaderInk headerInk, int index)
+                {
                     if (line.Reading.Text.Length == 0) rejected++;
-                    lines.Add(line.Reading with { Bounds = box, Ink = ink, HeaderInk = headerInk });
+                    var reading = line.Reading with { Bounds = box, Ink = ink, HeaderInk = headerInk };
+                    if (index == lines.Count) lines.Add(reading);
+                    else lines[index] = reading;
+                }
+
+                void Finish(CachedLine line, bool playerBody, PlayerSegments segments)
+                {
+                    var ink = line.Ink;
+                    line.Reading = line.Reading with { Sample = ++sample };
+                    line.CanReview = true;
+                    line.PlayerBody = playerBody && (ink.Self || ink.Header is ChatHeader.Team or ChatHeader.All);
+                    if (line.PlayerBody && !ink.Self && segments.BodyStart > segments.HeaderEnd)
+                    {
+                        var outline = CaptureSpeaker(line.Crop, segments);
+                        if (outline != null && segmentAttempts < 4 &&
+                            NeedsSegmentFallback(line.Reading, ink, segments, out var parsedWhole))
+                        {
+                            segmentAttempts++;
+                            if (TryRecoverPlayerSegments(line.Crop, line.Reading, parsedWhole, segments, outline, token, ref inferred, out var recovered))
+                            {
+                                line.Reading = recovered;
+                                line.CanReview = false;
+                            }
+                        }
+                        line.Reading = line.Reading with { Outline = outline };
+                    }
                 }
                 token.ThrowIfCancellationRequested();
                 var result = new OcrScan(lines.ToArray(), candidates, reused, inferred, filtered, rejected);
@@ -796,6 +994,7 @@ public sealed class LocalOcr : IDisposable
         lock (inference)
         {
             Release(previous);
+            scaled?.Dispose();
             ocr?.Dispose();
         }
     }
