@@ -70,7 +70,7 @@
 | --- | --- | --- |
 | 阿里云百炼（北京） | `qwen-flash`（推荐）、`qwen3.7-flash`（推荐）、`qwen3.8-flash`（推荐）、`qwen-mt-flash` | `qwen-audio-3.1-asr-flash`（推荐）、`qwen3-asr-flash`（推荐） |
 | DeepSeek | `deepseek-flash`（推荐）、`deepseek-v4-pro`（推荐） | DeepSeek ASR |
-| 腾讯云 TokenHub（广州） | `hy4-flash`（推荐）、`hy-mt3-pro`、`hy-mt3-lite` | `hy-asr-3.0` |
+| 腾讯云 TokenHub（广州） | `hy-mt3-pro`、`hy4-flash`（推荐）、`hy-mt3-lite` | `hy-asr-3.0` |
 | 硅基流动 | `deepseek-ai/DeepSeek-V4.1-Flash`（推荐）、`tencent/Hunyuan-MT-7B`（免费） | `Qwen/Qwen3-ASR-1.7B`、`FunAudioLLM/SenseVoiceSmall`（免费） |
 
 </details>
