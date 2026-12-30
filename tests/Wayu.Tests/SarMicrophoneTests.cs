@@ -16,7 +16,7 @@ public class SarMicrophoneTests
         Assert.DoesNotContain("GameMicPassthrough",JsonSerializer.Serialize(o));
         Assert.Equal("physical",SarMicBridge.Device(o,route));
         Assert.Equal("physical",SarMicBridge.Device(o with{GameVoiceKey='V',DictationEnabled=true},route));
-        Assert.Null(SarMicBridge.Device(o with{JapanMode=true},route));
+        Assert.Equal("physical",SarMicBridge.Device(o with{JapanMode=true},route));
         Assert.Null(SarMicBridge.Device(o with{Microphone=""},route));
         Assert.Null(SarMicBridge.Device(o with{GameVoiceInputPlan=null},route));
         Assert.Null(SarMicBridge.Device(o,route with{TxName="changed"}));
@@ -46,7 +46,7 @@ public class SarMicrophoneTests
             allowed=>{var stream=new SarMicStream(1,allowed);Volatile.Write(ref live,stream);return stream;},
             stream=>{stream.Close();Interlocked.CompareExchange(ref live,null,stream);},
             id=>{devices.Enqueue(id);return new Input();});
-        bridge.Configure("first",default);
+        bridge.ConfigureDevice("first");
         var task=bridge.RunAsync(stop.Token);
         async Task Wait(Func<bool> done)
         {
@@ -66,10 +66,10 @@ public class SarMicrophoneTests
             await Wait(()=>Volatile.Read(ref live)==null);
             Volatile.Write(ref ready,1);
             await Wait(()=>devices.Count==2);
-            bridge.Configure("second",default);
+            bridge.ConfigureDevice("second");
             await Wait(()=>devices.Count==3);
             Assert.Equal(new[]{"first","first","second"},devices);
-            bridge.Configure(null,default);
+            bridge.ConfigureDevice(null);
             await Wait(()=>Volatile.Read(ref live)==null);
         }
         finally{stop.Cancel();await task;}

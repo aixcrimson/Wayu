@@ -15,8 +15,8 @@ public partial class VoiceTests
     public void JapaneseDictionaryMatchesWholeTermsOnlyInJapanMode(string line, string target)
     {
         var japan = PhraseFixtures.CloudOnlyPlan(new Options { JapanMode = true });
-        Assert.Equal((line, target), Assert.Single(japan.Terms.Match(line, false)));
-        Assert.Empty(PhraseFixtures.CloudOnlyPlan().Terms.Match(line, false));
+        Assert.Equal((line, target), Assert.Single(japan.IncomingTerms.Match(line, false)));
+        Assert.Empty(PhraseFixtures.CloudOnlyPlan().IncomingTerms.Match(line, false));
     }
 
     [Theory]
@@ -55,23 +55,119 @@ public partial class VoiceTests
     }
 
     [Fact]
-    public async Task JapanSessionDoesNotCaptureScreenOrSubmitChat()
+    public async Task JapanSessionSupportsChatWhenEnabledAndSkipsWhenDisabled()
     {
-        var options = new Options { JapanMode = true, TextEnabled = true, TeamVoiceEnabled = true };
+        var disabled = new Options { JapanMode = true, TextEnabled = false, TeamVoiceEnabled = true };
         using var http = new HttpClient(new Fake((_, _, _) => throw new InvalidOperationException()));
-        var session = new LiveSession(options, new ModelServices("demo", client: http), _ => Assert.Fail(), _ => {}, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
+        var skipped = new LiveSession(disabled, new ModelServices("demo", client: http), _ => Assert.Fail(), _ => {}, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
         {
             CreateOcr = () => throw new InvalidOperationException(),
             FindScreen = _ => throw new InvalidOperationException(),
-            OpenCapture = (_,_) => throw new InvalidOperationException(),
+            OpenCapture = (_, _) => throw new InvalidOperationException(),
             RunAudio = (_, _) => Task.CompletedTask
         };
-        Assert.False(session.ReadsChat);
-        await session.RunAsync();
-        await session.Translator.ChatAsync(new("team", "test", "hello"), 1);
-        Assert.Equal(0, session.Scans);
-        Assert.Equal(0, session.Translator.Stats.Calls);
-        Assert.True(options.TextEnabled);
+        Assert.False(skipped.ReadsChat);
+        await skipped.RunAsync();
+        Assert.Equal(0, skipped.Scans);
+
+        var enabled = new Options { JapanMode = true, TextEnabled = true, ChatChineseFilter = true };
+        List<Message> shown = [];
+        List<string> prompts = [];
+        using var chatHttp = new HttpClient(new Fake((_, root, _) =>
+        {
+            var text = root.GetProperty("messages")[0].GetProperty("content").GetString()!;
+            prompts.Add(text);
+            return Task.FromResult(Translated("A大两个"));
+        }));
+        var session = new LiveSession(enabled, new ModelServices("demo", client: chatHttp), shown.Add, _ => {}, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
+        Assert.True(session.ReadsChat);
+        // Traditional Chinese chat UI with Japanese player nicknames and Japanese/English messages
+        var parsed = ChatParser.Parse(["(隊伍) たろう#JP1: ジェット A main に二人", "(所有玩家) ユキ: 别急，慢打"]);
+        Assert.Equal(2, parsed.Count);
+        Assert.Equal(("隊伍", "たろう#JP1", "ジェット A main に二人"), (parsed[0].Channel, parsed[0].Speaker, parsed[0].Body));
+        Assert.Equal(("所有玩家", "ユキ", "别急,慢打"), (parsed[1].Channel, parsed[1].Speaker, parsed[1].Body));
+        await session.Translator.ChatAsync(parsed[0], 1);
+        await session.Translator.ChatAsync(parsed[1], 2); // Chinese chat filtered when ChatChineseFilter=true
+        var msg = Assert.Single(shown);
+        Assert.Equal(Source.Chat, msg.Source);
+        Assert.Equal("たろう#JP1", msg.Speaker);
+        Assert.Equal("A大两个", msg.Translation);
+        Assert.Equal(CaptionLanguage.Japanese, msg.OriginalLanguage);
+        Assert.Contains("ジェット -> 杰特", Assert.Single(prompts));
+    }
+
+    [Fact]
+    public void JapanChatCorrectionAllowsSingleKanaImprovement()
+    {
+        var old = new ChatLine("隊伍", "たろう", "ヘブンに一人")
+        {
+            Evidence = new([.98f, .70f, .99f, .99f, .99f, .99f], [.95f, .95f, .95f], true) { SpeakerSample = 1 }
+        };
+        var better = new ChatLine("隊伍", "たろう", "ヘフンに一人")
+        {
+            Evidence = new([.98f, .96f, .99f, .99f, .99f, .99f], [.95f, .95f, .95f], true) { SpeakerSample = 2 }
+        };
+        Assert.True(ChatTracker.BetterBody(old, better));
+    }
+
+    [Fact]
+    public void JapanTtsNormalizerCatalogCacheAndLocalGuard()
+    {
+        Assert.Equal("設置するからカバーして", TtsTextNormalizer.Normalize("設置するからカバーして", japan: true));
+        Assert.Equal("Bに2人、80入れた", TtsTextNormalizer.Normalize("Bに2人、80入れた", japan: true));
+        Assert.Equal("", TtsTextNormalizer.Normalize("/all テスト", japan: true));
+        Assert.Equal("", TtsTextNormalizer.Normalize("！！", japan: true));
+        Assert.Equal("Ono Anna", VoiceTtsCatalog.ResolveCloudVoice(null, VoiceTtsCatalog.BailianQwen3Tts, japan: true).Id);
+        Assert.Equal("Aiden", VoiceTtsCatalog.ResolveCloudVoice(null, VoiceTtsCatalog.BailianQwen3Tts, japan: false).Id);
+        Assert.Equal("Ono Anna", (new Options
+        {
+            JapanMode = true,
+            VoiceSynthesis = new() { Provider = "bailian", Protocol = VoiceTtsCatalog.BailianProtocol, Model = VoiceTtsCatalog.BailianQwen3Tts },
+            VoiceOutputCloudVoice = "Ono Anna"
+        }).ActiveVoiceOutputVoice);
+
+        var hkKey = VoiceSynthesisCache.KeyFor(new Options { JapanMode = false }, "120");
+        var jpKey = VoiceSynthesisCache.KeyFor(new Options { JapanMode = true }, "120");
+        Assert.NotEqual(hkKey, jpKey);
+
+        var jpLocal = new Options { JapanMode = true, DictationEnabled = true, VoiceOutputEnabled = true, VoiceOutputBackend = VoiceTtsBackends.Local };
+        Assert.False(jpLocal.HasSupportedVoiceBackendForMode);
+        var report = VoiceOutputCheck.Evaluate(jpLocal, new(TtsModelStatus.Ready, "dir", null), [new("sp", "耳机", "Audio", false, true)]);
+        Assert.False(report.Passed);
+        Assert.Equal("tts_backend_unsupported", report.LogReason);
+    }
+
+    [Fact]
+    public async Task JapanCloudTtsSendsJapaneseLanguageHintsAndTypes()
+    {
+        string? audio31Body = null;
+        using var h1 = new HttpClient(new BailianTtsSynthesizerTests.Handler(req =>
+        {
+            audio31Body = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return BailianTtsSynthesizerTests.StreamResponse();
+        }));
+        using var s1 = new BailianTtsSynthesizer(new(BailianTtsEndpoint.DefaultProfile() with { Workspace = "llm-test" }), "demo-key", h1);
+        var a1 = await s1.SynthesizeAsync("設置するからカバーして", new("Andy_v3.1", 110, Japan: true), default);
+        Assert.False(a1.IsEmpty);
+        using var a1Doc = JsonDocument.Parse(audio31Body!);
+        Assert.Equal("ja", a1Doc.RootElement.GetProperty("input").GetProperty("language_hints")[0].GetString());
+        Assert.Equal("設置するからカバーして", a1Doc.RootElement.GetProperty("input").GetProperty("text").GetString());
+
+        string? qwen3Body = null;
+        using var h2 = new HttpClient(new BailianTtsSynthesizerTests.Handler(req =>
+        {
+            qwen3Body = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            byte[] wave = WaveTtsPayloadTests.Wav(Enumerable.Repeat((byte)50, 2400).ToArray(), qwen: true);
+            string waveChunk = "data: " + JsonSerializer.Serialize(new { output = new { audio = new { data = Convert.ToBase64String(wave) } } }) + "\n\n";
+            return new() { Content = new StringContent(waveChunk + "data: {\"output\":{\"finish_reason\":\"stop\"},\"usage\":{\"input_tokens\":11,\"output_tokens\":42}}\n\n", System.Text.Encoding.UTF8, "text/event-stream") };
+        }));
+        using var s2 = new BailianTtsSynthesizer(new(BailianTtsEndpoint.DefaultProfile() with { Workspace = "llm-test", Model = VoiceTtsCatalog.BailianQwen3Tts }), "demo-key", h2);
+        var a2 = await s2.SynthesizeAsync("設置するからカバーして", new("Ono Anna", 100, Japan: true), default);
+        Assert.False(a2.IsEmpty);
+        using var a2Doc = JsonDocument.Parse(qwen3Body!);
+        Assert.Equal("Japanese", a2Doc.RootElement.GetProperty("input").GetProperty("language_type").GetString());
+        Assert.Equal("Ono Anna", a2Doc.RootElement.GetProperty("input").GetProperty("voice").GetString());
+        Assert.Equal("設置するからカバーして", a2Doc.RootElement.GetProperty("input").GetProperty("text").GetString());
     }
 
     [Fact]
@@ -164,19 +260,19 @@ public partial class VoiceTests
     {
         var japan = PhraseFixtures.CloudOnlyPlan(new Options { JapanMode = true });
         var team = japan.Speech(false);
-        Assert.Equal(["ja", "en"], team.Languages!);
+        Assert.Equal(["ja", "en", "zh"], team.Languages!);
         Assert.Contains("ジェット", team.Vocabulary!);
         Assert.Contains("Jett", team.Vocabulary!);
-        Assert.DoesNotContain("捷风", team.Vocabulary!);
-        Assert.Contains(("ジェット", "杰特"), japan.Terms.Match("ジェットに一人", false));
-        Assert.Contains(("Jett", "杰特"), japan.Terms.Match("Jett one HP", false));
+        Assert.Contains("捷风", team.Vocabulary!);
+        Assert.Contains(("ジェット", "杰特"), japan.IncomingTerms.Match("ジェットに一人", false));
+        Assert.Contains(("Jett", "杰特"), japan.IncomingTerms.Match("Jett one HP", false));
 
         var dictate = japan.Speech(true);
         Assert.Equal(["zh"], dictate.Languages!);
         Assert.Contains("捷风", dictate.Vocabulary!);
         Assert.DoesNotContain("ジェット", dictate.Vocabulary!);
-        Assert.Contains(("捷风", "ジェット"), japan.Terms.Match("捷风在中路", true));
-        Assert.Contains(("捷风", "Jett"), PhraseFixtures.CloudOnlyPlan().Terms.Match("捷风在中路", true));
+        Assert.Contains(("捷风", "ジェット"), japan.OutgoingTerms.Match("捷风在中路", true));
+        Assert.Contains(("捷风", "Jett"), PhraseFixtures.CloudOnlyPlan().OutgoingTerms.Match("捷风在中路", true));
     }
 
     [Fact]
@@ -197,6 +293,40 @@ public partial class VoiceTests
         Assert.Equal(expected.Compose("捷风", Source.Dictation).Prompt, plan.Compose("捷风", Source.Dictation).Prompt);
         Assert.Equal(expected.Speech(false).Context, plan.Speech(false).Context);
         Assert.Equal(expected.Speech(false).Vocabulary, plan.Speech(false).Vocabulary);
-        Assert.Contains(("ジェット", "杰特"), plan.Terms.Match("ジェット", false));
+        Assert.Contains(("ジェット", "杰特"), plan.IncomingTerms.Match("ジェット", false));
+    }
+
+    [Fact]
+    public void UnsupportedVoiceKeyPressTriggersPromptOncePerPress()
+    {
+        var o = new Options
+        {
+            JapanMode = true,
+            DictationEnabled = true,
+            DictationKey = 0x54,
+            VoiceOutputKey = 0x59,
+            VoiceOutputEnabled = false,
+            VoiceOutputBackend = VoiceTtsBackends.Local
+        };
+        Assert.NotNull(VoiceOutputCheck.UnsupportedBackendMessage(o));
+        int downKey = 0x59;
+        int prompts = 0;
+        var keys = new MicrophoneKeys(o, code => code == downKey, blockedVoiceKey: () => prompts++);
+        // Key already held on startup must not spuriously prompt.
+        Assert.Null(keys.Next(new CancellationToken(canceled: true)));
+        Assert.Equal(0, prompts);
+        // Release, then press again: prompts exactly once while held.
+        downKey = 0;
+        Assert.Null(keys.Next(new CancellationToken(canceled: true)));
+        downKey = 0x59;
+        Assert.Null(keys.Next(new CancellationToken(canceled: true)));
+        Assert.Null(keys.Next(new CancellationToken(canceled: true)));
+        Assert.Equal(1, prompts);
+        // Release and press a second time: prompts again.
+        downKey = 0;
+        Assert.Null(keys.Next(new CancellationToken(canceled: true)));
+        downKey = 0x59;
+        Assert.Null(keys.Next(new CancellationToken(canceled: true)));
+        Assert.Equal(2, prompts);
     }
 }

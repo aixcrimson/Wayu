@@ -66,8 +66,6 @@ internal sealed class AudioServer(string? fixture)
         if(!keep)
         {
             StopHost();
-            // New Japan preparations do not create Tx. Existing ones may be
-            // retained across a server switch, but never carry Tx samples.
             host=SarAudioHost.Open(route,next.Japan);generation++;
         }
         else if(host!.HasRx&&host.Route.PhysicalPlayback!=route.PhysicalPlayback)

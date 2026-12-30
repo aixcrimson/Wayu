@@ -8,6 +8,15 @@ public partial class ModelCard : UserControl
 {
     internal sealed record ModelChoice(string Id, bool Recommended)
     {
+        public string Scenario => Id switch
+        {
+            Providers.SiliconHunyuan or Providers.SiliconSenseVoice => "免费试用",
+            Providers.QwenAsr or Providers.QwenAudioAsr or Providers.SiliconQwenAsr => "多语转写",
+            Providers.HyAsr or Providers.DeepSeekAsr => "语音转写",
+            "qwen-mt-flash" or "hy-mt3-pro" or "hy-mt3-lite" => "专用翻译",
+            "deepseek-v4-pro" => "复杂语境",
+            _ => "日常对话"
+        };
         public override string ToString() => Id;
     }
 
@@ -17,21 +26,30 @@ public partial class ModelCard : UserControl
     bool voice, loading, replacing;
     Guid? copyFrom;
     Provider[] vendors = [];
-    string[] protocols = [];
+    string protocol = "";
+    internal ModelCard? Sibling { get; set; }
+    internal Action? DraftChanged { get; set; }
     CancellationTokenSource? request;
-    internal Func<ModelClient, CancellationToken, Task<(string Text, long Ms)>> Probe { get; set; }
+    internal Func<ModelClient, CancellationToken, Task<(string Text, long Ms)>> Probe
+    {
+        get => ProbeFor(japan);
+        set => customProbe = value;
+    }
+    Func<ModelClient, CancellationToken, Task<(string Text, long Ms)>>? customProbe;
+    internal Func<ModelClient, CancellationToken, Task<(string Text, long Ms)>> ProbeFor(bool listenJapanese) =>
+        customProbe ?? ((service, ct) => ConnectionTest.RunAsync(service, ct, japan: listenJapanese));
 
     bool japan;
     public ModelCard()
     {
         InitializeComponent();
-        Probe = (service, ct) => ConnectionTest.RunAsync(service, ct, japan: japan);
+        More.SizeChanged += (_, _) => Motion.RotateGlyph(More, Advanced.Visibility == Visibility.Visible, false);
     }
-    internal void SetMode(bool jp)
+    internal void SetMode(bool jp, bool outgoingJapanese)
     {
         japan = jp;
-        Title.ToolTip = voice ? jp ? "队友语音和中译日" : "队友语音和中译英"
-            : jp ? "日英混合语音译中和中译日" : "文字聊天、语音译文和中译英";
+        Title.ToolTip = (voice ? "队友语音和" : jp ? "日英译中和" : "英语译中和") +
+            (outgoingJapanese ? "中译日" : "中译英");
         Test.ToolTip = voice ? $"发送内置{(jp ? "日文" : "英文")}测试音频，可能计费。不会打开麦克风或队友声道。" :
             jp ? "发送固定日英混合短句，可能计费。" : "发送固定英文短句，可能计费。";
     }
@@ -45,11 +63,9 @@ public partial class ModelCard : UserControl
         loading = true;
         vendors = Providers.All.Where(p => !voice || p.Audio != null).ToArray();
         Vendor.ItemsSource = vendors.Select(p => p.Name).ToArray();
-        protocols = Providers.Protocols.Keys.Where(p => Providers.VoiceProtocol(p) == voice).ToArray();
-        Protocol.ItemsSource = protocols.Select(id => Providers.Protocols[id]).ToArray();
         Title.Text = voice ? "语音识别" : "翻译";
         Icon.Text = voice ? "\uE720" : "\uE8C1";
-        SetMode(false);
+        SetMode(false, false);
         Test.Content = TestLabel;
         Reset();
     }
@@ -71,7 +87,7 @@ public partial class ModelCard : UserControl
     ModelProfile Draft => new()
     {
         Provider = Selected.Id, Address = Address.Text.Trim(), Model = Model.Text.Trim(),
-        Protocol = protocols[Protocol.SelectedIndex], Workspace = Workspace.Text.Trim()
+        Protocol = protocol, Workspace = Providers.CleanBailianWorkspace(Workspace.Text)
     };
     internal bool Changed => !loading && store != null && (replacing || copyFrom != null ||
         HasInput || Draft != (Current with { Credential = Guid.Empty }));
@@ -107,19 +123,20 @@ public partial class ModelCard : UserControl
         Vendor.SelectedIndex = Array.FindIndex(vendors, p => p.Id == profile.Provider);
         Address.Text = profile.Address;
         Workspace.Text = profile.Workspace;
-        Protocol.SelectedIndex = Array.IndexOf(protocols, profile.Protocol);
-        Protocol.IsEnabled = false;
+        protocol = profile.Protocol;
+        Protocol.Text = Providers.Protocols[protocol];
+        More.Visibility = Show(Selected.Id is not ("bailian" or Providers.SiliconId));
         bool silicon = Selected.Id == Providers.SiliconId;
         Address.IsReadOnly = Selected.Id == "bailian" || silicon;
         AddressLabel.Text = "API 地址";
         Address.ToolTip = Selected.Id == "bailian" ? "根据业务空间 ID 自动填写" : $"官方基址：{Selected.Address}";
         Model.IsEditable = profile.Protocol != "deepseek-asr" && !silicon;
-        ModelNote.Visibility = Show(silicon);
+        Motion.SetVisible(ModelNote, silicon);
         ModelNote.Text = !silicon ? "" : voice ? "SenseVoiceSmall 免费" :
             "Hunyuan-MT-7B 免费。免费项限流时不会自动切换到收费模型。";
-        Tenant.Visibility = Show(Selected.Id == "bailian");
+        Motion.SetVisible(Tenant, Selected.Id == "bailian");
         TenantLabel.Text = "业务空间 ID";
-        Advanced.Visibility = Show(Selected.Id != "bailian" && profile.Address != Selected.Address);
+        Motion.SetVisible(Advanced, More.Visibility == Visibility.Visible && profile.Address != Selected.Address);
         ClearDraftKey();
         SetModels(profile.Model);
         loading = false;
@@ -154,7 +171,7 @@ public partial class ModelCard : UserControl
 
     void ToggleAdvanced(object sender, RoutedEventArgs e)
     {
-        Advanced.Visibility = Show(Advanced.Visibility != Visibility.Visible);
+        Motion.SetVisible(Advanced, Advanced.Visibility != Visibility.Visible);
         Refresh();
     }
 
@@ -164,7 +181,7 @@ public partial class ModelCard : UserControl
         loading = true;
         Cancel();
         ClearDraftKey();
-        if (sender == Workspace && Selected.Id == "bailian") Address.Text = Providers.BailianBase(Workspace.Text.Trim());
+        if (sender == Workspace && Selected.Id == "bailian") Address.Text = Providers.BailianBase(Providers.CleanBailianWorkspace(Workspace.Text));
         loading = false;
         Refresh();
     }
@@ -202,25 +219,49 @@ public partial class ModelCard : UserControl
             Cancel();
         }
         bool expanded = Advanced.Visibility == Visibility.Visible;
-        More.Tag = expanded ? "\uE70E" : "\uE70D";
+        Motion.RotateGlyph(More, expanded);
         var endpoint = Preview(out var issue);
         bool customAddress = Selected.Id != "bailian" && Address.Text.Trim() != Selected.Address;
-        Destination.Visibility = Show(expanded || customAddress || Selected.Id == "bailian" && Workspace.Text.Trim().Length > 0 && endpoint == null);
+        Motion.SetVisible(Destination, expanded || customAddress || Selected.Id == "bailian" && Workspace.Text.Trim().Length > 0 && endpoint == null);
         Target.Text = endpoint == null ? issue :
             (customAddress ? "自定义地址  ·  " : "请求地址  ·  ") + endpoint.EffectiveRequest.AbsoluteUri;
         Target.SetResourceReference(TextBlock.ForegroundProperty, endpoint == null || customAddress ? "WarningInk" : "Muted");
         bool reuse = CanReuse(endpoint);
         bool stored = copyFrom != null || reuse && !replacing;
-        Stored.Visibility = Show(stored);
+        Motion.SetVisible(Stored, stored);
         KeyInput.Visibility = Show(!stored);
         KeyStatus.Text = copyFrom != null ? voice ? "翻译密钥副本 · 未保存" : "语音密钥副本 · 未保存" : "已保存";
         Replace.Visibility = Show(reuse && copyFrom == null);
         Copy.Content = Selected.Id == "bailian" && Workspace.Text.Trim().Length == 0
             ? (voice ? "使用翻译的百炼配置" : "使用语音的百炼配置")
             : (voice ? "使用翻译密钥" : "使用语音识别密钥");
-        Copy.Visibility = Show(!reuse && !stored && !HasInput && store.FindCopyableSibling(Draft, voice) != null);
+        Motion.SetVisible(Copy, !reuse && !stored && !HasInput && store.FindCopyableSibling(Draft, voice) != null, true);
         Undo.Visibility = Show(Changed);
         Save.IsEnabled = Changed;
+        RefreshSync();
+        Sibling?.RefreshSync();
+        DraftChanged?.Invoke();
+    }
+
+    void RefreshSync()
+    {
+        Motion.SetVisible(SaveSyncButton, Sibling is { } other && Changed && !Copying && !other.HasInput &&
+            !other.replacing && !other.Copying && Selected.Id == other.Selected.Id &&
+            Preview(out _) is { } source && (source.OfficialTencent || source.OfficialDeepSeek ||
+            source.OfficialSilicon || source.OfficialBailian), true);
+        SaveSyncButton.Content = voice ? "保存并同步密钥到翻译" : "保存并同步密钥到语音识别";
+    }
+
+    void SaveAndSync(object sender, RoutedEventArgs e)
+    {
+        if (Sibling is not { } other || SaveSyncButton.Visibility != Visibility.Visible || !TrySave()) return;
+        if (store.FindCopyableSibling(other.Draft, other.voice) == null)
+        {
+            Report("来源已保存，请核对另一项的官方地址和业务空间。", true);
+            return;
+        }
+        other.CopyKey(sender, e);
+        if (!other.Copying || !other.TrySave()) Report("来源已保存，另一项未同步，请检查配置。", true);
     }
 
     void ReplaceKey(object sender, RoutedEventArgs e)
@@ -255,7 +296,7 @@ public partial class ModelCard : UserControl
         {
             return store.CopySiblingKey(voice, endpoint, copyFrom.Value);
         }
-        string input = KeyInput.Password.Trim();
+        string input = Providers.CleanKeyInput(KeyInput.Password);
         if (input.Length > 0 || replacing) Providers.ValidateKey(input);
         return input;
     }
@@ -263,7 +304,13 @@ public partial class ModelCard : UserControl
     internal Action<string>? OpenUrl { get; set; }
     void GetKey(object sender, RoutedEventArgs e)
     {
-        string? url = Selected.Id switch
+        try { OpenKeyPage(Selected.Id, OpenUrl); }
+        catch { Report("无法打开浏览器，请前往厂商官方控制台获取密钥。", true); }
+    }
+
+    internal static void OpenKeyPage(string provider, Action<string>? open)
+    {
+        string? url = provider switch
         {
             "deepseek" => "https://platform.deepseek.com/api_keys",
             "bailian" => "https://bailian.console.aliyun.com/",
@@ -272,12 +319,8 @@ public partial class ModelCard : UserControl
             _ => null
         };
         if (url == null) return;
-        try
-        {
-            if (OpenUrl != null) OpenUrl(url);
-            else System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
-        }
-        catch { Report("无法打开浏览器，请前往厂商官方控制台获取密钥。", true); }
+        if (open != null) open(url);
+        else System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
     }
 
     internal void SelectPresetVendor(string id) => LoadProfile(store.Recall(id, voice));
@@ -316,7 +359,8 @@ public partial class ModelCard : UserControl
         request?.Cancel();
         request = null;
         Test.Content = TestLabel;
-        Result.Visibility = Visibility.Collapsed;
+        Motion.SetOpacityPulse(ResultBanner, false);
+        SaveTestedButton.Visibility = ResultBanner.Visibility = Result.Visibility = Visibility.Collapsed;
         Result.Text = "";
     }
 
@@ -325,6 +369,10 @@ public partial class ModelCard : UserControl
         Result.SetResourceReference(TextBlock.ForegroundProperty, error ? "ErrorInk" : "AccentInk");
         Result.Text = text;
         Result.Visibility = Visibility.Visible;
+        bool testing = text == "正在测试…";
+        if (!testing) Motion.SetOpacityPulse(ResultBanner, false);
+        Motion.SetVisible(ResultBanner, true);
+        if (testing) Motion.SetOpacityPulse(ResultBanner, true, .65, this);
     }
 
     async void RunRequest(object sender, RoutedEventArgs e)
@@ -344,14 +392,16 @@ public partial class ModelCard : UserControl
             Test.Content = "取消";
             Report("正在测试…");
             log.Info("connection.test", stage);
-            var (text, ms) = await Probe(service, current.Token);
+            bool sampleJapanese = japan;
+            var (text, ms) = await ProbeFor(sampleJapanese)(service, current.Token);
             if (request != current) return;
             current.Token.ThrowIfCancellationRequested();
             log.Info("connection.ok", $"{stage} ms={ms}");
-            var locale = voice ? CaptionText.OriginalLanguage(text, Source.Voice, japan) : CaptionLanguage.Chinese;
+            var locale = voice ? CaptionText.OriginalLanguage(text, Source.Voice, sampleJapanese) : CaptionLanguage.Chinese;
             var clean = CaptionText.Format(text, locale);
             var sample = text.Contains(key, StringComparison.Ordinal) || clean.Contains(key, StringComparison.Ordinal) ? "" :
                 "  ·  " + (clean.Length > 80 ? clean[..80] + "…" : clean);
+            Motion.SetVisible(SaveTestedButton, Changed, true);
             Report($"正常{(Changed ? "（尚未保存，请点「保存」）" : "")}  ·  {ms} ms{sample}");
         }
         catch (Exception ex)

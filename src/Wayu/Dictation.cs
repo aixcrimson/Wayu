@@ -4,7 +4,7 @@ using System.Text;
 namespace Wayu;
 
 internal enum ReplyPhase { Idle, Preparing, Recording, Translating, Speaking }
-internal enum VoiceOutputResult { Played, Canceled, Failed, SkippedEmpty, SkippedCommand, BothPlayed, GamePlayed, LocalPlayedGameUnavailable, GamePlayedLocalUnavailable, GameUnavailable, GameWaiting, GameNotForeground, LocalUnavailable, OutputUnavailable }
+internal enum VoiceOutputResult { Played, Canceled, Failed, SkippedEmpty, SkippedCommand, BothPlayed, GamePlayed, LocalPlayedGameUnavailable, GamePlayedLocalUnavailable, GameUnavailable, GameWaiting, GameNotForeground, LocalUnavailable, OutputUnavailable, UnsupportedBackend }
 internal enum CopyResult { Copied, Changed, Busy, Failed, Command }
 
 internal interface IReplyClipboard

@@ -56,7 +56,6 @@ try {
         'system.numerics.tensors\9.0.0\THIRD-PARTY-NOTICES.TXT' = 'Numerics-Notices.txt'
         'skiasharp\3.119.1\LICENSE.txt' = 'SkiaSharp.txt'
         'skiasharp.nativeassets.win32\3.119.1\THIRD-PARTY-NOTICES.txt' = 'SkiaSharp-Notices.txt'
-        'clipper2\2.0.0\License.txt' = 'Clipper2.txt'
     }
     foreach ($entry in $files.GetEnumerator()) {
         Copy-Item -LiteralPath (Join-Path $nuget $entry.Key) -Destination (Join-Path $licenses.FullName $entry.Value)
@@ -86,7 +85,7 @@ try {
             throw "Missing or invalid model file $model."
         }
     }
-    foreach ($component in 'Silero','RapidOcrNet','PaddleOCR') {
+    foreach ($component in 'Silero','PaddleOCR') {
         if ((Get-FileHash -LiteralPath "$staging\licenses\$component.txt").Hash -ne (Get-FileHash -LiteralPath "third_party\$component\LICENSE").Hash) {
             throw "Missing or invalid $component license."
         }
@@ -95,9 +94,10 @@ try {
         (Get-Item -LiteralPath $staging).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected staging path.' }
     $cache = Get-WayuSetupCache -Artifacts $baseArtifacts
     Add-WayuSarPayload -Folder $staging -Cache $cache
-    $runtimeFiles = Get-WayuRuntimeFiles -Cache $cache
     $candidate = "$staging.zip"
-    New-WayuOfflineZip -Folder $staging -Zip $candidate -Runtimes $runtimeFiles
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    New-WayuZip -Folder $staging -Zip $candidate
+    Write-Host "ZIP compression and verification: $($timer.Elapsed)"
     Move-Item -LiteralPath $candidate -Destination $zip -Force
     $prior = $null
     if (Test-Path -LiteralPath $out) {

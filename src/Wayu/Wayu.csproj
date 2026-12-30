@@ -26,8 +26,7 @@
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.29.0" />
     <PackageReference Include="NAudio.Wasapi" Version="3.0.1" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
-    <PackageReference Include="RapidOcrNet" Version="4.2.0" GeneratePathProperty="true" ExcludeAssets="build" />
-    <Content Include="../../third_party/RapidOcrNet/LICENSE" Link="licenses/RapidOcrNet.txt" CopyToOutputDirectory="PreserveNewest" />
+    <PackageReference Include="SkiaSharp" Version="3.119.1" />
     <Content Include="../../third_party/Silero/LICENSE" Link="licenses/Silero.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../third_party/PaddleOCR/LICENSE" Link="licenses/PaddleOCR.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../third_party/PaddleOCR/NOTICE" Link="licenses/PaddleOCR-Notice.txt" CopyToOutputDirectory="PreserveNewest" />

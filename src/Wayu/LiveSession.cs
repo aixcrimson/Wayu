@@ -93,6 +93,11 @@ internal sealed class ModelPool<T>(Func<T> create, Action<T>? onReturn = null, T
 
 internal enum InputSection { Chat, Audio, VoiceOutput }
 
+internal sealed record ChatGeometry(string Display, int ScreenW, int ScreenH, Region? Chat)
+{
+    internal static ChatGeometry From(Options o) => new(o.ChatDisplay, o.ScreenW, o.ScreenH, o.Chat);
+}
+
 public sealed class LiveSession
 {
     readonly Options settings;
@@ -109,6 +114,8 @@ public sealed class LiveSession
         Action<string> status, Action<string> warn, CancellationToken stop, LanguagePack? resources)
     {
         this.settings = settings;
+        chatGeometry = ChatGeometry.From(settings);
+        playbackParams = new(settings.VoiceOutputSpeedPercent, settings.VoiceOutputVolume, settings.VoiceOutputMonitorVolume);
         this.status = status;
         this.warn = warn;
         this.stop = stop;
@@ -394,22 +401,24 @@ public sealed class LiveSession
             else Interlocked.Exchange(ref voiceOutput, null)?.Cancel();
         }
     }
-    VoiceOutputChoice? ChooseReplyMonitor()
-    {
-        var devices=OutputDevices?.Invoke()??[];
-        return RouteOutput==null?AudioChoice.ResolveMonitorDevice(settings.TeamListenOutput,devices):
-            devices.FirstOrDefault(d=>!d.Virtual&&d.Id==settings.TeamListenOutput);
-    }
     internal SarHostClient? SarHost { get; init; }
-    internal string? RouteOutput { get; init; }
-    internal Func<List<VoiceOutputChoice>>? OutputDevices { get; init; }
     internal Func<ISpeechSynthesizer>? CreateTts { get; init; }
     internal ISpeechSynthesizer? ReplySynthesizer { get; init; }
-    internal IVoiceOutputPlayer? VoicePlayer { get; init; }
     internal VoiceDelivery? Delivery { get; init; }
+    VoicePlaybackParams playbackParams;
+    internal VoicePlaybackParams Playback
+    {
+        get => Volatile.Read(ref playbackParams);
+        set
+        {
+            Volatile.Write(ref playbackParams, value);
+            if (Delivery != null) Delivery.Playback = value;
+        }
+    }
     internal bool? StreamingVoice { get; init; }
-    internal IPttKeyHolder? PttHolder { get; init; }
     internal VoiceSynthesisCache? VoiceCache { get; init; }
+    internal string? VoiceUnavailableReason { get; init; }
+    internal Action<string>? VoiceUnavailableNotice { get; init; }
     internal Action<long, VoiceOutputResult>? ReplyVoiceFinished { get; init; }
     internal IReplyClipboard ReplyClipboard { get; init; } = new WindowsReplyClipboard(0);
     internal Func<SideButtonListener?>? ListenForSideButton { get; init; }
@@ -438,16 +447,23 @@ public sealed class LiveSession
             await reply;
             if (output is { } ready && request.Current && request.VoiceOutput && VoiceOutputEnabled &&
                 !request.VoiceOutputToken.IsCancellationRequested && (activeTts ?? ReplySynthesizer) is { } synth &&
-                (VoicePlayer != null || Delivery != null))
-                await SpeakReplyAsync(ready.Id, ready.Text, ready.Command, request, synth);
+                Delivery is { } delivery)
+                await SpeakReplyAsync(ready.Id, ready.Text, ready.Command, request, synth, delivery);
+            else if (output is { } readyUnsupported && request.Current && !VoiceOutputEnabled &&
+                VoiceUnavailableReason != null && settings.EffectiveVoiceOutputKey == settings.DictationKey)
+            {
+                ReplyVoiceFinished?.Invoke(readyUnsupported.Id, VoiceOutputResult.UnsupportedBackend);
+                Translator.TransientWarning?.Invoke(VoiceUnavailableReason);
+            }
         }
         finally { ReplyPhaseChanged?.Invoke(request, ReplyPhase.Idle); }
     }
 
-    async Task SpeakReplyAsync(long id, string text, bool command, DictationRequest request, ISpeechSynthesizer synth)
+    async Task SpeakReplyAsync(long id, string text, bool command, DictationRequest request, ISpeechSynthesizer synth, VoiceDelivery delivery)
     {
+        var playbackParams = Playback;
         string trace = $"msg={id} source=Dictation press={request.Press}";
-        string normalized = command ? "" : TtsTextNormalizer.Normalize(text);
+        string normalized = command ? "" : TtsTextNormalizer.Normalize(text, settings.OutgoingJapanese);
         if (normalized.Length == 0)
         {
             Log.Info("tts.skipped", $"{trace} reason={(command ? "command" : "voice_output_empty")}");
@@ -456,21 +472,21 @@ public sealed class LiveSession
         }
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(request.Token, request.VoiceOutputToken, stop);
         var ct = linked.Token;
-        string stage = "tts";string? gameEpoch=Delivery?.CaptureGameEpoch();
+        string stage = "tts";string? gameEpoch=delivery.CaptureGameEpoch();
         var stats = Translator.Diagnostics?[Source.Dictation];
         try
         {
             ct.ThrowIfCancellationRequested();
-            if(Delivery is {CanDeliver:false})
+            if(delivery is {CanDeliver:false})
             {
-                var unavailable=Delivery.Unavailable();
+                var unavailable=delivery.Unavailable();
                 Log.Info("tts.delivery",$"{trace} {unavailable.Fields}");
                 if(request.Current)ReplyVoiceFinished?.Invoke(id,unavailable.Summary);
                 return;
             }
             ReplyPhaseChanged?.Invoke(request, ReplyPhase.Speaking);
             long start = Environment.TickCount64;
-            var key = VoiceSynthesisCache.KeyFor(settings, normalized);
+            var key = VoiceSynthesisCache.KeyFor(settings, normalized, playbackParams);
             string fields = $"{trace} ttsBackend={key.Backend} ttsModel={key.ModelId}";
             SynthesizedAudio audio = default;
             bool cached = VoiceCache?.TryGet(key, out audio) == true;
@@ -479,53 +495,26 @@ public sealed class LiveSession
                 Log.Info("tts.start", $"{fields} ttsCached=False ttsChars={normalized.Length} ttsChunks={TtsTextNormalizer.SplitChunks(normalized).Length}");
                 ct.ThrowIfCancellationRequested();
                 if (synth.IsCloud) Interlocked.Increment(ref Translator.CloudRequests);
-                if(Delivery?.CanStream(StreamingVoice,key,synth)==true)
+                if(delivery.CanStream(StreamingVoice,key,synth))
                 {
-                    var result=await Delivery.PlayStreamAsync((IStreamingSpeechSynthesizer)synth,key,VoiceCache,
+                    var streamResult=await delivery.PlayStreamAsync((IStreamingSpeechSynthesizer)synth,key,VoiceCache,
                         (down,forced)=>Log.Info(down?"tts.ptt_down":"tts.ptt_up",$"{trace} forced={forced}"),ct,gameEpoch,
                         (tx,ex)=>Log.Error(tx?"tts.game_failed":"tts.local_failed",ex,$"{trace} stage=tts_play"),
                         ()=>Log.Debug("tts.render_compat",$"{trace} enabled=True"),m=>{
                             Log.Info("tts.stream",$"{fields} {m.Fields}");
                             if(m.SynthDoneMs>=0)stats?.TtsSynth.Add(m.SynthDoneMs);
                             if(m.FirstOutputMs>=0)stats?.TtsPlay.Add(m.PlayDoneMs-m.FirstOutputMs);
-                        });
-                    Log.Info("tts.delivery",$"{trace} {result.Fields}");
+                        }, playbackParams);
+                    Log.Info("tts.delivery",$"{trace} {streamResult.Fields}");
                     if(stats!=null)
                     {
-                        if(result.AnyCompleted)Interlocked.Increment(ref stats.TtsPlayed);
+                        if(streamResult.AnyCompleted)Interlocked.Increment(ref stats.TtsPlayed);
                         else Interlocked.Increment(ref stats.TtsFailed);
                     }
-                    if(request.Current)ReplyVoiceFinished?.Invoke(id,result.Summary);
+                    if(request.Current)ReplyVoiceFinished?.Invoke(id,streamResult.Summary);
                     return;
                 }
-                if (Delivery==null && StreamingVoicePlayback.CanUse(StreamingVoice,key,synth,VoicePlayer!))
-                {
-                    var streamMonitor=settings.VoiceOutputMonitor
-                        ? ChooseReplyMonitor() : null;
-                    var streamRequest=new VoicePlaybackRequest(default,RouteOutput??settings.VoiceOutputDevice,settings.VoiceOutputVolume/100f,
-                        streamMonitor is {Virtual:false} && !VoiceOutputCheck.IsVirtualAudioAdapter(streamMonitor.Adapter) ? streamMonitor.Id:null,
-                        settings.VoiceOutputMonitorVolume/100f)
-                        {
-                            MonitorFailed=()=>Log.Warn("tts.monitor_failed",$"{trace} reason=device"),
-                            PrimaryStarted=()=>Log.Info("tts.play_start",$"{trace} monitor={settings.VoiceOutputMonitor} ptt={settings.AutoGamePtt&&PttHolder!=null}")
-                        };
-                    var metrics=await StreamingVoicePlayback.PlayAsync((IStreamingSpeechSynthesizer)synth,
-                        (IStreamingVoiceOutputPlayer)VoicePlayer!,streamRequest,key,VoiceCache,
-                        settings.AutoGamePtt?PttHolder:null,settings.GamePttKey,
-                        (down,forced)=>Log.Debug(down?"tts.ptt_down":"tts.ptt_up",$"{trace} forced={forced}"),ct,
-                        m=>Log.Info("tts.stream",$"{fields} {m.Fields}"));
-                    ct.ThrowIfCancellationRequested();
-                    stats?.TtsSynth.Add(metrics.SynthDoneMs);
-                    // Play time is measured from the first real sample, not from request creation.
-                    long playMs=Math.Max(0,metrics.PlayDoneMs-Math.Max(0,metrics.FirstOutputMs));
-                    stats?.TtsPlay.Add(playMs);
-                    if(stats!=null)Interlocked.Increment(ref stats.TtsPlayed);
-                    Log.Info("tts.ok",$"{fields} ms={metrics.SynthDoneMs} audioMs={metrics.AudioMs} ttsCached=False"+metrics.Usage.Fields+(synth as ICloudSpeechSynthesizer)?.LastPayload.Fields);
-                    Log.Info("tts.play_ok",$"{trace} ms={playMs} audioMs={metrics.AudioMs}");
-                    if(request.Current)ReplyVoiceFinished?.Invoke(id,VoiceOutputResult.Played);
-                    return;
-                }
-                audio = await synth.SynthesizeAsync(normalized, new(key.VoiceId, key.SpeedPercent), ct);
+                audio = await synth.SynthesizeAsync(normalized, new(key.VoiceId, key.SpeedPercent, key.Japan), ct);
                 ct.ThrowIfCancellationRequested();
                 if (audio.IsEmpty)
                 {
@@ -542,39 +531,19 @@ public sealed class LiveSession
                 (!cached && synth is ICloudSpeechSynthesizer cloud ? cloud.LastUsage.Fields+cloud.LastPayload.Fields : ""));
             stage = "tts_play";
             ct.ThrowIfCancellationRequested();
-            if(Delivery!=null)
+            start=Environment.TickCount64;
+            var result=await delivery.PlayAsync(audio,(down,forced)=>Log.Info(down?"tts.ptt_down":"tts.ptt_up",$"{trace} forced={forced}"),ct,gameEpoch,
+                (tx,ex)=>Log.Error(tx?"tts.game_failed":"tts.local_failed",ex,
+                    $"{trace} stage={(!tx&&ex.Data["renderStage"] is string stage?stage:"tts_play")}"),
+                ()=>Log.Debug("tts.render_compat",$"{trace} enabled=True"), playback: playbackParams);
+            Log.Info("tts.delivery",$"{trace} {result.Fields}");
+            stats?.TtsPlay.Add(Environment.TickCount64-start);
+            if(stats!=null)
             {
-                start=Environment.TickCount64;
-                var result=await Delivery.PlayAsync(audio,(down,forced)=>Log.Info(down?"tts.ptt_down":"tts.ptt_up",$"{trace} forced={forced}"),ct,gameEpoch,
-                    (tx,ex)=>Log.Error(tx?"tts.game_failed":"tts.local_failed",ex,
-                        $"{trace} stage={(!tx&&ex.Data["renderStage"] is string stage?stage:"tts_play")}"),
-                    ()=>Log.Debug("tts.render_compat",$"{trace} enabled=True"));
-                Log.Info("tts.delivery",$"{trace} {result.Fields}");
-                stats?.TtsPlay.Add(Environment.TickCount64-start);
-                if(stats!=null)
-                {
-                    if(result.AnyCompleted)Interlocked.Increment(ref stats.TtsPlayed);
-                    else Interlocked.Increment(ref stats.TtsFailed);
-                }
-                if(request.Current)ReplyVoiceFinished?.Invoke(id,result.Summary);
-                return;
+                if(result.AnyCompleted)Interlocked.Increment(ref stats.TtsPlayed);
+                else Interlocked.Increment(ref stats.TtsFailed);
             }
-            bool ptt = settings.AutoGamePtt && PttHolder != null;
-            var monitor = settings.VoiceOutputMonitor
-                ? ChooseReplyMonitor() : null;
-            var playback = new VoicePlaybackRequest(audio, RouteOutput??settings.VoiceOutputDevice, settings.VoiceOutputVolume / 100f,
-                monitor is { Virtual: false } && !VoiceOutputCheck.IsVirtualAudioAdapter(monitor.Adapter) ? monitor.Id : null, settings.VoiceOutputMonitorVolume / 100f)
-                { MonitorFailed = () => Log.Warn("tts.monitor_failed", $"{trace} reason=device") };
-            Log.Info("tts.play_start", $"{trace} monitor={settings.VoiceOutputMonitor} ptt={ptt}");
-            start = Environment.TickCount64;
-            await StreamingVoicePlayback.PlayCompleteAsync(VoicePlayer!,playback,ptt?PttHolder:null,
-                settings.GamePttKey,(down,forced)=>Log.Debug(down?"tts.ptt_down":"tts.ptt_up",$"{trace} forced={forced}"),ct);
-            ct.ThrowIfCancellationRequested();
-            ms = Environment.TickCount64 - start;
-            stats?.TtsPlay.Add(ms);
-            if (stats != null) Interlocked.Increment(ref stats.TtsPlayed);
-            Log.Info("tts.play_ok", $"{trace} ms={ms} audioMs={audio.DurationMs}");
-            ReplyVoiceFinished?.Invoke(id, VoiceOutputResult.Played);
+            if(request.Current)ReplyVoiceFinished?.Invoke(id,result.Summary);
         }
         catch (Exception) when (ct.IsCancellationRequested)
         {
@@ -589,7 +558,7 @@ public sealed class LiveSession
             if (request.Current)
             {
                 ReplyVoiceFinished?.Invoke(id, VoiceOutputResult.Failed);
-                Translator.TransientWarning?.Invoke(stage == "tts" && synth.IsCloud ? "百炼语音合成失败，请检查配置和网络。" : "英文语音播报失败，请检查输出设备。");
+                Translator.TransientWarning?.Invoke(stage == "tts" && synth.IsCloud ? $"{VoiceTtsBackends.Name(settings.VoiceOutputBackend)}语音合成失败，请检查配置和网络。" : $"{settings.TargetLanguageLabel}语音播报失败，请检查输出设备。");
             }
         }
     }
@@ -718,12 +687,15 @@ public sealed class LiveSession
             var screen = FindScreen(settings.ChatDisplay) ?? throw new CaptureUnavailableException("target_missing");
             if (screen.Resolve(settings) is not { } box)
             {
-                Log.Warn("capture.mismatch", $"screen={screen.Width}x{screen.Height} calibrated={settings.ScreenW}x{settings.ScreenH}");
+                var area = Volatile.Read(ref chatGeometry);
+                Log.Warn("capture.mismatch", $"screen={screen.Width}x{screen.Height} calibrated={area.ScreenW}x{area.ScreenH}");
                 throw new CaptureUnavailableException("size_changed");
             }
             // Opening duplication validates the device. Leave the first frame to the live session.
             inputs.Feed = OpenCapture(screen, box);
             inputs.Geometry = (screen, box);
+            // F4 may arrive between preflight and the first iteration of the reader.
+            lock (captureGate) readingChat = true;
         }
         catch (Exception ex)
         {
@@ -758,7 +730,7 @@ public sealed class LiveSession
         started = Environment.TickCount64;
         var plan = Translator.Plan;
         var data = plan.Resources.Data;
-        string resource = $"pack={plan.State} revision={data.Revision} feishu={data.Feishu} japan={plan.Japan} terms={data.Rows.Length} phrases={data.Phrases?.Length ?? 0} callouts={plan.Resources.Callouts.RuleCount}";
+        string resource = $"pack={plan.State} revision={data.Revision} feishu={data.Feishu} japan={plan.OutgoingJapanese} listenJapanese={plan.IncomingJapanese} terms={data.Rows.Length} phrases={data.Phrases?.Length ?? 0} callouts={plan.Resources.Callouts.RuleCount}";
         if (plan.State is "builtin" or "updated") Log.Info("language.loaded", resource);
         else Log.Warn("language.fallback", resource);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop);
@@ -776,8 +748,15 @@ public sealed class LiveSession
                 var detector = CreateDetector(model);
                 try
                 {
+                    Action? blockedVoice = microphone && VoiceUnavailableReason != null
+                        ? () =>
+                        {
+                            Translator.TransientWarning?.Invoke(VoiceUnavailableReason);
+                            VoiceUnavailableNotice?.Invoke(VoiceUnavailableReason);
+                        }
+                        : null;
                     return new(microphone, settings, detector, Submit, warn, Log, ReplyClipboard,
-                        ListenForSideButton, ReplyPhaseChanged, () => VoiceOutputToken, SarHost);
+                        ListenForSideButton, ReplyPhaseChanged, () => VoiceOutputToken, SarHost, blockedVoice);
                 }
                 catch { detector.Dispose(); throw; }
             }
@@ -809,6 +788,8 @@ public sealed class LiveSession
         string pack = settings.UsesCloudVoiceOutput ? $"ttsBackend={settings.VoiceOutputBackend}" : $"ttsPack={VoiceTtsCatalog.LocalPackId}";
         try
         {
+            if (settings.OutgoingJapanese && !settings.UsesCloudVoiceOutput)
+                throw new HubException("本地轻量模型仅支持英语语音输出，日语输出请切换云端合成。", reason: "tts_backend_unsupported");
             var tts = CreateTts?.Invoke() ?? (!settings.UsesCloudVoiceOutput && TtsModelStore.Default.Inspect(true) is
                 { Status: TtsModelStatus.Ready, Directory: { } dir } ? new KittenTtsSynthesizer(dir) : throw new InvalidOperationException());
             if (!tts.IsCloud) Log.Info("tts.loaded", $"{pack} voiceId={settings.VoiceOutputVoice} ms={Environment.TickCount64 - start}");
@@ -818,6 +799,7 @@ public sealed class LiveSession
         {
             Log.Error("tts.load_failed", ex, pack);
             if (preflight) throw new InputException(InputSection.VoiceOutput,
+                settings.OutgoingJapanese && !settings.UsesCloudVoiceOutput ? "本地轻量模型仅支持英语语音输出，日语输出请在「模型配置 → 日文语音输出」切换云端合成。" :
                 settings.UsesCloudVoiceOutput ? "请检查所选语音合成配置。" : "本地英文语音模型加载失败，请在「模型配置 → 英文语音输出」重新下载或检查语音包。");
             throw;
         }
@@ -849,8 +831,40 @@ public sealed class LiveSession
         }
     }
 
+    ChatGeometry chatGeometry;
+    readonly object captureGate = new();
+    bool readingChat;
+    TaskCompletionSource? paused, resume;
+
+    internal Task PauseChatCaptureAsync(CancellationToken ct = default)
+    {
+        lock (captureGate)
+        {
+            if (ct.IsCancellationRequested) return Task.FromCanceled(ct);
+            if (!ReadsChat) return Task.CompletedTask;
+            resume ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            paused ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!readingChat) paused.TrySetResult();
+            return paused.Task.WaitAsync(ct);
+        }
+    }
+
+    internal void ResumeChatCapture(ChatGeometry? updated)
+    {
+        lock (captureGate)
+        {
+            if (updated != null) Volatile.Write(ref chatGeometry, updated);
+            resume?.TrySetResult();
+            paused?.TrySetResult();
+            paused = resume = null;
+        }
+    }
+
     async Task ReadChatAsync(LocalOcr ocr, PreparedInputs inputs, CancellationToken ct)
     {
+        lock (captureGate) readingChat = true;
+        var current = Volatile.Read(ref chatGeometry);
+        var area = settings with { ChatDisplay=current.Display, ScreenW=current.ScreenW, ScreenH=current.ScreenH, Chat=current.Chat };
         var geometry = inputs.Geometry;
         var changes = new FrameChanges();
         var tracker = new ChatTracker();
@@ -878,17 +892,33 @@ public sealed class LiveSession
             if (geometry is { } initial) LogGeometry(initial.Screen, initial.Box);
             while (!ct.IsCancellationRequested)
             {
+                Task? wait;
+                lock (captureGate) wait = resume?.Task;
+                if (wait != null)
+                {
+                    CloseCapture();
+                    geometry = null;
+                    lock (captureGate) if (resume?.Task == wait) paused?.TrySetResult();
+                    await wait.WaitAsync(ct);
+                    continue;
+                }
+                var next = Volatile.Read(ref chatGeometry);
+                if (next != current)
+                {
+                    current = next;
+                    area = settings with { ChatDisplay=next.Display, ScreenW=next.ScreenW, ScreenH=next.ScreenH, Chat=next.Chat };
+                }
                 long now = Environment.TickCount64;
                 int interval = 100;
                 try
                 {
-                    var screen = FindScreen(settings.ChatDisplay);
-                    if (screen == null || screen.Resolve(settings) is not { } box)
+                    var screen = FindScreen(area.ChatDisplay);
+                    if (screen == null || screen.Resolve(area) is not { } box)
                     {
                         CloseCapture();
                         geometry = null;
                         if (screen != null && state != "resolution_mismatch")
-                            Log.Warn("capture.mismatch", $"screen={screen.Width}x{screen.Height} calibrated={settings.ScreenW}x{settings.ScreenH}");
+                            Log.Warn("capture.mismatch", $"screen={screen.Width}x{screen.Height} calibrated={area.ScreenW}x{area.ScreenH}");
                         State(screen == null ? "screen_missing" : "resolution_mismatch",
                             (screen == null ? "显示器已断开" : "请重新框选") + (ReadsVoice ? " · 语音运行中" : ""));
                         interval = 500;
@@ -946,7 +976,7 @@ public sealed class LiveSession
                             OcrMs = timer.ElapsedMilliseconds;
                             ct.ThrowIfCancellationRequested();
                             CaptureScreen.InvalidateCache();
-                            if (FindScreen(settings.ChatDisplay) != screen)
+                            if (FindScreen(area.ChatDisplay) != screen)
                             {
                                 CloseCapture();
                                 geometry = null;
@@ -1011,9 +1041,16 @@ public sealed class LiveSession
                 }
             }
         }
-        finally { CloseCapture(); }
+        finally
+        {
+            try { CloseCapture(); }
+            finally { lock (captureGate) { readingChat = false; paused?.TrySetResult(); } }
+        }
     }
 
-    void LogGeometry(CaptureScreen screen, Region box) =>
-        Log.Info("capture.geometry", $"screen={screen.Width}x{screen.Height} calibrated={settings.ScreenW}x{settings.ScreenH} chat={box.X},{box.Y},{box.Width},{box.Height}");
+    void LogGeometry(CaptureScreen screen, Region box)
+    {
+        var area = Volatile.Read(ref chatGeometry);
+        Log.Info("capture.geometry", $"screen={screen.Width}x{screen.Height} calibrated={area.ScreenW}x{area.ScreenH} chat={box.X},{box.Y},{box.Width},{box.Height}");
+    }
 }

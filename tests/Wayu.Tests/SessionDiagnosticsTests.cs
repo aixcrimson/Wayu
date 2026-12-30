@@ -6,6 +6,15 @@ namespace Wayu.Tests;
 
 public sealed class SessionDiagnosticsTests : IDisposable
 {
+    [Fact]
+    public void ListenJapaneseOnlyAcceptsBooleanMetadata()
+    {
+        using var writer = new LogWriter(folder.FullName) { Detailed = true };
+        var log = writer.NewSession();
+        log.Info("language.loaded", "listenJapanese=invalid");
+        Assert.Contains(writer.Recent(), entry => entry.Code == "log.invalid");
+    }
+
     [Theory]
     [InlineData(false, "local")]
     [InlineData(true, "local")]
@@ -17,7 +26,7 @@ public sealed class SessionDiagnosticsTests : IDisposable
         using var api = new OfflineChatStub();
         List<Message> shown = [];
         List<string> errors = [];
-        var live = new LiveSession(new(), api.Services, shown.Add, _ => { }, errors.Add, default,
+        var live = new LiveSession(new() { IncomingJapanese = mode == "mixed" }, api.Services, shown.Add, _ => { }, errors.Add, default,
             PhraseFixtures.Pack(["英译中","alpha","甲。"])) { Log = writer.NewSession() };
         await live.RunAsync(new LiveSession.PreparedInputs());
         var tx = live.Translator;
@@ -33,7 +42,9 @@ public sealed class SessionDiagnosticsTests : IDisposable
         Assert.Equal(mode == "mixed" ? 3 : 1, shown.Count);
         Assert.Empty(errors);
         Assert.DoesNotContain(entries, e => e.Code == "log.invalid");
-        Assert.Single(entries, e => e.Code == "language.loaded" && e.Matches("phrases=1"));
+        var loaded = Assert.Single(entries, e => e.Code == "language.loaded" && e.Matches("phrases=1"));
+        Assert.True(loaded.Matches("japan=False"));
+        Assert.True(loaded.Matches($"listenJapanese={mode == "mixed"}"));
         string local = mode == "original" ? "local=0" : "local=1";
         Assert.Single(entries, e => e.Code == "session.stop" && e.Matches(local));
         Assert.Single(entries, e => e.Code == "session.complete" && e.Matches(local));

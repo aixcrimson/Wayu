@@ -73,10 +73,6 @@ internal sealed class SarAudioHost : IDisposable
     internal long MicErrors=>Interlocked.Read(ref micErrors);
     internal long MicLastMs=>Interlocked.Read(ref micLastMs);
     internal int MicPeak=>Volatile.Read(ref micPeak);
-#if !WAYU_AUDIO_HOST
-    internal void ConfigureMic(Options o,LogScope log)=>
-        bridge.Configure(Endpoints.Tx==null?null:SarMicBridge.Device(o,route),log);
-#endif
     internal void ConfigureMicrophone(string? id, Action<long,int,long>? meter=null,Action<Exception>? error=null)
     {
         bridge.ConfigureDevice(send&&transmitEnabled&&Healthy?id:null,(samples,peak,ms)=>{
@@ -172,10 +168,7 @@ internal sealed class SarAudioHost : IDisposable
     internal int MonitorUnderflows=>monitorSamples?.Underflows??0;
     internal int MonitorDepth=>monitorQueue.Depth;
     internal long SpeechDrops=>speechQueue.Lost;
-    internal bool CloseDefaultsUnchanged {get;private set;}
     internal CancellationToken Token=>lifetime.Token;
-    internal event Action? Failed;
-    internal event Action? MonitorFailed;
 
     // Slow PnP and device operations happen before the clock starts.
     internal static SarAudioHost Open(AudioRouting route,bool japan)
@@ -336,7 +329,6 @@ internal sealed class SarAudioHost : IDisposable
         if(Interlocked.Exchange(ref monitorFault,1)!=0)return;
         monitorReady=false;Interlocked.Increment(ref rxGeneration);
         Interlocked.Increment(ref monitorGeneration);
-        _=Task.Run(()=>MonitorFailed?.Invoke());
     }
 
     void Revoke()
@@ -344,7 +336,6 @@ internal sealed class SarAudioHost : IDisposable
         if(!healthy)return;
         healthy=false;Interlocked.Exchange(ref job,null)?.Fail();
         _=lifetime.CancelAsync();
-        _=Task.Run(()=>Failed?.Invoke());
     }
 
     void Clock()
@@ -500,19 +491,6 @@ internal sealed class SarAudioHost : IDisposable
     internal int TakeRxPeak()=>inputPeak.Take();
     internal int TakeListenPeak()=>monitorSamples?.TakePeak()??0;
     internal int TakeSpeechPeak()=>speechPeak.Take();
-#if !WAYU_AUDIO_HOST
-    internal async Task FeedSpeechAsync(VoiceGate gate,CancellationToken ct,Action observe,LogScope log)
-    {
-        using var subscription=Subscribe();
-        while(gate.Poll()&&!ct.IsCancellationRequested)
-        {
-            var packet=subscription.Read();
-            if(packet!=null){gate.Samples(packet.Pcm,packet.Gap?AudioClientBufferFlags.DataDiscontinuity:0,packet.Position,0);observe();}
-            else await Task.Delay(5,ct).ConfigureAwait(false);
-        }
-        ct.ThrowIfCancellationRequested();
-    }
-#endif
     internal SendJob BeginSend(short[] samples,CancellationToken ct,bool requireActive=false,SarRings? rings=null,long ticket=0)
     {
         if(!CanSend||TxMuted||rings==null&&(samples.Length is <1 or >720000))throw new IOException("SAR send unavailable.");
@@ -616,15 +594,12 @@ internal sealed class SarAudioHost : IDisposable
             try{if(!Task.WhenAll(monitor,supervisor,micWorker).Wait(TimeSpan.FromSeconds(3)))throw new IOException("SAR physical monitor shutdown timed out; restart required.");}
             finally
             {
-                string?[]? beforeClose=null;
-                try{beforeClose=SarWindowsIdentity.ReadDefaults(devices);}catch{}
                 try{control.Dispose();}
                 finally
                 {
                     try
                     {
                         Thread.Sleep(250);
-                        CloseDefaultsUnchanged=beforeClose!=null&&SarWindowsIdentity.Same(beforeClose,SarWindowsIdentity.ReadDefaults(devices));
                     }
                     finally{watch.Dispose();devices.Dispose();lifetime.Dispose();}
                 }

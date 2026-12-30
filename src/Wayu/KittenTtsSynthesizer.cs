@@ -9,7 +9,7 @@ using Microsoft.ML.OnnxRuntime;
 
 namespace Wayu;
 
-internal readonly record struct SpeechSynthesisOptions(string VoiceId, int SpeedPercent);
+internal readonly record struct SpeechSynthesisOptions(string VoiceId, int SpeedPercent, bool Japan = false);
 internal readonly record struct SynthesizedAudio(float[] Samples, int SampleRate)
 {
     internal int DurationMs => IsEmpty ? 0 : (int)((long)Samples.Length * 1000 / SampleRate);
@@ -391,6 +391,8 @@ internal sealed class KittenTtsSynthesizer : IStreamingSpeechSynthesizer
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
         ct.ThrowIfCancellationRequested();
+        if (options.Japan)
+            throw new HubException("本地轻量模型仅支持英语语音输出，日语输出请切换云端合成。", reason: "tts_backend_unsupported");
         string[] chunks = TtsTextNormalizer.SplitChunks(normalizedText);
         if (chunks.Length == 0) return new([], VoiceTtsCatalog.SampleRate);
 

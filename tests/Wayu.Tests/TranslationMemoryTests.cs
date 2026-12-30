@@ -81,13 +81,13 @@ public class TranslationMemoryTests
         Providers.Tencent.Preset(false) with { Credential = Guid.NewGuid() }, false);
 
     static TranslationMemory.Store Open(TranslationMemory memory, ModelEndpoint? endpoint = null,
-        string key = "demo", bool japan = false, string prompt = "Translate", string term = "中路")
+        string key = "demo", bool japan = false, string prompt = "Translate", string term = "中路", bool incoming = false)
     {
         // Recreate the data every time, as when reloading a local language pack.
         var pack = new LanguagePack(new(1, 1, 1, ["a", "b", "c"], [prompt, "b", "c", "d"],
             [["测试", term, "", "mid", "", "ミッド", ""]]));
         var store = new TranslationMemory.Store();
-        memory.Attach(store, new ModelClient(endpoint ?? Endpoint, key), new(new Options { JapanMode = japan }, pack));
+        memory.Attach(store, new ModelClient(endpoint ?? Endpoint, key), new(new Options { JapanMode = japan, IncomingJapanese = incoming }, pack));
         return store;
     }
 
@@ -132,6 +132,7 @@ public class TranslationMemoryTests
     [InlineData("endpoint")]
     [InlineData("protocol")]
     [InlineData("mode")]
+    [InlineData("incoming")]
     [InlineData("missing")]
     [InlineData("prompt")]
     [InlineData("term")]
@@ -153,6 +154,7 @@ public class TranslationMemoryTests
             "endpoint" => Open(memory, Endpoint with { Request = new Uri("https://other.invalid/v1/chat/completions") }),
             "protocol" => Open(memory, Endpoint with { Profile = Endpoint.Profile with { Protocol = "other" } }),
             "mode" => Open(memory, japan: true),
+            "incoming" => Open(memory, incoming: true),
             "missing" => Open(memory, key: ""),
             "prompt" => Open(memory, prompt: "Different instruction"),
             "term" => Open(memory, term: "中间"),

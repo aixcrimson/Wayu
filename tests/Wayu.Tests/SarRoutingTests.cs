@@ -148,9 +148,9 @@ public sealed class SarRoutingTests
     [InlineData(SarRouteMode.ReceiveOnly,false,true,false)]
     [InlineData(SarRouteMode.SendOnly,false,false,true)]
     [InlineData(SarRouteMode.Both,false,true,true)]
-    [InlineData(SarRouteMode.Both,true,true,false)]
-    [InlineData(SarRouteMode.SendOnly,true,false,false)]
-    public void JapanMasksTxWithoutChangingSavedIntent(SarRouteMode mode,bool japan,bool rx,bool tx)
+    [InlineData(SarRouteMode.Both,true,true,true)]
+    [InlineData(SarRouteMode.SendOnly,true,false,true)]
+    public void JapanSupportsTxWithoutChangingSavedIntent(SarRouteMode mode,bool japan,bool rx,bool tx)
     {
         var route=new AudioRouting{Mode=mode,PhysicalPlayback="headset",KeepPaused=true};
         Assert.True(route.Valid);

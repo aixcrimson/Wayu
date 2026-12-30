@@ -281,7 +281,7 @@ public partial class ModelTests
         int calls = 0;
         using var text = Http(_ =>
         {
-            int i = calls++;
+            int i = calls++ / 2; // Both attempts must reject the same unsafe output.
             return Task.FromResult(Chat(i < invalid.Length ? invalid[i] : japan ? valid : "Got\r\nit."));
         });
         using var speech = Http(_ => Task.FromResult<object>(new { status = "completed", output = new { text = "收到" } }));
@@ -306,7 +306,7 @@ public partial class ModelTests
             Assert.Equal(japan ? "了解" : "Got it", clipboard.Written);
             Assert.Equal(clipboard.Written, messages[^1].Translation);
         }
-        Assert.Equal(invalid.Length + 1, calls);
+        Assert.Equal(2 * invalid.Length + 1, calls);
         Assert.Equal(2, messages.Count);
         Assert.All(messages, m => Assert.Equal(CopyResult.Copied, m.Copy));
     }
@@ -432,12 +432,6 @@ public partial class ModelTests
             if (chat) await t.ChatAsync(new("队伍", "SampleNickname", input[step]), Environment.TickCount64);
             else if (dict) await t.DictateAsync(clip!, presses.Begin());
             else await t.VoiceAsync(clip!);
-            if (chat && japan)
-            {
-                Assert.Empty(captured);
-                Assert.Equal(3, timeline.Recent(8).Length);
-                continue;
-            }
             var captions = timeline.Recent(8);
             Assert.Equal(step + 1, captions.Length);
             Assert.Equal(input[step], captions[^1].Secondary);
@@ -476,7 +470,7 @@ public partial class ModelTests
             {
                 var opts = root.GetProperty("translation_options");
                 Assert.Equal(input[step], line);
-                Assert.Equal(dict ? "Chinese" : japan || step == 1 ? "auto" : "English", opts.GetProperty("source_lang").GetString());
+                Assert.Equal(dict ? "Chinese" : step == 1 ? "auto" : "English", opts.GetProperty("source_lang").GetString());
                 Assert.Equal(dict ? japan ? "Japanese" : "English" : "Chinese", opts.GetProperty("target_lang").GetString());
                 Assert.Equal(instruction, opts.GetProperty("domains").GetString());
                 if (step > 0) Assert.Contains(opts.GetProperty("terms").EnumerateArray(),
@@ -531,9 +525,9 @@ public partial class ModelTests
             Assert.Equal(hints.Vocabulary, words.Select(w => w.Name));
             Assert.All(words, w => Assert.Equal(hints.Weights?[w.Name] ?? 4, w.Value.GetInt32()));
             Assert.False(p.TryGetProperty("language", out _));
-            Assert.Equal(plan.Japan || dictate, p.TryGetProperty("language_hints", out var languages));
-            if (plan.Japan || dictate)
-                Assert.Equal(dictate ? new[] { "zh" } : ["ja", "en"], languages.EnumerateArray().Select(x => x.GetString()));
+            Assert.Equal(plan.IncomingJapanese || dictate, p.TryGetProperty("language_hints", out var languages));
+            if (plan.IncomingJapanese || dictate)
+                Assert.Equal(dictate ? new[] { "zh" } : ["ja", "en", "zh"], languages.EnumerateArray().Select(x => x.GetString()));
         }
         else
         {
@@ -586,9 +580,9 @@ public partial class ModelTests
             {
                 var langs = p.GetProperty("language_hints").EnumerateArray().Select(x => x.GetString()!).ToArray();
                 Assert.False(p.TryGetProperty("language", out _));
-                if (langs.Length == 2)
+                if (langs.Length == 3)
                 {
-                    Assert.Equal(["ja","en"], langs);
+                    Assert.Equal(["ja","en","zh"], langs);
                     Assert.True(p.GetProperty("vocabulary").TryGetProperty("ジェット", out _));
                 }
                 else Assert.Equal(["zh"], langs);
@@ -1422,7 +1416,7 @@ public partial class ModelTests
             await session.Translator.DictateAsync(VoiceTests.SyntheticClip(true), press.Begin());
             await session.Translator.VoiceAsync(VoiceTests.SyntheticClip(false));
             Assert.Equal(2, speechCalls);
-            Assert.Equal(japan ? 2 : 3, mtCalls);
+            Assert.Equal(3, mtCalls);
             Assert.Equal(japan ? "Bに二人、80入れた。フラッシュしないで" : "Two B, hit for 80. Don't flash", clipboard.Written);
             var dictated = Assert.Single(rows, row => row.Source == Source.Dictation);
             Assert.Equal(directive, dictated.Original);
@@ -1431,7 +1425,7 @@ public partial class ModelTests
             var team = Assert.Single(rows, row => row.Source == Source.Voice);
             Assert.Equal(japan ? "A main に二人, one low" : "Two B, one low", team.Original);
             Assert.Equal(japan ? "A大两个，一个残血" : "中路两个，B点一个", team.Translation);
-            Assert.Equal(japan ? 0 : 1, rows.Count(row => row.Source == Source.Chat));
+            Assert.Equal(1, rows.Count(row => row.Source == Source.Chat));
         }
     }
 

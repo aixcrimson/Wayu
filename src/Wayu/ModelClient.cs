@@ -1,3 +1,4 @@
+using System.IO;
 using System.Text;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -9,9 +10,10 @@ using System.Text.RegularExpressions;
 
 namespace Wayu;
 
-public sealed class HubException(string message, int? status = null, string? reason = null, string? providerCode = null) : Exception(message)
+public sealed class HubException(string message, int? status = null, string? reason = null, string? providerCode = null, string? detail = null) : Exception(message)
 {
     public int? Status { get; } = status;
+    internal string? Detail { get; } = detail;
     internal string? Reason { get; } = reason;
     internal string? ProviderCode { get; } = providerCode;
 }
@@ -323,7 +325,7 @@ internal sealed partial class ModelClient
 
     public async Task<string> TranslateAsync(string text, CancellationToken ct, bool toEnglish = false,
         TranslationPlan? plan = null, Source source = Source.Voice, Action<int, int, bool>? prepared = null,
-        ModelRequest? diagnostics = null, VoiceTerms? voiceTerms = null)
+        ModelRequest? diagnostics = null, VoiceTerms? voiceTerms = null, bool spoken = false)
     {
         if (Voice) throw new InvalidOperationException();
         var format = TranslationRequestFormat();
@@ -332,10 +334,10 @@ internal sealed partial class ModelClient
         bool outgoing = source == Source.Dictation;
         if (voiceTerms != null && (!ReferenceEquals(voiceTerms.Plan, plan) ||
             !string.Equals(voiceTerms.Body, text, StringComparison.Ordinal) ||
-            source != Source.Voice || plan.Japan || voiceTerms.Format != format ||
+            source != Source.Voice || voiceTerms.Format != format ||
             format is not (TranslationFormat.System or TranslationFormat.Inline) || !voiceTerms.IsValid))
             throw new InvalidOperationException("VoiceTerms does not match the active translation request.");
-        var (prompt, hits) = plan.ComposeCore(text, source, format, voiceTerms);
+        var (prompt, hits) = plan.ComposeCore(text, source, format, voiceTerms, spoken);
         bool separate = format == TranslationFormat.System;
         bool qwenMt = format == TranslationFormat.QwenMt;
         prepared?.Invoke(hits.Count, prompt.Length + (separate ? text.Length : 0), qwenMt);
@@ -344,8 +346,8 @@ internal sealed partial class ModelClient
         {
             var options = new Dictionary<string, object>
             {
-                ["source_lang"] = outgoing ? "Chinese" : plan.Japan || text.Any(c => c is >= '\u3400' and <= '\u9fff') ? "auto" : "English",
-                ["target_lang"] = !outgoing ? "Chinese" : plan.Japan ? "Japanese" : "English",
+                ["source_lang"] = outgoing ? "Chinese" : text.Any(Language.Latin) && !text.EnumerateRunes().Any(Language.Han) && !CaptionText.HasKana(text) ? "English" : "auto",
+                ["target_lang"] = !outgoing ? "Chinese" : plan.OutgoingJapanese ? "Japanese" : "English",
                 ["domains"] = prompt
             };
             if (hits.Count > 0)
@@ -382,12 +384,12 @@ internal sealed partial class ModelClient
             throw new HubException("翻译结果为空或过长。", reason: content == null ? "missing_text" :
                 string.IsNullOrWhiteSpace(content) ? "empty" : "too_long");
         // A spacing hint alone cannot authorize a kanji-only Japanese response.
-        var validationHits = outgoing && plan.Japan && text.Any(char.IsWhiteSpace)
-            ? plan.Terms.Match(text, outgoing: true, allowSpaced: false) : hits;
-        if (outgoing && (!TranslationPlan.ValidDictation(content, text, plan.Japan, validationHits) ||
-                         !TranslationPlan.ValidDictation(CaptionText.Format(content), text, plan.Japan, validationHits)))
-            throw new HubException(plan.Japan ? "没有得到完整的日文译文，未复制。" : "没有得到完整的英文译文，未复制。",
-                reason: "invalid_translation");
+        var validationHits = outgoing && plan.OutgoingJapanese && text.Any(char.IsWhiteSpace)
+            ? plan.OutgoingTerms.Match(text, outgoing: true, allowSpaced: false, spoken: spoken) : hits;
+        if (outgoing && (!TranslationPlan.ValidateDictation(content, text, plan.OutgoingJapanese, validationHits, out var invalidDetail) ||
+                         !TranslationPlan.ValidateDictation(CaptionText.Format(content), text, plan.OutgoingJapanese, validationHits, out invalidDetail)))
+            throw new HubException(plan.OutgoingJapanese ? "没有得到完整的日文译文，未复制。" : "没有得到完整的英文译文，未复制。",
+                reason: "invalid_translation", detail: invalidDetail);
         return Regex.Replace(content.Trim(), @"\s+", " ");
     }
 
@@ -516,7 +518,7 @@ internal sealed partial class ModelClient
     {
         HubException => ex.Message,
         OperationCanceledException => "请求超时。",
-        HttpRequestException => "无法连接服务，请检查网络和 API 地址。",
+        HttpRequestException or IOException => "无法连接服务，请检查网络和 API 地址。",
         _ => "返回数据异常，请检查接口协议和模型配置。"
     };
 }

@@ -78,7 +78,7 @@ internal static class StreamingVoicePlayback
         async Task Produce()
         {
             try{
-                var done=await synth.ProduceAsync(key.NormalizedText,new(key.VoiceId,key.SpeedPercent),(pcm,token)=>{
+                var done=await synth.ProduceAsync(key.NormalizedText,new(key.VoiceId,key.SpeedPercent,key.Japan),(pcm,token)=>{
                     token.ThrowIfCancellationRequested();buffer.Append(pcm);return ValueTask.CompletedTask;
                 },lifetime.Token).ConfigureAwait(false);
                 lifetime.Token.ThrowIfCancellationRequested();

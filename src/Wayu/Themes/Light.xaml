@@ -39,7 +39,6 @@
     <SolidColorBrush x:Key="WarningInk" Color="#874500"/>
 
     <SolidColorBrush x:Key="ErrorBg" Color="#FFE7EC"/>
-    <SolidColorBrush x:Key="ErrorBorder" Color="#ECA0AA"/>
     <SolidColorBrush x:Key="ErrorInk" Color="#AA2940"/>
 
     <SolidColorBrush x:Key="DebugBg" Color="#E0EEFF"/>

@@ -143,38 +143,29 @@ public class VoiceOutputPlayerTests
     {
         var o = new Options { DictationEnabled = true, TeamVoiceEnabled = true, VoiceOutputBackend = "local", VoiceOutputDevice = "out" };
         VoiceOutputChoice device = new("out", "test", "Virtual Audio", true);
-        VoiceOutputChoice monitor = new("m", "test", "VoiceMeeter", true);
+        VoiceOutputChoice[] targets = [device];
         VoiceOutputState Check(TtsModelStatus status = TtsModelStatus.Ready) =>
-            VoiceOutputCheck.Evaluate(o, new(status, null, null), [device, monitor], " virtual audio ").State;
+            VoiceOutputCheck.Evaluate(o, new(status, null, null), targets).State;
         var cloud = o with { VoiceOutputBackend = "bailian", TeamVoiceEnabled = false, GameVoiceKey='T' };
         TtsModelInspection missing = new(TtsModelStatus.Missing, null, null);
-        Assert.Equal(VoiceOutputState.CloudNotConfigured, VoiceOutputCheck.Evaluate(cloud, missing, [device], "").State);
-        Assert.True(VoiceOutputCheck.Evaluate(cloud, missing, [device], "", true).Passed);
-        Assert.Equal(VoiceOutputState.PttKeyConflict, VoiceOutputCheck.Evaluate(cloud with { VoiceOutputEnabled = true, VoiceOutputKey = 'T' }, missing, [device], "", true).State);
+        Assert.Equal(VoiceOutputState.CloudNotConfigured, VoiceOutputCheck.Evaluate(cloud, missing, [device]).State);
+        Assert.True(VoiceOutputCheck.Evaluate(cloud, missing, [device], true).Passed);
+        Assert.Equal(VoiceOutputState.PttKeyConflict, VoiceOutputCheck.Evaluate(cloud with { VoiceOutputEnabled = true, VoiceOutputKey = 'T' }, missing, [device], true).State);
         VoiceOutputChoice physical = new("p", "test", "Speaker", false, true);
-        Assert.Same(physical, AudioChoice.ResolveMonitorDevice("lost", [monitor, physical]));
-        Assert.Same(physical, AudioChoice.ResolveMonitorDevice(null, [physical]));
-        Assert.Null(AudioChoice.ResolveMonitorDevice("", [monitor with { IsDefault = true }]));
         Assert.Equal(VoiceOutputState.ModelMissing, Check(TtsModelStatus.Missing));
         Assert.Equal(VoiceOutputState.ModelCorrupted, Check(TtsModelStatus.Corrupted));
-        o.VoiceOutputDevice = "";
+        targets = [];
         Assert.Equal(VoiceOutputState.DeviceMissing, Check());
-        o.VoiceOutputDevice = device.Id;
-        Assert.Equal(VoiceOutputState.LoopbackWithTeamInput, Check());
-        o.TeamVoiceEnabled = false;
-        Assert.Equal(VoiceOutputState.Ok, Check());
-        device = device with { Adapter = "Virtual Cable" };
-        o.TeamVoiceEnabled = true;
-        Assert.Equal(VoiceOutputState.Ok, Check());
-        device = device with { Muted = true };
+        targets = [device with { Muted = true }];
         Assert.Equal(VoiceOutputState.DeviceMuted, Check());
-        device = device with { Muted = false, Volume = 0 };
+        targets = [device with { Volume = 0 }];
         Assert.Equal(VoiceOutputState.DeviceMuted, Check());
-        device = device with { Volume = 1 };
-        o.TeamListenOutput = "m";
-        Assert.Equal(VoiceOutputState.MonitorIsVirtual, Check());
-        o.VoiceOutputMonitor = false;
+        targets = [physical with { Muted = true }, device];
+        Assert.Equal(VoiceOutputState.Ok, Check());
         o.GameVoiceKey = o.PauseKey;
+        targets = [physical, device];
+        Assert.Equal(VoiceOutputState.Ok, Check());
+        targets = [device];
         Assert.Equal(VoiceOutputState.PttKeyConflict, Check());
     }
 

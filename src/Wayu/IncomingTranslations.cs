@@ -1,3 +1,5 @@
+using System.IO;
+using System.Net.Http;
 using System.Diagnostics;
 using Choice = Wayu.TranslationJobs.Choice;
 using Entry = Wayu.TranslationMemory.Entry;
@@ -88,7 +90,7 @@ public sealed partial class Translator
     IncomingWork PrepareIncoming(string body, Source source, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (source != Source.Voice || Plan.Japan || services.Translation.IncomingHintFormat is not { } format)
+        if (source != Source.Voice || services.Translation.IncomingHintFormat is not { } format)
             return new(body, source);
         BeforeVoiceTerms?.Invoke();
         ct.ThrowIfCancellationRequested();
@@ -127,23 +129,55 @@ public sealed partial class Translator
         }
     }
 
+    const int DictationRetryBudgetMs = 5000;
+    internal int RetryBudgetMs { get; set; } = DictationRetryBudgetMs;
+    internal int RetryDelayMs { get; set; } = 150;
+
+    static bool CanRetryDictation(Exception error) => error switch
+    {
+        HubException { Reason: "sensitive_echo" or "missing_key" or "invalid_credential" or "provider_error"
+            or "response_too_large" or "invalid_json" or "invalid_response" } => false,
+        HubException { Status: null, Reason: "invalid_translation" or "empty" or "missing_text"
+            or "incomplete" or "instruction_echo" or "too_long" } => true,
+        HubException { Status: >= 500 and < 600 } or HttpRequestException or IOException => true,
+        _ => false
+    };
+
     // A new press can supersede the old one. Never join an outgoing task.
-    async Task<string> TranslateReplyAsync(string body, ModelRequest request, long wait, DictationRequest dictation)
+    async Task<string> TranslateReplyAsync(string body, long wait, DictationRequest dictation,
+        Func<ModelRequest> nextRequest, bool spoken)
     {
         dictation.CheckCurrent();
-        string text = await TranslateCloudAsync(body, Source.Dictation, request, wait, dictation.Token);
+        var request = nextRequest();
+        var ct = dictation.Token;
+        var timer = Stopwatch.StartNew();
+        string text;
+        try
+        {
+            text = await TranslateCloudAsync(body, Source.Dictation, request, wait, ct, spoken: spoken);
+        }
+        catch (Exception error) when (dictation.Current && CanRetryDictation(error))
+        {
+            long attemptMs = timer.ElapsedMilliseconds;
+            if (attemptMs > RetryBudgetMs) throw;
+            Log.Warn("translation.retry", $"{request.Fields} attempts=2 ms={attemptMs}{LogScope.ErrorFields(error)}");
+            if (error is not HubException { Status: null }) await Task.Delay(RetryDelayMs, ct);
+            dictation.CheckCurrent();
+            request = nextRequest();
+            text = await TranslateCloudAsync(body, Source.Dictation, request, wait: 0, ct, spoken: spoken);
+        }
         var lane = Memory.Outgoing;
         lock (lane)
         {
             dictation.CheckCurrent();
-            if (lane.Put(body, new(text, request.Id, Log.Session, Source.Dictation))) outEvicted++;
+            if (lane.Put(new TranslationKey(body, spoken ? "tts" : ""), new(text, request.Id, Log.Session, Source.Dictation))) outEvicted++;
             outPeak = Math.Max(outPeak, lane.Count);
         }
         return text;
     }
 
     async Task<string> TranslateCloudAsync(string body, Source source, ModelRequest request, long wait, CancellationToken ct,
-        string budget = "", VoiceTerms? voiceTerms = null)
+        string budget = "", VoiceTerms? voiceTerms = null, bool spoken = false)
     {
         string trace = request.Fields;
         Log.Info("translation.start", $"{trace} queueMs={wait}{budget}");
@@ -160,7 +194,7 @@ public sealed partial class Translator
                 Log.Info("translation.request",
                 $"{trace} model={services.Translation.DiagnosticModel} hits={hits} promptChars={size} structured={structured} ms={timer.ElapsedMilliseconds} phoneticHits={phoneticHits}");
             },
-            diagnostics: request, voiceTerms: voiceTerms);
+            diagnostics: request, voiceTerms: voiceTerms, spoken: spoken);
         long elapsed = timer.ElapsedMilliseconds;
         Interlocked.Exchange(ref mtMs, elapsed);
         Diagnostics?.TranslationFinished(source, elapsed);

@@ -63,19 +63,23 @@ internal readonly record struct LogScope(LogWriter? Writer, int Session = 0)
     public void Error(string code, Exception error, string fields = "")
     {
         if (Writer == null) return;
-        string detail = error switch
-        {
-            HubException hub => (hub.Status is int status ? $" http={status}" : "") +
-                (hub.Reason == null ? "" : $" reason={hub.Reason}") +
-                (hub.ProviderCode == null ? "" : $" providerCode={hub.ProviderCode}"),
-            HttpRequestException http => $" network={http.HttpRequestError}",
-            OperationCanceledException => " reason=timeout",
-            CaptureUnavailableException capture => $" reason={capture.DiagnosticReason}",
-            System.ComponentModel.Win32Exception win => $" native={win.NativeErrorCode}",
-            _ => ""
-        };
+        string detail = ErrorFields(error);
         Writer.Post(Session, "ERROR", code, $"type={error.GetType().Name} hr=0x{error.HResult:X8}{detail} {fields}".TrimEnd());
     }
+
+    internal static string ErrorFields(Exception error) => error switch
+    {
+        HubException hub => (hub.Status is int status ? $" http={status}" : "") +
+            (hub.Reason == null ? "" : $" reason={hub.Reason}") +
+            (hub.Detail == null ? "" : $" detail={hub.Detail}") +
+            (hub.ProviderCode == null ? "" : $" providerCode={hub.ProviderCode}"),
+        HttpRequestException http => $" network={http.HttpRequestError}",
+        IOException => " reason=network_io",
+        OperationCanceledException => " reason=timeout",
+        CaptureUnavailableException capture => $" reason={capture.DiagnosticReason}",
+        System.ComponentModel.Win32Exception win => $" native={win.NativeErrorCode}",
+        _ => ""
+    };
 }
 
 internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Session, string Level, string Code, string Fields, string Content = "")
@@ -188,7 +192,9 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
                 or "queue_worker" or "queue_asr" or "queue_translation" or "cancel_exit"
                 or "queue_cache" or "queue_cloud" or "queue_join",
             "state" => value is "loading" or "listening" or "screen_missing" or "reading" or "resolution_mismatch" or "retry",
-            "reason" => value is "tts_key_missing" or "tts_backend_unsupported" or "tts_model_missing" or "tts_model_invalid" or "voice_output_missing"
+            "detail" => value is "empty" or "label_prefix" or "command" or "control_char" or "han_residue"
+                or "non_english_letter" or "no_words" or "echo_source" or "no_japanese" or "invalid_unicode",
+            "reason" => value is "network_io" or "tts_key_missing" or "tts_backend_unsupported" or "tts_model_missing" or "tts_model_invalid" or "voice_output_missing"
                 or "voice_output_loopback" or "voice_output_muted" or "voice_output_empty" or "monitor_loopback"
                 or "ptt_conflict" or "command" or "majority" or "minority" or "half" or "english" or "no_source" or "missing_key" or "voice_route"
                 or "unsaved" or "history_open" or "history" or "evicted" or "not_listed" or "filtered"
@@ -203,7 +209,7 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
                 or "listen_disabled" or "listen_target_missing" or "listen_loopback" or "default_render_cable" or "listen_target_mismatch"
                 or "mic_access_denied" or "cable_render_missing" or "audio_muted" or "mic_unavailable",
             "rxMuted" or "listenMuted" or "txMuted" or "sarRx" or "sarTx" or "sarDefaultsUnchanged" or "voiceOutput" or "voiceOutputAutoPtt" or "voiceOutputMonitor" or "ttsCached" or "ttsTerminal" or "monitor" or "ptt" or "forced"
-                or "japan" or "structured" or "vocabulary" or "cleaned" or "enabled" or "text" or "teamVoice" or "cloud" or "running" or "overlay" or "excluded" or "ocr" or "vad"
+                or "listenJapanese" or "japan" or "structured" or "vocabulary" or "cleaned" or "enabled" or "text" or "teamVoice" or "cloud" or "running" or "overlay" or "excluded" or "ocr" or "vad"
                 or "detailed" or "microphone" or "duplicate" or "dictation" or "direct" or "expanded" or "raw" or "self" or "locked"
                 or "explicit" or "oldSelf" or "visible" or "previewVisible" or "allLabel" or "firstGap" or "official" or "configured" or "partial"
                 => value is "True" or "False",

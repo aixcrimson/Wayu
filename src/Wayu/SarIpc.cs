@@ -16,7 +16,7 @@ internal sealed record SarHostIntent(AudioRouting Route,bool Japan,bool EnableTx
     int GameKey,bool Background)
 {
     internal bool Valid=>Route is {Valid:true} && MicId!=null &&
-        (!EnableTx||!Japan&&Route.Send(false)) &&
+        (!EnableTx||Route.Send(false)) &&
         (MicId.Length==0||EnableTx&&SarWire.ValidDeviceId(MicId)) &&
         (GameKey==0||EnableTx&&TalkKey.ValidPtt(GameKey));
 }

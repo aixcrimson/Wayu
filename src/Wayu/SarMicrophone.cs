@@ -45,13 +45,9 @@ internal sealed class SarMicBridge(Func<bool> ready,Func<Func<bool>,SarMicStream
     internal volatile bool Faulted;
 #if !WAYU_AUDIO_HOST
     internal static string? Device(Options o,AudioRouting route)=>
-        !o.JapanMode&&GameDevicePlan.ValidId(o.Microphone)&&
+        GameDevicePlan.ValidId(o.Microphone)&&
         o.GameVoiceInputPlan is {Kind:GameDeviceKind.SarTx,DeviceId:""}&&route.Send(false)&&
         o.AudioRouting is {Valid:true} plan&&plan.Send(false)&&plan.TxName==route.TxName?o.Microphone:null;
-
-    internal void Configure(string? id,LogScope log)=>ConfigureDevice(id,
-        (samples,peak,ms)=>log.Info("sar.mic",$"samples={samples} peak={peak} heldMs={ms}"),
-        ex=>log.Error("sar.mic_failed",ex));
 #endif
     internal void ConfigureDevice(string? id,Action<long,int,long>? meter=null,Action<Exception>? error=null)
     {

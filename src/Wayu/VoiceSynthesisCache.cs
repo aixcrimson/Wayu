@@ -1,10 +1,13 @@
 namespace Wayu;
 
+internal sealed record VoicePlaybackParams(int SpeedPercent, int GameVolume, int LocalVolume);
+
 internal sealed class VoiceSynthesisCache
 {
-    internal readonly record struct CacheKey(string Backend, string ModelId, string NormalizedText, string VoiceId, int SpeedPercent);
-    internal static CacheKey KeyFor(Options o, string text) => new(o.VoiceOutputBackend, o.ActiveVoiceOutputModel,
-        text, o.ActiveVoiceOutputVoice, o.EffectiveVoiceOutputSpeed);
+    internal readonly record struct CacheKey(string Backend, string ModelId, string NormalizedText, string VoiceId, int SpeedPercent, bool Japan = false);
+    internal static CacheKey KeyFor(Options o, string text, VoicePlaybackParams? playback = null) => new(o.VoiceOutputBackend, o.ActiveVoiceOutputModel,
+        text, o.ActiveVoiceOutputVoice, o.UsesCloudVoiceOutput && !VoiceTtsCatalog.SupportsCloudSpeed(o.ActiveVoiceOutputModel)
+            ? 100 : playback?.SpeedPercent ?? o.EffectiveVoiceOutputSpeed, o.OutgoingJapanese);
 
     readonly object sync = new();
     readonly LinkedList<CacheKey> order = new();

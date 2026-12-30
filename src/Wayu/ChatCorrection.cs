@@ -50,7 +50,8 @@ public sealed partial class ChatTracker
         string x = old.Body, y = next.Body;
         int i = StrongerGlyph(x, y, a.Body, b.Body);
         if (i < 0 || !DifferentSamples(a.BodySample(i), b.BodySample(i)) || CriticalDiffers(x, y)) return false;
-        if (Language.Han(new(x[i])) && Language.Han(new(y[i])))
+        if (Language.Han(new(x[i])) && Language.Han(new(y[i])) ||
+            Language.Kana(x[i]) && Language.Kana(y[i]))
             return x.Count(char.IsLetter) >= 3;
         if (char.ToUpperInvariant(x[i]) == char.ToUpperInvariant(y[i]) ||
             !(char.IsAsciiLetter(x[i]) && char.IsAsciiLetter(y[i]) || Confusable(new(x[i]), new(y[i]))))

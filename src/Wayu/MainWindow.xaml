@@ -43,6 +43,27 @@
                 <Setter Property="FontSize" Value="12.5"/>
                 <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
             </Style>
+            <Style x:Key="RowLink" TargetType="Button">
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border Background="Transparent"><ContentPresenter/></Border>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <Style x:Key="RecordKey" TargetType="Button" BasedOn="{StaticResource SubtleButton}">
+                <Setter Property="Content" Value="录入"/>
+                <Setter Property="ToolTip" Value="按键录入"/>
+                <Setter Property="Padding" Value="4,0"/>
+                <Setter Property="FontSize" Value="12"/>
+                <Setter Property="MinWidth" Value="34"/>
+                <Setter Property="HorizontalAlignment" Value="Right"/>
+                <Setter Property="IsEnabled" Value="{Binding Tag.IsEnabled, RelativeSource={RelativeSource Self}}"/>
+                <Setter Property="Visibility" Value="{Binding Tag.Visibility, RelativeSource={RelativeSource Self}}"/>
+                <EventSetter Event="Click" Handler="RecordShortcut"/>
+            </Style>
             <Style x:Key="KeyWarning" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
                 <Setter Property="Foreground" Value="{DynamicResource WarningInk}"/>
                 <Setter Property="FontSize" Value="12"/>
@@ -52,11 +73,12 @@
                 </Style.Triggers>
             </Style>
             <Style x:Key="BackgroundSwatch" TargetType="RadioButton">
+                <Setter Property="local:Motion.SwatchMotion" Value="True"/>
                 <Setter Property="Cursor" Value="Hand"/>
                 <Setter Property="Margin" Value="0,0,5,0"/>
                 <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
                     <Grid Width="28" Height="28" Background="Transparent">
-                        <Ellipse Name="Ring" Stroke="Transparent" StrokeThickness="2"/>
+                        <Ellipse Name="Ring" Stroke="{DynamicResource AccentSoftBorder}" Opacity="0" StrokeThickness="2"/>
                         <Ellipse Margin="3.5" Fill="{TemplateBinding Background}" Stroke="#65798FA6" StrokeThickness="1"/>
                     </Grid>
                     <ControlTemplate.Triggers>
@@ -72,6 +94,8 @@
                 <Border Name="Plate" CornerRadius="8" Background="{TemplateBinding Background}"
                         BorderThickness="1" BorderBrush="Transparent" SnapsToDevicePixels="True">
                     <Grid>
+                        <Border Name="HoverFill" Background="{DynamicResource SurfaceHover}" CornerRadius="8" Opacity="0" IsHitTestVisible="False"/>
+                        <Border Name="PressFill" Background="{DynamicResource SurfacePressed}" CornerRadius="8" Opacity="0" IsHitTestVisible="False"/>
                         <Border Name="Marker" Background="{TemplateBinding BorderBrush}" HorizontalAlignment="Left" Width="3" Height="20" CornerRadius="2"/>
                         <StackPanel Name="Item" Margin="12,8" Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBlock Name="Glyph" Text="{TemplateBinding Tag}" FontFamily="{StaticResource Symbols}" FontSize="17"
@@ -89,18 +113,14 @@
                         <Setter TargetName="Glyph" Property="Margin" Value="0,0,0,4"/>
                         <Setter TargetName="TitleText" Property="FontSize" Value="12"/>
                     </DataTrigger>
-                    <Trigger Property="IsMouseOver" Value="True">
-                        <Setter TargetName="Plate" Property="Background" Value="{DynamicResource SurfaceHover}"/>
-                    </Trigger>
-                    <Trigger Property="IsPressed" Value="True">
-                        <Setter TargetName="Plate" Property="Background" Value="{DynamicResource SurfacePressed}"/>
-                    </Trigger>
                     <Trigger Property="IsKeyboardFocused" Value="True">
                         <Setter TargetName="Plate" Property="BorderBrush" Value="{DynamicResource Accent}"/>
                     </Trigger>
                 </ControlTemplate.Triggers>
             </ControlTemplate>
             <Style x:Key="WorkspaceTab" TargetType="RadioButton">
+                <Setter Property="local:Motion.Interactive" Value="True"/>
+                <Setter Property="local:Motion.PressScale" Value="0.985"/>
                 <Setter Property="GroupName" Value="WorkspacePages"/>
                 <Setter Property="BorderBrush" Value="Transparent"/>
                 <Setter Property="Foreground" Value="{DynamicResource InkSecondary}"/>
@@ -111,14 +131,14 @@
                 <Setter Property="Template" Value="{StaticResource RailItem}"/>
                 <Style.Triggers>
                     <Trigger Property="IsChecked" Value="True">
-                        <Setter Property="Background" Value="{DynamicResource AccentSoft}"/>
-                        <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
                         <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
                         <Setter Property="FontWeight" Value="SemiBold"/>
                     </Trigger>
                 </Style.Triggers>
             </Style>
             <Style x:Key="HeaderToolButton" TargetType="Button">
+                <Setter Property="local:Motion.Interactive" Value="True"/>
+                <Setter Property="local:Motion.PressScale" Value="0.985"/>
                 <Setter Property="Template" Value="{StaticResource RailItem}"/>
                 <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
                 <Setter Property="BorderBrush" Value="Transparent"/>
@@ -135,6 +155,8 @@
                 </Style.Triggers>
             </Style>
             <Style x:Key="ThemeChoice" TargetType="RadioButton">
+                <Setter Property="local:Motion.Interactive" Value="True"/>
+                <Setter Property="local:Motion.PressScale" Value="0.975"/>
                 <Setter Property="GroupName" Value="WorkspaceTheme"/>
                 <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
                 <Setter Property="Cursor" Value="Hand"/>
@@ -143,23 +165,22 @@
                     <Setter.Value>
                         <ControlTemplate TargetType="RadioButton">
                             <Border Name="Tile" CornerRadius="6" BorderThickness="1" Background="Transparent" BorderBrush="Transparent">
-                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <TextBlock Text="{TemplateBinding Tag}" Foreground="{TemplateBinding Foreground}"
-                                               FontFamily="{StaticResource Symbols}" FontSize="15"/>
-                                    <TextBlock Name="Label" Text="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}"
-                                               Margin="5,0,0,0" FontSize="12" FontWeight="SemiBold"/>
-                                </StackPanel>
+                                <Grid>
+                                    <Border Name="HoverFill" Background="{DynamicResource SurfaceHover}" CornerRadius="6" Opacity="0" IsHitTestVisible="False"/>
+                                    <Border Name="PressFill" Background="{DynamicResource SurfacePressed}" CornerRadius="6" Opacity="0" IsHitTestVisible="False"/>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <TextBlock Text="{TemplateBinding Tag}" Foreground="{TemplateBinding Foreground}"
+                                                   FontFamily="{StaticResource Symbols}" FontSize="15"/>
+                                        <TextBlock Name="Label" Text="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}"
+                                                   Margin="5,0,0,0" FontSize="12" FontWeight="SemiBold"/>
+                                    </StackPanel>
+                                </Grid>
                             </Border>
                             <ControlTemplate.Triggers>
                                 <DataTrigger Binding="{Binding Width, ElementName=WorkspaceHeader}" Value="88">
                                     <Setter TargetName="Label" Property="Visibility" Value="Collapsed"/>
                                 </DataTrigger>
-                                <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter TargetName="Tile" Property="Background" Value="{DynamicResource SurfaceHover}"/>
-                                </Trigger>
                                 <Trigger Property="IsChecked" Value="True">
-                                    <Setter TargetName="Tile" Property="Background" Value="{DynamicResource AccentSoft}"/>
-                                    <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource AccentSoftBorder}"/>
                                     <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
                                 </Trigger>
                                 <Trigger Property="IsKeyboardFocused" Value="True">
@@ -171,22 +192,24 @@
                 </Setter>
             </Style>
             <Style x:Key="ModeTab" TargetType="RadioButton">
+                <Setter Property="local:Motion.Interactive" Value="True"/>
+                <Setter Property="local:Motion.PressScale" Value="0.975"/>
                 <Setter Property="Cursor" Value="Hand"/>
                 <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
                 <Setter Property="Template"><Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="Plate" CornerRadius="6" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" Padding="16,4">
-                            <TextBlock Text="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}"
-                                       FontWeight="SemiBold" FontSize="13" TextAlignment="Center"/>
+                        <Border x:Name="Plate" CornerRadius="6" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
+                            <Grid>
+                                <Border Name="HoverFill" Background="{DynamicResource SurfaceHover}" CornerRadius="6" Opacity="0" IsHitTestVisible="False"/>
+                                <Border Name="PressFill" Background="{DynamicResource SurfacePressed}" CornerRadius="6" Opacity="0" IsHitTestVisible="False"/>
+                                <TextBlock Margin="16,4" Text="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}"
+                                           FontWeight="SemiBold" FontSize="13" TextAlignment="Center"/>
+                            </Grid>
                         </Border>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Plate" Property="Background" Value="{DynamicResource SurfaceHover}"/></Trigger>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Plate" Property="Background" Value="{DynamicResource AccentSoft}"/>
-                                <Setter TargetName="Plate" Property="BorderBrush" Value="{DynamicResource AccentSoftBorder}"/>
                                 <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
                             </Trigger>
-                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Plate" Property="Opacity" Value="0.72"/></Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Plate" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -259,21 +282,30 @@
               <Image Source="{StaticResource WayuBrandIcon}" Width="32" Height="32" RenderOptions.BitmapScalingMode="HighQuality"/>
               <TextBlock Name="BrandName" Text="瓦语" FontSize="20" FontWeight="SemiBold" Margin="8,0,12,0"/>
             </StackPanel>
-            <StackPanel Name="PageTabs" Grid.Row="1">
-              <RadioButton Name="NavHome" Style="{StaticResource WorkspaceTab}" Tag="&#xE80F;" Content="主页" Click="Navigate"/>
-              <RadioButton Name="NavSettings" Style="{StaticResource WorkspaceTab}" Tag="&#xE713;" Content="翻译设置" Click="Navigate"/>
-              <RadioButton Name="NavModels" ToolTip="配置翻译、语音识别和英文语音输出。密钥存入 Windows 凭据管理器。" Style="{StaticResource WorkspaceTab}" Tag="&#xE9D9;" Content="模型配置" Click="Navigate"/>
-              <RadioButton Name="NavLogs" ToolTip="本机日志可能包含识别原文和译文。" Style="{StaticResource WorkspaceTab}" Tag="&#xE756;" Content="调试日志" Click="Navigate"/>
-            </StackPanel>
+            <Grid Grid.Row="1">
+              <Border Name="NavIndicator" HorizontalAlignment="Left" VerticalAlignment="Top" CornerRadius="8" Background="{DynamicResource AccentSoft}" IsHitTestVisible="False">
+                <Border HorizontalAlignment="Left" Width="3" Height="20" CornerRadius="2" Background="{DynamicResource Accent}"/>
+              </Border>
+              <StackPanel Name="PageTabs" SizeChanged="IndicatorsResized" Loaded="IndicatorsLoaded">
+                <RadioButton Name="NavHome" Style="{StaticResource WorkspaceTab}" Tag="&#xE80F;" Content="主页" Click="Navigate"/>
+                <RadioButton Name="NavSettings" Style="{StaticResource WorkspaceTab}" Tag="&#xE713;" Content="翻译设置" Click="Navigate"/>
+                <RadioButton Name="NavModels" ToolTip="配置翻译、语音识别和语音输出。密钥存入 Windows 凭据管理器。" Style="{StaticResource WorkspaceTab}" Tag="&#xE9D9;" Content="模型配置" Click="Navigate"/>
+                <RadioButton Name="NavLogs" ToolTip="本机日志可能包含识别原文和译文。" Style="{StaticResource WorkspaceTab}" Tag="&#xE756;" Content="调试日志" Click="Navigate"/>
+              </StackPanel>
+            </Grid>
             <StackPanel Grid.Row="3">
               <Border Name="ThemePicker" CornerRadius="9" Padding="3" Margin="0,0,0,8"
                       Background="{DynamicResource Paper}" BorderBrush="{DynamicResource Line}" BorderThickness="1">
-                <UniformGrid Columns="2">
-                  <RadioButton Name="LightMode" Content="浅色" Tag="&#xE706;" Style="{StaticResource ThemeChoice}" Click="SwitchTheme"
-                               ToolTip="切换到浅色模式" AutomationProperties.Name="浅色模式"/>
-                  <RadioButton Name="DarkMode" Content="深色" Tag="&#xE708;" Style="{StaticResource ThemeChoice}" Click="SwitchTheme"
-                               ToolTip="切换到深色模式" AutomationProperties.Name="深色模式"/>
-                </UniformGrid>
+                <Grid>
+                  <Border Name="ThemeIndicator" HorizontalAlignment="Left" VerticalAlignment="Top" CornerRadius="6" Background="{DynamicResource AccentSoft}"
+                          BorderBrush="{DynamicResource AccentSoftBorder}" BorderThickness="1" IsHitTestVisible="False"/>
+                  <UniformGrid Columns="2" Name="ThemePickerItems" SizeChanged="IndicatorsResized" Loaded="IndicatorsLoaded">
+                    <RadioButton Name="LightMode" Content="浅色" Tag="&#xE706;" Style="{StaticResource ThemeChoice}" Click="SwitchTheme"
+                                 ToolTip="切换到浅色模式" AutomationProperties.Name="浅色模式"/>
+                    <RadioButton Name="DarkMode" Content="深色" Tag="&#xE708;" Style="{StaticResource ThemeChoice}" Click="SwitchTheme"
+                                 ToolTip="切换到深色模式" AutomationProperties.Name="深色模式"/>
+                  </UniformGrid>
+                </Grid>
               </Border>
               <Button Name="SupportButton" Style="{StaticResource HeaderToolButton}" Tag="&#xEB51;" Content="赞赏与交流" Click="OpenSupport"/>
               <Button Name="UpdateButton" Style="{StaticResource HeaderToolButton}" Tag="&#xE72C;" Content="检查更新" Click="ShowUpdates"/>
@@ -281,7 +313,9 @@
             <Border Grid.Row="4" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="4,12,4,0" Padding="0,12,0,0">
               <StackPanel HorizontalAlignment="Center">
                 <TextBlock Name="VersionLabel" FontFamily="Segoe UI" HorizontalAlignment="Center" Style="{StaticResource SmallLabel}"/>
-                <TextBlock Name="LanguageVersionLabel" Margin="0,4,0,0" HorizontalAlignment="Center" Style="{StaticResource SmallLabel}"/>
+                <Button Name="LanguageLink" Style="{StaticResource RowLink}" Click="ShowUpdates" ToolTip="检查更新" HorizontalAlignment="Center">
+                  <TextBlock Name="LanguageVersionLabel" Margin="0,4,0,0" Style="{StaticResource SmallLabel}"/>
+                </Button>
               </StackPanel>
             </Border>
           </Grid>
@@ -290,19 +324,27 @@
         <Grid Name="WorkspaceBody" Grid.Column="1" MaxWidth="1140" Margin="16,0,16,12">
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
           <DockPanel MinHeight="64">
-            <Border DockPanel.Dock="Right" Visibility="{Binding Visibility, ElementName=Home}" VerticalAlignment="Center"
+            <StackPanel DockPanel.Dock="Right" Visibility="{Binding Visibility, ElementName=Home}" VerticalAlignment="Center" Orientation="Horizontal" Height="48">
+              <ToggleButton Name="IncomingJapaneseToggle" Style="{StaticResource SourceActionStyle}" Height="34" Margin="0,0,8,0"
+                            Content="同时识别日语" Click="ToggleIncomingJapanese" ToolTip="聊天和队友语音同时识别中日英，日语输出时自动开启。"/>
+              <Border VerticalAlignment="Center"
                     Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="9" Padding="4">
-              <UniformGrid Columns="2" Name="ModePicker">
-                <RadioButton Name="HongKongMode" Style="{StaticResource ModeTab}" Content="港服模式" Click="SwitchMode"/>
-                <RadioButton Name="JapanMode" Style="{StaticResource ModeTab}" Content="日服模式" Click="SwitchMode"/>
-              </UniformGrid>
-            </Border>
+                <Grid Name="ModeNav">
+                  <Border Name="ModeIndicator" HorizontalAlignment="Left" VerticalAlignment="Top" CornerRadius="6" Background="{DynamicResource AccentSoft}"
+                          BorderBrush="{DynamicResource AccentSoftBorder}" BorderThickness="1" IsHitTestVisible="False"/>
+                  <UniformGrid Columns="2" Name="ModePicker" SizeChanged="IndicatorsResized" Loaded="IndicatorsLoaded">
+                    <RadioButton Name="HongKongMode" Style="{StaticResource ModeTab}" Content="英语输出" Click="SwitchMode"/>
+                    <RadioButton Name="JapanMode" Style="{StaticResource ModeTab}" Content="日语输出" Click="SwitchMode"/>
+                  </UniformGrid>
+                </Grid>
+              </Border>
+            </StackPanel>
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Name="SettingsNav" Visibility="{Binding Visibility, ElementName=SettingsPanel}">
               <Button Style="{StaticResource SectionPill}" Content="快捷键" CommandParameter="ShortcutCard" Click="JumpToSection" Margin="0,0,8,0"/>
               <Button Style="{StaticResource SectionPill}" Name="ChatJump" Content="文字选区与昵称" CommandParameter="ChatCard" Click="JumpToSection" Margin="0,0,8,0"/>
               <Button Style="{StaticResource SectionPill}" Content="语音设备" CommandParameter="AudioCard" Click="JumpToSection"/>
             </StackPanel>
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Visibility="{Binding Visibility, ElementName=ModelsPanel}">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Name="ModelsNav" Visibility="{Binding Visibility, ElementName=ModelsPanel}">
               <Button Style="{StaticResource SectionPill}" Content="翻译服务" CommandParameter="TranslationCard" Click="JumpToSection" Margin="0,0,8,0"/>
               <Button Style="{StaticResource SectionPill}" Content="语音识别" CommandParameter="SpeechCard" Click="JumpToSection"/>
               <Button Name="VoiceOutputJump" Style="{StaticResource SectionPill}" Content="英文语音输出" CommandParameter="VoiceOutputCard" Click="JumpToSection" Margin="8,0,0,0" Visibility="{Binding Visibility, ElementName=VoiceOutputCard}"/>
@@ -345,34 +387,13 @@
                               <DockPanel IsHitTestVisible="False" VerticalAlignment="Center" Margin="0,0,4,0">
                                 <TextBlock Text="&#xE8BD;" Style="{StaticResource Symbol}" FontSize="18"/>
                                 <StackPanel>
-                                  <TextBlock Name="ChatToggleTitle" FontWeight="SemiBold" TextTrimming="CharacterEllipsis">
-                                    <TextBlock.Style>
-                                      <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
-                                        <Setter Property="Text" Value="文字聊天"/>
-                                        <Style.Triggers>
-                                          <DataTrigger Binding="{Binding IsChecked, ElementName=JapanMode}" Value="True">
-                                            <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
-                                          </DataTrigger>
-                                        </Style.Triggers>
-                                      </Style>
-                                    </TextBlock.Style>
-                                  </TextBlock>
-                                  <TextBlock Name="ChatToggleDetail">
-                                    <TextBlock.Style>
-                                      <Style TargetType="TextBlock" BasedOn="{StaticResource SourceCaption}">
-                                        <Style.Triggers>
-                                          <DataTrigger Binding="{Binding IsChecked, ElementName=JapanMode}" Value="True">
-                                            <Setter Property="Visibility" Value="Visible"/>
-                                          </DataTrigger>
-                                        </Style.Triggers>
-                                      </Style>
-                                    </TextBlock.Style>
-                                  </TextBlock>
+                                  <TextBlock Name="ChatToggleTitle" Text="文字聊天" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                  <TextBlock Name="ChatToggleDetail" Style="{StaticResource SourceCaption}"/>
                                 </StackPanel>
                               </DockPanel>
                               <Border Name="ChatFilterSlot" Style="{StaticResource SourceSlot}">
-                                <ToggleButton Name="ChatFilterToggle" Style="{StaticResource SourceActionStyle}" Content="中文过滤"
-                                              AutomationProperties.Name="文字聊天中文过滤" Click="ToggleChineseFilter" ToolTip="隐藏不需要翻译的聊天消息。关闭后显示这些消息的原文。"/>
+                                <ToggleButton Name="ChatFilterToggle" Style="{StaticResource SourceActionStyle}" Content="隐藏中文原文"
+                                              AutomationProperties.Name="文字聊天隐藏中文原文" Click="ToggleChineseFilter" ToolTip="隐藏不需要翻译的聊天消息。关闭后显示这些消息的原文。"/>
                               </Border>
                             </Grid>
                           </Border>
@@ -392,19 +413,14 @@
                                     <TextBlock.Style>
                                       <Style TargetType="TextBlock" BasedOn="{StaticResource SourceCaption}">
                                         <Setter Property="Text" Value="{Binding SelectedItem.Label, ElementName=Device, TargetNullValue=未选择声道, FallbackValue=未选择声道}"/>
-                                        <Style.Triggers>
-                                          <DataTrigger Binding="{Binding SelectedItem.Cable, ElementName=Device}" Value="True">
-                                            <Setter Property="Text" Value="瓦语接收"/>
-                                          </DataTrigger>
-                                        </Style.Triggers>
                                       </Style>
                                     </TextBlock.Style>
                                   </TextBlock>
                                 </StackPanel>
                               </DockPanel>
                               <Border Name="TeamFilterSlot" Style="{StaticResource SourceSlot}">
-                                <ToggleButton Name="TeamVoiceFilterToggle" Style="{StaticResource SourceActionStyle}" Content="中文过滤"
-                                              AutomationProperties.Name="队友语音中文过滤" Click="ToggleChineseFilter" ToolTip="隐藏不需要翻译的队友语音。语音仍需先转写，关闭过滤后显示原文。"/>
+                                <ToggleButton Name="TeamVoiceFilterToggle" Style="{StaticResource SourceActionStyle}" Content="隐藏中文原文"
+                                              AutomationProperties.Name="队友语音隐藏中文原文" Click="ToggleChineseFilter" ToolTip="隐藏不需要翻译的队友语音。语音仍需先转写，关闭过滤后显示原文。"/>
                               </Border>
                             </Grid>
                           </Border>
@@ -451,6 +467,7 @@
                           <DockPanel>
                             <TextBlock Text="&#xE765;" FontFamily="{StaticResource Symbols}" FontSize="16" Margin="0,0,8,0"
                                        Foreground="{Binding Path=(TextElement.Foreground), ElementName=IntentBar}"/>
+                            <Button Name="HomeInstallSar" DockPanel.Dock="Right" Visibility="Collapsed" Content="安装虚拟声卡 SAR（离线）" Click="InstallSarClick"/>
                             <Button Name="QuickSetupButton" Tag="&#xE76C;" DockPanel.Dock="Right" Style="{StaticResource JumpLink}" VerticalAlignment="Center" Margin="8,0,0,0" Visibility="Collapsed" Click="QuickSetup"/>
                             <StackPanel VerticalAlignment="Center">
                               <TextBlock Name="DirectionHint" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}" FontSize="13" FontWeight="SemiBold" LineHeight="18"
@@ -469,16 +486,20 @@
                           <TextBlock Name="ServiceTitle" Style="{StaticResource Label}" Text="服务与模型"/>
                         </DockPanel>
                         <UniformGrid Name="ServiceDetails" Columns="1" Margin="0,4,0,0">
+                          <Button Name="TranslationLink" Style="{StaticResource RowLink}" Click="OpenService">
                           <DockPanel Name="TranslationSummary" MinHeight="28">
                             <TextBlock Text="翻译模型" Style="{StaticResource SmallLabel}"/>
                             <TextBlock Name="HomeTranslationStatus" DockPanel.Dock="Right" Style="{StaticResource SmallLabel}" Margin="8,0,0,0" Foreground="{DynamicResource WarningInk}"/>
                             <TextBlock Name="HomeTranslationModel" FontFamily="Segoe UI" FontSize="14" Style="{StaticResource Metric}" Margin="12,0,0,0" TextTrimming="CharacterEllipsis"/>
                           </DockPanel>
+                          </Button>
+                          <Button Name="SpeechLink" Style="{StaticResource RowLink}" Click="OpenService">
                           <DockPanel MinHeight="28">
                             <TextBlock Text="语音模型" Style="{StaticResource SmallLabel}"/>
                             <TextBlock Name="HomeVoiceStatus" DockPanel.Dock="Right" Style="{StaticResource SmallLabel}" Margin="8,0,0,0" Foreground="{DynamicResource WarningInk}"/>
                             <TextBlock Name="HomeVoiceModel" FontFamily="Segoe UI" FontSize="14" Style="{StaticResource Metric}" Margin="12,0,0,0" TextTrimming="CharacterEllipsis"/>
                           </DockPanel>
+                          </Button>
                         </UniformGrid>
                       </DockPanel>
                     </Border>
@@ -586,7 +607,17 @@
                         <Border Style="{StaticResource StatCell}">
                           <StackPanel>
                             <TextBlock Style="{StaticResource SmallLabel}" Text="处理失败"/>
-                            <TextBlock Name="FailCount" Style="{StaticResource Counter}" Text="0 次" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                            <Button Name="FailureLink" Style="{StaticResource RowLink}" Click="OpenFailures" IsEnabled="False" ToolTip="查看异常日志">
+                              <TextBlock Name="FailCount" Text="0 次">
+                                <TextBlock.Style>
+                                  <Style TargetType="TextBlock" BasedOn="{StaticResource Counter}">
+                                    <Style.Triggers>
+                                      <Trigger Property="IsEnabled" Value="True"><Setter Property="Foreground" Value="{DynamicResource WarningInk}"/></Trigger>
+                                    </Style.Triggers>
+                                  </Style>
+                                </TextBlock.Style>
+                              </TextBlock>
+                            </Button>
                           </StackPanel>
                         </Border>
                       </UniformGrid>
@@ -596,7 +627,7 @@
                   <Border Grid.Row="3" Grid.ColumnSpan="2" Margin="0,8,0,0" Padding="4,0">
                     <StackPanel>
                       <DockPanel>
-                        <Button DockPanel.Dock="Right" Name="FoldSupport" Style="{StaticResource SubtleButton}" Click="ToggleSupport" MinHeight="26" Width="28"
+                        <Button DockPanel.Dock="Right" Name="FoldSupport" local:Motion.PressScale="0.96" Content="&#xE70D;" Style="{StaticResource SubtleButton}" Click="ToggleSupport" MinHeight="26" Width="28"
                                 Foreground="{DynamicResource Accent}" FontFamily="{StaticResource Symbols}" FontSize="12" Padding="0"/>
                         <StackPanel Orientation="Horizontal">
                           <TextBlock Style="{StaticResource Symbol}" Text="&#xEB51;"/>
@@ -629,7 +660,7 @@
                               <Button Name="SidebarNumber" Style="{StaticResource SubtleButton}" Click="OpenSupport" MinHeight="28" FontSize="16"
                                       FontFamily="Segoe UI, Microsoft YaHei UI" FontWeight="SemiBold" Foreground="{DynamicResource Ink}"
                                       Padding="6,2" ToolTip="查看 QQ 群二维码"/>
-                              <Button Name="CopySidebarGroup" Style="{StaticResource SubtleButton}" Content="&#xE8C8;" FontFamily="{StaticResource Symbols}"
+                              <Button Name="CopySidebarGroup" local:Motion.PressScale="0.96" Style="{StaticResource SubtleButton}" Content="&#xE8C8;" FontFamily="{StaticResource Symbols}"
                                       FontSize="14" MinHeight="28" Width="30" Padding="0" Margin="4,0,0,0"
                                       Foreground="{DynamicResource Accent}" AutomationProperties.Name="复制 QQ 群号" ToolTip="复制群号" Click="CopySidebarNumber"/>
                             </StackPanel>
@@ -653,6 +684,10 @@
                     </ComboBox>
                   </DockPanel>
                   <local:ModelCard x:Name="TranslationCard"/>
+                  <DockPanel Name="SpeechSummary" Visibility="Collapsed" Margin="0,12,0,0">
+                    <Button Name="ExpandSpeechButton" DockPanel.Dock="Right" Style="{StaticResource JumpLink}" Click="ExpandSpeech" Content="展开配置"/>
+                    <TextBlock Style="{StaticResource Note}" Text="语音识别 · 仅用文字聊天时无需配置" VerticalAlignment="Center"/>
+                  </DockPanel>
                   <local:ModelCard x:Name="SpeechCard" Margin="0,12,0,0"/>
                   <Border Name="VoiceOutputCard" Style="{StaticResource Card}" Margin="0,12,0,0">
                     <StackPanel>
@@ -660,9 +695,10 @@
                         <Border Style="{StaticResource IconBadge}" Width="24" Height="24" Margin="0,0,8,0">
                           <TextBlock Text="&#xE767;" FontFamily="{StaticResource Symbols}" FontSize="12" Foreground="{DynamicResource Accent}" HorizontalAlignment="Center"/>
                         </Border>
-                        <TextBlock Style="{StaticResource Label}" Text="英文语音输出"/>
+                        <TextBlock Name="VoiceOutputCardTitle" Style="{StaticResource Label}" Text="英文语音输出"/>
+                        <TextBlock Name="VoiceCloudDirty" Text="未保存" Foreground="{DynamicResource WarningInk}" Visibility="Collapsed" Margin="8,0,0,0"/>
                         <Button DockPanel.Dock="Right" Name="ToggleVoiceCardButton" Style="{StaticResource JumpLink}" Click="ToggleVoiceCard" Margin="8,0,0,0"/>
-                        <Button DockPanel.Dock="Right" Name="TestVoiceOutputButton" Content="试听" Click="TestVoiceOutput" MinHeight="28" Padding="9,3" Margin="8,0,0,0"/>
+                        <Button DockPanel.Dock="Right" Name="TestVoiceOutputButton" Content="试听" Click="TestVoiceOutput" ToolTipService.ShowOnDisabled="True" MinHeight="28" Padding="9,3" Margin="8,0,0,0"/>
                         <TextBlock DockPanel.Dock="Right" Name="VoiceOutputStatusBadge" Style="{StaticResource Note}" VerticalAlignment="Center"/>
                       </DockPanel>
                       <StackPanel Name="VoiceOutputBody">
@@ -676,24 +712,42 @@
                           <Button Name="ImportBailianVoiceButton" Click="SaveVoiceCloud" HorizontalAlignment="Left" Foreground="{DynamicResource Accent}" Visibility="Collapsed"/>
                           <DockPanel Name="VoiceCloudWorkspaceRow" Margin="0,8,0,0">
                             <TextBlock Text="业务空间 ID" Width="98" VerticalAlignment="Center"/>
-                            <TextBox Name="VoiceCloudWorkspace" AutomationProperties.Name="业务空间 ID"/>
+                            <Grid>
+                              <TextBox Name="VoiceCloudWorkspace" AutomationProperties.Name="业务空间 ID" TextChanged="VoiceDraftEdited"/>
+                              <TextBlock Text="填写北京地域业务空间 ID" Margin="10,0" VerticalAlignment="Center" IsHitTestVisible="False" Foreground="{DynamicResource Muted}">
+                                <TextBlock.Style>
+                                  <Style TargetType="TextBlock">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                    <Style.Triggers><DataTrigger Binding="{Binding Text,ElementName=VoiceCloudWorkspace}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
+                                  </Style>
+                                </TextBlock.Style>
+                              </TextBlock>
+                            </Grid>
                           </DockPanel>
+                          <TextBlock Style="{StaticResource Note}" Visibility="{Binding Visibility,ElementName=VoiceCloudWorkspaceRow}" Text="在百炼北京地域的业务空间详情中复制 ID，也可粘贴完整接口地址。"/>
+                          <Button Name="GetVoiceKeyButton" Style="{StaticResource JumpLink}" HorizontalAlignment="Left" Content="获取密钥" Click="GetVoiceKey"/>
                           <DockPanel Margin="0,8,0,0">
                             <TextBlock Text="API 密钥" Width="98" VerticalAlignment="Center"/>
-                            <Button Name="SaveVoiceCloudButton" Content="保存" DockPanel.Dock="Right" Click="SaveVoiceCloud" Margin="6,0,0,0"/>
-                            <Button Name="ClearVoiceCloudButton" Content="清除密钥" DockPanel.Dock="Right" Click="SaveVoiceCloud" Margin="6,0,0,0"/>
+                            <Button Name="CancelClearCloud" Content="取消" Visibility="Collapsed" DockPanel.Dock="Right" Click="CancelVoiceClear" Style="{StaticResource SubtleButton}"/>
+                            <Button Name="ClearVoiceCloudButton" Style="{StaticResource SubtleButton}" Foreground="{DynamicResource WarningInk}" Content="清除密钥" DockPanel.Dock="Right" Click="SaveVoiceCloud" Margin="6,0,0,0"/>
                             <Button Name="ReplaceVoiceCloudButton" Content="更换密钥" DockPanel.Dock="Right" Click="ReplaceVoiceKey" Margin="6,0,0,0"/>
                             <Border Name="VoiceCloudSaved" CornerRadius="12" Background="{DynamicResource SurfaceSubtle}" HorizontalAlignment="Left" Padding="12,4">
                               <TextBlock Text="已保存"/>
                             </Border>
-                            <PasswordBox Name="VoiceCloudKeyInput" AutomationProperties.Name="语音合成 API 密钥"/>
+                            <PasswordBox PasswordChanged="VoiceDraftEdited" Name="VoiceCloudKeyInput" AutomationProperties.Name="语音合成 API 密钥"/>
                           </DockPanel>
                         </StackPanel>
+                        <DockPanel Name="VoiceCloudActions" Margin="0,8,0,0">
+                          <Button Name="SaveVoiceCloudButton" Content="保存" DockPanel.Dock="Right" Style="{StaticResource Primary}" Click="SaveVoiceCloud" Margin="6,0,0,0"/>
+                          <Button Name="CancelVoiceCloudButton" Content="撤销改动" DockPanel.Dock="Right" Click="CancelVoiceCloud" Style="{StaticResource SubtleButton}"/>
+                          <TextBlock Name="VoiceCloudResult" Style="{StaticResource Note}" TextWrapping="Wrap"/>
+                        </DockPanel>
                         <StackPanel Name="VoiceLocalModelPanel" Margin="0,8,0,0">
-                          <TextBlock Style="{StaticResource Note}" TextWrapping="Wrap" Text="免费离线运行，约 61 MB 按需下载。音质略低于云端，延迟低，不占安装包空间。"/>
+                          <TextBlock Name="VoiceLocalModelNote" Style="{StaticResource Note}" TextWrapping="Wrap" Text="免费离线运行，约 61 MB 按需下载。音质略低于云端，延迟低，不占安装包空间。"/>
                           <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-                            <Button Name="DownloadVoiceModelButton" Content="下载轻量语音包" Click="DownloadVoiceModel"/>
-                            <Button Name="ClearVoiceModelButton" Content="清理模型" Click="ClearVoiceModel" Margin="8,0,0,0"/>
+                            <Button Name="DownloadVoiceModelButton" Content="下载轻量语音包" Click="DownloadVoiceModel" ToolTipService.ShowOnDisabled="True"/>
+                            <Button Name="CancelClearModel" Content="取消" Visibility="Collapsed" DockPanel.Dock="Right" Click="CancelVoiceClear" Style="{StaticResource SubtleButton}"/>
+                            <Button Name="ClearVoiceModelButton" Style="{StaticResource SubtleButton}" Foreground="{DynamicResource WarningInk}" Content="清理模型" Click="ClearVoiceModel" Margin="8,0,0,0"/>
                           </StackPanel>
                         <DockPanel Name="VoiceModelDownloadPanel" Visibility="Collapsed" Margin="0,10,0,0">
                           <TextBlock Name="VoiceModelProgressText" DockPanel.Dock="Right" Margin="8,0,0,0"/>
@@ -708,19 +762,18 @@
                             <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                           </Grid.RowDefinitions>
                           <TextBlock Name="VoiceDeviceLabel" Grid.Row="0" Text="输出设备" Foreground="{DynamicResource InkSecondary}" Margin="0,0,0,10"/>
-                          <TextBlock Grid.Row="1" Text="英文音色" Foreground="{DynamicResource InkSecondary}" Margin="0,0,0,10"/>
+                          <TextBlock Name="VoiceOutputVoiceLabel" Grid.Row="1" Text="英文音色" Foreground="{DynamicResource InkSecondary}" Margin="0,0,0,10"/>
                           <TextBlock Grid.Row="2" Text="播报语速" Foreground="{DynamicResource InkSecondary}" Margin="0,0,0,10"/>
                           <TextBlock Name="GameVolumeLabel" Grid.Row="3" Text="输出音量" Foreground="{DynamicResource InkSecondary}" Margin="0,0,0,10"/>
                           <TextBlock Name="LocalVolumeLabel" Grid.Row="4" Text="本机监听" ToolTip="仅使用已明确选择的物理耳机；不回退系统默认。" Foreground="{DynamicResource InkSecondary}" Margin="0,0,0,10"/>
 
-                          <ComboBox Grid.Column="1" Name="VoiceOutputDeviceCombo" DisplayMemberPath="DisplayLabel" AutomationProperties.Name="语音输出设备"
-                                    SelectionChanged="VoiceSettingsChanged" Margin="0,0,0,10"/>
-                          <Button Grid.Column="1" Name="VoiceDestinationSummary" Visibility="Collapsed" Style="{StaticResource SubtleButton}"
+                          <Button Grid.Column="1" Name="VoiceDestinationSummary" Style="{StaticResource SubtleButton}"
                                   Click="JumpToSection" CommandParameter="AudioCard" HorizontalContentAlignment="Left" Margin="0,0,0,8"/>
                           <ComboBox Grid.Column="1" Grid.Row="1" Name="VoiceOutputVoiceCombo" DisplayMemberPath="Label" AutomationProperties.Name="英文音色"
                                     SelectionChanged="VoiceSettingsChanged" Margin="0,0,0,10"/>
                           <DockPanel Grid.Column="1" Grid.Row="2" Margin="0,0,0,10">
                             <TextBlock Name="VoiceOutputSpeedText" DockPanel.Dock="Right" Width="72" TextAlignment="Right"/>
+                            <TextBlock Name="FixedSpeedHint" Style="{StaticResource Note}" Text="当前模型固定自然语速" VerticalAlignment="Center" Visibility="Collapsed"/>
                             <Slider Name="VoiceOutputSpeedSlider" Minimum="85" Maximum="135" TickFrequency="5" IsSnapToTickEnabled="True"
                                     AutomationProperties.Name="播报语速" ValueChanged="VoiceSettingsChanged" VerticalAlignment="Center"/>
                           </DockPanel>
@@ -730,9 +783,8 @@
                                     AutomationProperties.Name="输出音量" ValueChanged="VoiceSettingsChanged" VerticalAlignment="Center"/>
                           </DockPanel>
                           <DockPanel Name="LocalVolumePanel" Grid.Column="1" Grid.Row="4" Margin="0,0,0,10">
-                            <CheckBox Name="VoiceOutputMonitorToggle" Content="收听耳机" Click="VoiceSettingsChanged" Margin="0,0,12,0"/>
                             <TextBlock Name="VoiceOutputMonitorVolumeText" DockPanel.Dock="Right" Width="54" TextAlignment="Right"/>
-                            <Slider Name="VoiceOutputMonitorVolumeSlider" Minimum="0" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True"
+                            <Slider Name="VoiceOutputMonitorVolumeSlider" Minimum="0" Maximum="150" TickFrequency="5" IsSnapToTickEnabled="True"
                                     AutomationProperties.Name="监听音量" ValueChanged="VoiceSettingsChanged" VerticalAlignment="Center"/>
                           </DockPanel>
 
@@ -778,7 +830,7 @@
                                 AutomationProperties.Name="全局开始或暂停翻译快捷键" SelectionChanged="ChangePauseKey"
                                 ToolTip="按一次开始或暂停，隐藏到托盘后仍有效。选择「不绑定」关闭。"/>
                       <TextBlock Grid.Row="3" Grid.Column="1" Name="PauseHint" Style="{StaticResource KeyWarning}"/>
-                      <TextBlock Grid.Row="2" Grid.Column="2" Text="框选区域" Foreground="{DynamicResource InkSecondary}"/>
+                      <TextBlock Grid.Row="2" Grid.Column="2" Name="AreaKeyLabel" Text="框选区域" Foreground="{DynamicResource InkSecondary}"/>
                       <ComboBox Grid.Row="2" Grid.Column="3" Name="AreaButton" AutomationProperties.Name="全局框选聊天区域快捷键"
                                 Style="{StaticResource KeyPicker}" SelectionChanged="ChangeAreaKey"
                                 ToolTip="按一次直接框选当前屏幕聊天区域，游戏内和托盘状态均有效。选择「不绑定」关闭。"/>
@@ -806,12 +858,21 @@
                       <TextBlock Grid.Row="8" Grid.Column="2" Name="GamePttLabel" Text="游戏开麦键" Foreground="{DynamicResource InkSecondary}" Margin="0,8,0,0"/>
                       <ComboBox Grid.Row="8" Grid.Column="3" Name="GamePttButton" AutomationProperties.Name="游戏开麦键"
                                 Style="{StaticResource KeyPicker}" SelectionChanged="OptionChanged" Margin="0,8,0,0"
-                                ToolTip="仅用于英文播报自动开麦，原声由游戏控制。"
+                                ToolTip="仅用于语音播报自动开麦，原声由游戏控制。"
                                 IsEnabled="{Binding IsEnabled, ElementName=ModePicker}"/>
+                      <Button Name="RecordPause" Grid.Row="2" Grid.Column="1" Style="{StaticResource RecordKey}" Tag="{Binding ElementName=PauseButton}" Margin="0,0,24,0"/>
+                      <Button Name="RecordArea" Grid.Row="2" Grid.Column="3" Style="{StaticResource RecordKey}" Tag="{Binding ElementName=AreaButton}" Margin="0,0,0,0"/>
+                      <Button Name="RecordLock" Grid.Row="4" Grid.Column="1" Style="{StaticResource RecordKey}" Tag="{Binding ElementName=LockButton}" Margin="0,8,24,0"/>
+                      <Button Name="RecordDictation" Grid.Row="4" Grid.Column="3" Style="{StaticResource RecordKey}" Tag="{Binding ElementName=DictationButton}" Margin="0,8,0,0"/>
+                      <Button Name="RecordHistory" Grid.Row="6" Grid.Column="1" Style="{StaticResource RecordKey}" Tag="{Binding ElementName=HistoryButton}" Margin="0,8,24,0"/>
+                      <Button Name="RecordVoiceOutputKey" Grid.Row="6" Grid.Column="3" Style="{StaticResource RecordKey}" Tag="{Binding ElementName=VoiceOutputKeyButton}" Margin="0,8,0,0"/>
+                      <Button Name="RecordGamePtt" Grid.Row="8" Grid.Column="3" Style="{StaticResource RecordKey}" Tag="{Binding ElementName=GamePttButton}" Margin="0,8,0,0"/>
+                      <TextBlock Grid.Row="5" Grid.Column="3" Name="DictationHint" Style="{StaticResource KeyWarning}"/>
+                      <TextBlock Grid.Row="7" Grid.Column="3" Name="VoiceOutputKeyHint" Style="{StaticResource KeyWarning}"/>
                       <TextBlock Grid.Row="9" Grid.Column="3" Name="GamePttHint" Style="{StaticResource KeyWarning}"/>
                     </Grid>
                   </Border>
-                  <StackPanel IsEnabled="{Binding IsEnabled, ElementName=ModePicker}">
+                  <StackPanel>
                     <Border Name="ChatCard" Style="{StaticResource Card}">
                       <StackPanel>
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
@@ -865,14 +926,8 @@
                             </Border>
                             <Button Name="AutoConfigureAudioButton" Content="一键配置" Style="{StaticResource Primary}"
                                     Tag="&#xE90F;" Click="AutoConfigureAudio" MinHeight="28" Padding="9,3" FontSize="12" Margin="0,0,6,0"
-                                    ToolTip="确认接收／发送路线、虚拟设备名称和收听耳机。"/>
-                            <Button Name="CheckTeamListenButton" Content="检测" Style="{StaticResource SubtleButton}" BorderBrush="{DynamicResource Line}" Background="{DynamicResource SurfaceSubtle}"
-                                    Tag="&#xE9D5;" Click="CheckTeamListen" MinHeight="28" Padding="9,3" FontSize="12" Margin="0,0,6,0"
-                                    ToolTip="检测语音设备配置与麦克风权限"/>
-                            <Button Name="OpenSoundSettingsButton" Content="打开声音设置" Style="{StaticResource SubtleButton}" BorderBrush="{DynamicResource Line}" Background="{DynamicResource SurfaceSubtle}"
-                                    Tag="&#xE767;" Click="OpenSystemSoundSettings" MinHeight="28" Padding="9,3" FontSize="12" Margin="0,0,6,0"
-                                    ToolTip="打开 Windows 声音面板，核对设备状态。"/>
-                            <Button Content="刷新设备" Style="{StaticResource SubtleButton}" BorderBrush="{DynamicResource Line}" Background="{DynamicResource SurfaceSubtle}"
+                                    ToolTip="应用设备选择"/>
+                            <Button Name="RefreshDevicesButton" Content="刷新设备" Style="{StaticResource SubtleButton}" BorderBrush="{DynamicResource Line}" Background="{DynamicResource SurfaceSubtle}"
                                     Tag="&#xE72C;" Click="RefreshDevices" MinHeight="28" Padding="9,3" FontSize="12"/>
                           </StackPanel>
                           <StackPanel Name="AudioCardHeading" Orientation="Horizontal" HorizontalAlignment="Left">
@@ -884,43 +939,42 @@
                         </DockPanel>
                         <Grid>
                           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                          <StackPanel Name="PhysicalDevices" Grid.Row="1">
-                            <DockPanel Name="SarPhysicalHeader" Visibility="Collapsed" Margin="0,0,0,8">
+                          <StackPanel Name="PhysicalDevices" Grid.Row="0">
+                            <DockPanel Name="SarPhysicalHeader" Margin="0,0,0,8">
                               <Button Name="FillDefaultDevicesButton" DockPanel.Dock="Right" Content="填入当前系统设备" Style="{StaticResource JumpLink}" Click="FillDefaultDevices"/>
-                              <TextBlock Text="先选你的耳机和麦克风" Style="{StaticResource Label}"/>
+                              <StackPanel>
+                                <TextBlock Text="先选你的耳机和麦克风" Style="{StaticResource Label}"/>
+                                <TextBlock Name="DeviceRecommendation" Style="{StaticResource Note}" TextWrapping="Wrap"/>
+                              </StackPanel>
                             </DockPanel>
                             <Grid>
                               <Grid.ColumnDefinitions><ColumnDefinition Width="132"/><ColumnDefinition/></Grid.ColumnDefinitions>
-                              <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
-                              <TextBlock Name="SarOwnHeader" Grid.Row="0" Grid.ColumnSpan="2" Visibility="Collapsed" Style="{StaticResource Note}" Text="瓦语设备" Margin="0,8,0,8"/>
-                              <TextBlock Name="MicLabel" Grid.Row="1" Text="麦克风" Foreground="{DynamicResource InkSecondary}" Margin="0,0,8,8"/>
-                              <ComboBox Grid.Row="1" Grid.Column="1" Name="Mic" AutomationProperties.Name="麦克风" ItemTemplate="{StaticResource DeviceName}" IsSynchronizedWithCurrentItem="False"
+                              <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                              <TextBlock Name="MicLabel" Grid.Row="1" Text="本人麦克风" Foreground="{DynamicResource InkSecondary}" Margin="0,0,8,8"/>
+                              <ComboBox Grid.Row="1" Grid.Column="1" Name="Mic" AutomationProperties.Name="本人麦克风" ItemTemplate="{StaticResource DeviceName}" IsSynchronizedWithCurrentItem="False"
                                         ToolTip="{Binding SelectedItem.Label,RelativeSource={RelativeSource Self}}" Margin="0,0,0,8" SelectionChanged="OptionChanged"/>
-                              <TextBlock Name="ListenLabel" Grid.Row="2" Text="收听耳机" Foreground="{DynamicResource InkSecondary}" Margin="0,0,8,8"/>
-                              <ComboBox Grid.Row="2" Grid.Column="1" Name="ListenOutput" AutomationProperties.Name="收听耳机" ItemTemplate="{StaticResource DeviceName}" IsSynchronizedWithCurrentItem="False"
+                              <TextBlock Name="ListenLabel" Grid.Row="0" Text="语音收听" Foreground="{DynamicResource InkSecondary}" Margin="0,0,8,8"/>
+                              <ComboBox Grid.Row="0" Grid.Column="1" Name="ListenOutput" AutomationProperties.Name="语音收听" ItemTemplate="{StaticResource DeviceName}" IsSynchronizedWithCurrentItem="False"
                                         ToolTip="{Binding SelectedItem.Label,RelativeSource={RelativeSource Self}}" Margin="0,0,0,8" SelectionChanged="OptionChanged"/>
                               <TextBlock Name="MicHint" Grid.Row="1" Grid.Column="1" Tag="{Binding ElementName=Mic}" Text="请选择" Style="{StaticResource EmptyDeviceHint}"/>
-                              <TextBlock Name="ListenHint" Grid.Row="2" Grid.Column="1" Tag="{Binding ElementName=ListenOutput}" Text="请选择" Style="{StaticResource EmptyDeviceHint}"/>
+                              <TextBlock Name="ListenHint" Grid.Row="0" Grid.Column="1" Tag="{Binding ElementName=ListenOutput}" Text="请选择" Style="{StaticResource EmptyDeviceHint}"/>
                             </Grid>
                           </StackPanel>
-                          <Expander Name="SarRouteExpander" IsExpanded="True" HorizontalContentAlignment="Stretch">
-                            <Expander.Resources>
-                              <ControlTemplate x:Key="ExternalLayout" TargetType="Expander"><ContentPresenter ContentSource="Content"/></ControlTemplate>
-                            </Expander.Resources>
+                          <Expander Name="SarRouteExpander" Grid.Row="1" IsExpanded="True" HorizontalContentAlignment="Stretch">
                             <Grid>
                               <Grid.ColumnDefinitions><ColumnDefinition Width="132"/><ColumnDefinition/></Grid.ColumnDefinitions>
                               <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
-                              <TextBlock Name="SarGameHeader" Grid.ColumnSpan="2" Visibility="Collapsed" Style="{StaticResource Note}" Margin="0,8,0,8">游戏内选择同名设备　<Hyperlink Click="OpenSarGuide" Foreground="{DynamicResource InkSecondary}">接线教程与旧版迁移</Hyperlink></TextBlock>
-                              <TextBlock Name="TeamDeviceLabel" Grid.Row="1" Text="队友声道" Foreground="{DynamicResource InkSecondary}" Margin="0,0,8,8"/>
-                              <ComboBox Grid.Row="1" Grid.Column="1" Name="Device" AutomationProperties.Name="队友声道" ItemTemplate="{StaticResource DeviceName}" IsSynchronizedWithCurrentItem="False"
-                                        ToolTip="{Binding SelectedItem.Label,RelativeSource={RelativeSource Self}}" Margin="0,0,0,8" SelectionChanged="OptionChanged"/>
-                              <TextBlock Name="SarGameInputLabel" Grid.Row="2" Text="游戏语音输入" Visibility="Collapsed" Foreground="{DynamicResource InkSecondary}" Margin="0,0,8,8"/>
-                              <ComboBox Name="GameVoiceInput" Grid.Row="2" Grid.Column="1" Visibility="Collapsed" ItemTemplate="{StaticResource NamedDeviceChoice}" IsSynchronizedWithCurrentItem="False"
+                              <TextBlock Name="SarGameHeader" Grid.ColumnSpan="2" Style="{StaticResource Note}" Margin="0,8,0,8">游戏内选择同名设备　<Hyperlink Click="OpenSarGuide" Foreground="{DynamicResource InkSecondary}">接线教程与旧版迁移</Hyperlink></TextBlock>
+                              <TextBlock Name="TeamDeviceLabel" Grid.Row="1" Text="游戏语音输出" Foreground="{DynamicResource InkSecondary}" Margin="0,0,8,8"/>
+                              <ComboBox Grid.Row="1" Grid.Column="1" Name="Device" AutomationProperties.Name="游戏语音输出" ItemTemplate="{StaticResource NamedDeviceChoice}" IsSynchronizedWithCurrentItem="False"
+                                        ToolTip="{Binding SelectedItem.FullLabel,RelativeSource={RelativeSource Self}}" Margin="0,0,0,8" SelectionChanged="OptionChanged"/>
+                              <TextBlock Name="SarGameInputLabel" Grid.Row="2" Text="游戏语音输入" Foreground="{DynamicResource InkSecondary}" Margin="0,0,8,8"/>
+                              <ComboBox Name="GameVoiceInput" Grid.Row="2" Grid.Column="1" ItemTemplate="{StaticResource NamedDeviceChoice}" IsSynchronizedWithCurrentItem="False"
                                         AutomationProperties.Name="游戏语音输入" ToolTip="{Binding SelectedItem.FullLabel,RelativeSource={RelativeSource Self}}"
                                         Margin="0,0,0,8" SelectionChanged="DeviceSelectionChanged"/>
-                              <TextBlock Name="EnglishDestinationLabel" Grid.Row="3" Text="TTS输出" Foreground="{DynamicResource InkSecondary}" Visibility="Collapsed" Margin="0,0,8,8"/>
-                              <ComboBox Name="EnglishDestination" Grid.Row="3" Grid.Column="1" Visibility="Collapsed" ItemTemplate="{StaticResource NamedDeviceChoice}" IsSynchronizedWithCurrentItem="False"
-                                        AutomationProperties.Name="TTS输出" ToolTip="{Binding SelectedItem.FullLabel,RelativeSource={RelativeSource Self}}"
+                              <TextBlock Name="EnglishDestinationLabel" Grid.Row="3" Text="英文播报到" Foreground="{DynamicResource InkSecondary}" Margin="0,0,8,8"/>
+                              <ComboBox Name="EnglishDestination" Grid.Row="3" Grid.Column="1" ItemTemplate="{StaticResource NamedDeviceChoice}" IsSynchronizedWithCurrentItem="False"
+                                        AutomationProperties.Name="英文播报到" ToolTip="{Binding SelectedItem.FullLabel,RelativeSource={RelativeSource Self}}"
                                         Margin="0,0,0,8" SelectionChanged="DeviceSelectionChanged">
                                 <ComboBox.GroupStyle>
                                   <GroupStyle>
@@ -936,9 +990,11 @@
                             </Grid>
                           </Expander>
                         </Grid>
+                        <Button Name="DiscardSarDraftButton" Content="撤销改动" Visibility="Collapsed" HorizontalAlignment="Left" Click="DiscardSarDraft"/>
                         <Border Name="SarGameChecklistCard" BorderBrush="{DynamicResource Line}" BorderThickness="1" Visibility="Collapsed" Background="{DynamicResource SurfaceSubtle}" CornerRadius="6" Padding="10" Margin="0,8,0,0">
                           <StackPanel>
                             <TextBlock Text="去游戏核对语音设置（设置 → 音频 → 语音聊天）" Style="{StaticResource Label}"/>
+                            <Button Name="ChecklistSoundButton" Content="打开声音设置" Visibility="Collapsed" HorizontalAlignment="Left" Style="{StaticResource SubtleButton}" Click="OpenSystemSoundSettings"/>
                             <TextBlock Name="SarDraftHint" Text="设备选择已更改，点「一键配置」或「开始翻译」后生效" Style="{StaticResource Note}" Foreground="{DynamicResource WarningInk}"/>
                             <DockPanel Name="SarRxRow" Margin="0,6">
                               <Border DockPanel.Dock="Right" CornerRadius="8" Padding="8,2" Background="{DynamicResource AccentSoft}">
@@ -955,20 +1011,21 @@
                             <TextBlock Text="游戏音效及 Windows 默认设备保持实体耳机和麦克风即可。" Style="{StaticResource Note}"/>
                           </StackPanel>
                         </Border>
-                        <TextBlock Name="SarStatus" Visibility="Collapsed" Style="{StaticResource Note}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                        <TextBlock Name="SarPassthrough" Visibility="Collapsed" Foreground="{DynamicResource WarningInk}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                        <TextBlock Name="SarStatus" Style="{StaticResource Note}" TextWrapping="Wrap" Margin="0,8,0,0"/>
                         <Button Name="InstallSarButton" Visibility="Collapsed" HorizontalAlignment="Left" Margin="0,8,0,0"
                                 Style="{StaticResource SubtleButton}" MinHeight="32" Padding="12,4"
-                                Content="安装 SAR（离线）" Click="InstallSarClick"/>
+                                Content="安装虚拟声卡 SAR（离线）" Click="InstallSarClick"/>
 
-                        <Expander Name="SarSettings" Header="高级设置" Visibility="Collapsed" Margin="0,12,0,0">
+                        <Expander Name="SarSettings" Header="高级设置" Margin="0,12,0,0">
                           <StackPanel Margin="0,8,0,0">
                             <Grid>
                               <Grid.ColumnDefinitions><ColumnDefinition Width="132"/><ColumnDefinition/></Grid.ColumnDefinitions>
                               <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
                               <TextBlock Text="扬声器名称" Foreground="{DynamicResource InkSecondary}" Margin="0,0,8,8"/>
-                              <TextBox Name="SarRxName" Grid.Column="1" MaxLength="63" Margin="0,0,0,8"/>
+                              <TextBox Name="SarRxName" TextChanged="SarNameChanged" Grid.Column="1" MaxLength="63" Margin="0,0,0,8"/>
                               <TextBlock Name="SarTxNameLabel" Grid.Row="1" Text="麦克风名称" Foreground="{DynamicResource InkSecondary}" Margin="0,0,8,0"/>
-                              <TextBox Name="SarTxName" Grid.Row="1" Grid.Column="1" MaxLength="63"/>
+                              <TextBox Name="SarTxName" TextChanged="SarNameChanged" Grid.Row="1" Grid.Column="1" MaxLength="63"/>
                             </Grid>
                             <CheckBox Name="KeepAudioHost" Content="更新或异常关闭时保留语音通话" ToolTip="从托盘退出瓦语时始终关闭声卡。" Margin="0,8,0,0" Checked="ChangeBackgroundAudio" Unchecked="ChangeBackgroundAudio"/>
                             <CheckBox Name="LoginAudioHost" Content="登录时恢复虚拟声卡" Margin="0,6,0,0" Checked="ChangeLoginAudio" Unchecked="ChangeLoginAudio"/>
@@ -987,6 +1044,7 @@
                               </Border>
                               <TextBlock Name="TeamListenTitle" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" TextWrapping="Wrap" VerticalAlignment="Center"/>
                             </DockPanel>
+                            <Button Name="ListenSoundButton" Content="打开声音设置" Visibility="Collapsed" HorizontalAlignment="Left" Style="{StaticResource SubtleButton}" Click="OpenSystemSoundSettings"/>
                             <TextBlock Name="TeamListenGuide" Style="{StaticResource Note}" FontSize="12" LineHeight="18" Margin="0,5,0,0"/>
                             <Button Name="OpenMicPrivacyButton" Visibility="Collapsed" Content="打开麦克风权限" Style="{StaticResource SubtleButton}"
                                     BorderBrush="{DynamicResource WarningBorder}" Background="{DynamicResource Surface}" Foreground="{DynamicResource WarningInk}"
@@ -1029,7 +1087,10 @@
                 <Border Name="StatePill" MinWidth="94" MaxWidth="226" CornerRadius="11" Padding="12,4"
                         VerticalAlignment="Center" Background="{DynamicResource SurfacePressed}">
                   <DockPanel VerticalAlignment="Center" HorizontalAlignment="Center">
-                    <Ellipse Name="Light" Fill="{DynamicResource Muted}" Width="7" Height="7" Margin="0,0,6,0"/>
+                    <Grid Margin="0,0,6,0">
+                      <Ellipse Name="LightHalo" Width="7" Height="7" Fill="{DynamicResource AccentInk}" Opacity="0" IsHitTestVisible="False"/>
+                      <Ellipse Name="Light" Fill="{DynamicResource Muted}" Width="7" Height="7"/>
+                    </Grid>
                     <TextBlock Name="StateText" Text="已暂停" FontWeight="SemiBold" FontSize="13" Foreground="{DynamicResource InkSecondary}"
                                TextWrapping="Wrap" LineHeight="17" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                   </DockPanel>
@@ -1048,7 +1109,7 @@
                         </Style.Triggers>
                       </Style>
                     </StackPanel.Style>
-                    <TextBlock Text="首次使用或更改配置后会自动测试接口，可能计费" ToolTip="{Binding ToolTip, ElementName=StartButton}">
+                    <TextBlock Name="IdleHint" Text="首次使用或更改配置后会自动测试接口，可能计费" ToolTip="{Binding ToolTip, ElementName=StartButton}">
                       <TextBlock.Style>
                         <Style TargetType="TextBlock" BasedOn="{StaticResource SmallLabel}">
                           <Setter Property="Visibility" Value="Collapsed"/>
@@ -1060,9 +1121,9 @@
                         </Style>
                       </TextBlock.Style>
                     </TextBlock>
-                    <TextBlock Name="Timings" Style="{StaticResource Note}" FontFamily="Consolas" FontSize="12" Visibility="Collapsed"
-                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                   </StackPanel>
+                  <DockPanel>
+                  <Button Name="UndoFeedbackButton" DockPanel.Dock="Right" Content="撤销" Visibility="Collapsed" Click="UndoFeedback" Style="{StaticResource SubtleButton}"/>
                   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
                     <TextBlock Name="Feedback" LineHeight="17" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}">
                       <TextBlock.Style>
@@ -1074,6 +1135,7 @@
                       </TextBlock.Style>
                     </TextBlock>
                   </ScrollViewer>
+                  </DockPanel>
                 </Grid>
               </DockPanel>
             </Grid>
@@ -1083,10 +1145,27 @@
         </Border>
       </Grid>
 
+      <Border Name="DialogLayer" Visibility="Collapsed" Background="#AE030911" KeyboardNavigation.TabNavigation="Cycle" PreviewKeyDown="DialogKeyDown">
+        <Border Name="DialogCard" Style="{StaticResource Card}" CornerRadius="12" Width="450" Padding="24" VerticalAlignment="Center">
+          <Border.Effect>
+            <DropShadowEffect Color="#040A12" BlurRadius="32" ShadowDepth="8" Opacity="0.36"/>
+          </Border.Effect>
+          <StackPanel>
+            <TextBlock Name="DialogTitle" FontSize="18" FontWeight="SemiBold"/>
+            <TextBlock Name="DialogMessage" TextWrapping="Wrap" Margin="0,14"/>
+            <ComboBox Name="DialogChoices" Margin="0,0,0,16"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+              <Button Name="DialogCancel" Content="取消" Click="DialogClick" Margin="0,0,8,0"/>
+              <Button Name="DialogAccept" Content="确认" Click="DialogClick"/>
+            </StackPanel>
+          </StackPanel>
+        </Border>
+      </Border>
+
       <!-- 更新弹窗遮罩 -->
       <Border Name="UpdateLayer" Visibility="Collapsed" Background="#AE030911"
               KeyboardNavigation.TabNavigation="Cycle" PreviewKeyDown="UpdateKeyDown">
-        <Border Style="{StaticResource Card}" CornerRadius="12" Width="512" Padding="24,16" VerticalAlignment="Center">
+        <Border Name="UpdateCard" Style="{StaticResource Card}" CornerRadius="12" Width="512" Padding="24,16" VerticalAlignment="Center">
           <Border.Effect>
             <DropShadowEffect Color="#040A12" BlurRadius="32" ShadowDepth="8" Opacity="0.36"/>
           </Border.Effect>

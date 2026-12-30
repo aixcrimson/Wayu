@@ -46,7 +46,7 @@ internal sealed partial class ExternalCloudTtsSynthesizer : ICloudSpeechSynthesi
     {
         LastUsage=default;LastPayload=default;FirstValidPcmMs=-1;
         ct.ThrowIfCancellationRequested();ValidateCredential();
-        string text=TtsTextNormalizer.Normalize(normalizedText);
+        string text=TtsTextNormalizer.Normalize(normalizedText, options.Japan);
         if(text.Length==0)return new(default,0);
         if(text.Length>580)text=text[..(char.IsHighSurrogate(text[579])?579:580)].TrimEnd();
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);timeout.CancelAfter(TimeSpan.FromSeconds(15));ct=timeout.Token;

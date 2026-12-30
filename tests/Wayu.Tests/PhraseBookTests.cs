@@ -25,6 +25,53 @@ public class PhraseBookTests(ITestOutputHelper output)
     );
 
     [Fact]
+    public void UnsafeExpansionRetainsValidatedPhraseInsteadOfFallingThrough()
+    {
+        var rows = CalloutFixtures.SyntheticRows();
+        rows[0][5] = "/unsafe";
+        rows[0][6] = "ap";
+        var pack = new LanguagePack(PhraseFixtures.Pack().Data with
+        {
+            Rows = rows,
+            Phrases = [["中译日", "甲号", "ap"]]
+        });
+        var plan = new TranslationPlan(new Options { JapanMode = true }, pack);
+        Assert.True(plan.TryTranslateLocal("甲号", Source.Dictation, null, out var target, out _, out var kind, true));
+        Assert.Equal("ap", target);
+        Assert.Equal(LocalKind.Phrase, kind);
+    }
+
+    [Fact]
+    public void SpokenPhrasesRequireAlignedWholeWordsAndKeepPriority()
+    {
+        string[][] phrases = [
+            ["中译英", "确认", "ap"], ["中译英", "甲号出现", "see ap"],
+            ["中译英", "乙号出现", "see ap"], ["中译英", "甲号左边", "cap ap_x ap2"],
+            ["中译英", "甲号标记30", "ap here"], ["中译日", "甲号出现", "apが来た"]
+        ];
+        var rows = CalloutFixtures.SyntheticRows();
+        rows[0][6] = "ap";
+        var pack = CalloutFixtures.Pack(phrases: phrases, rows: rows);
+        string Read(string body, bool spoken = true, bool japan = false)
+        {
+            var plan = new TranslationPlan(new Options { JapanMode = japan }, pack);
+            Assert.True(plan.TryTranslateLocal(body, Source.Dictation, null, out var text, out _, out var kind, spoken));
+            Assert.Equal(LocalKind.Phrase, kind);
+            return text;
+        }
+        Assert.Equal("Alpha", Read("确认"));
+        Assert.Equal("see Alpha", Read("甲号出现"));
+        Assert.Equal("see ap", Read("乙号出现"));
+        Assert.Equal("cap ap_x ap2", Read("甲号左边"));
+        Assert.Equal("ap here", Read("甲号标记30", false));
+        Assert.Equal("Alpha here", Read("甲号标记30"));
+        Assert.Equal("アルファが来た", Read("甲号出现", japan: true));
+        rows[1][3] = "AP";
+        pack = CalloutFixtures.Pack(phrases: phrases, rows: rows);
+        Assert.Equal("ap", Read("确认"));
+    }
+
+    [Fact]
     public void WholeKeysAreIdempotentAndRejectInvalidVariants()
     {
         var book = Sample().Phrases;
@@ -90,7 +137,8 @@ public class PhraseBookTests(ITestOutputHelper output)
             Assert.Equal(jp ? "テスト" : "bravo", text);
             Assert.False(b.TryGet(jp, Source.Dictation, "甲", out _));
             Assert.False(b.TryGet(jp, Source.Voice, "bravo", out _));
-            Assert.Equal(!jp, b.TryGet(jp, Source.Chat, "alpha", out _));
+            Assert.True(b.TryGet(jp, Source.Chat, "alpha", out _));
+            Assert.Equal(jp, b.TryGet(jp, Source.Chat, "アルファ", out _));
             Assert.Equal(jp, b.TryGet(jp, Source.Voice, "アルファ", out _));
         }
         Assert.True(b.TryGet(false, Source.Chat, "alpha?!!?", out var question));
@@ -222,9 +270,10 @@ public partial class VoiceTests
         Assert.Equal(["乙", "中文", "A 120", "半"], shown.Select(m => m.Translation));
         Assert.Equal([false, true, true, false], shown.Select(m => m.OriginalOnly));
         var jp = new LiveSession(new() { JapanMode = true, TextEnabled = true }, api.Services, shown.Add, _ => { }, errors.Add, default, pack);
-        Assert.False(jp.ReadsChat);
+        Assert.True(jp.ReadsChat);
         await jp.Translator.ChatAsync(rows[0], 9);
-        Assert.Equal(4, shown.Count);
+        Assert.Equal(5, shown.Count);
+        Assert.Equal("甲", shown[^1].Translation);
         Assert.Empty(api.Prompts);
         var inputs = new Queue<string>(["[SILENCE]", "中文", "中文", "alpha"]);
         using var http = new HttpClient(new Fake((request, data, token) =>
@@ -235,15 +284,15 @@ public partial class VoiceTests
         var voice = new Translator(new("demo", client: http), shown.Add, errors.Add, default) { Plan = new(resources: pack) };
         await voice.VoiceAsync(Spoken());
         await voice.VoiceAsync(Spoken());
-        Assert.Equal(4, shown.Count);
+        Assert.Equal(5, shown.Count);
         voice.Plan.TeamVoiceChineseFilter = false;
         await voice.VoiceAsync(Spoken());
         var clip = new MemoryClipboard();
         using var presses = new DictationPresses(clip, default);
         await voice.DictateAsync(Spoken(), presses.Begin());
         Assert.Equal("alpha", Assert.Single(clip.Writes));
-        Assert.Equal(["中文", "alpha"], shown.Skip(4).Select(m => m.Translation));
-        Assert.All(shown.Skip(4), m => Assert.True(m.OriginalOnly));
+        Assert.Equal(["中文", "alpha"], shown.Skip(5).Select(m => m.Translation));
+        Assert.All(shown.Skip(5), m => Assert.True(m.OriginalOnly));
         Assert.Equal(4, voice.Stats.Calls);
         Assert.EndsWith("local=0", voice.Summary);
         Assert.Empty(inputs);

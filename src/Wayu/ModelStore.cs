@@ -129,7 +129,28 @@ internal sealed class ModelStore
         catch (HubException) { return false; }
     }
 
-    internal void SaveExternalVoiceSynthesis(string provider,string replacementKey,bool clear)
+    internal void ValidateVoiceDraft(string provider, string workspace, string key)
+    {
+        if (provider == VoiceTtsBackends.Bailian)
+        {
+            var current = CurrentVoiceSynthesis;
+            var endpoint = new BailianTtsEndpoint(current with { Workspace = workspace });
+            if (key.Length == 0 && current.Workspace == workspace && current.Credential != Guid.Empty)
+                key = vault.Read(endpoint.Target(current.Credential)) ?? "";
+            endpoint.ValidateCredential(key);
+        }
+        else
+        {
+            var current = CurrentExternalVoiceSynthesis(provider);
+            var endpoint = new ExternalVoiceEndpoint(ExternalVoiceEndpoint.DefaultProfile(provider));
+            if (key.Length == 0 && current.Provider == provider && current.Credential != Guid.Empty &&
+                new ExternalVoiceEndpoint(current).Scope == endpoint.Scope)
+                key = vault.Read(endpoint.Target(current.Credential)) ?? "";
+            endpoint.ValidateCredential(key);
+        }
+    }
+
+    internal void SaveExternalVoiceSynthesis(string provider,string replacementKey,bool clear, bool activate = false)
     {
         if(!VoiceTtsBackends.IsExternal(provider)||!VoiceTtsBackends.Supported(provider))
             throw new HubException("此合成方式尚不可用。",reason:"tts_backend_unsupported");
@@ -150,7 +171,8 @@ internal sealed class ModelStore
             else if(!clear&&current.Credential!=Guid.Empty)throw new HubException("请重新填写语音合成密钥。");
             var next=options.ExternalVoiceSynthesis==null?new Dictionary<string,ModelProfile>(StringComparer.Ordinal):new(options.ExternalVoiceSynthesis,StringComparer.Ordinal);
             next[provider]=profile;
-            persist(options with{ExternalVoiceSynthesis=next});
+            persist(options with{ExternalVoiceSynthesis=next, VoiceOutputBackend=activate ? provider : options.VoiceOutputBackend});
+            if (activate) options.VoiceOutputBackend = provider;
             options.ExternalVoiceSynthesis=next;
         }catch(Exception ex){
             if(staged!=null)vault.Write(staged,"");
@@ -208,7 +230,7 @@ internal sealed class ModelStore
         throw new HubException("未找到可导入的百炼配置。");
     }
 
-    internal void SaveVoiceSynthesis(string workspace, string model, string replacementKey, bool clear)
+    internal void SaveVoiceSynthesis(string workspace, string model, string replacementKey, bool clear, bool activate = false)
     {
         var current = CurrentVoiceSynthesis;
         BailianTtsEndpoint? old = null;
@@ -236,8 +258,10 @@ internal sealed class ModelStore
             }
             if (!clear && old != null && profile.Credential == Guid.Empty)
                 throw new HubException("更换业务空间时请重新填写密钥。");
-            var next = options with { VoiceSynthesis = profile, VoiceOutputCloudVoice = options.VoiceOutputCloudVoice };
+            var next = options with { VoiceSynthesis = profile, VoiceOutputCloudVoice = options.VoiceOutputCloudVoice,
+                VoiceOutputBackend = activate ? VoiceTtsBackends.Bailian : options.VoiceOutputBackend };
             persist(next);
+            options.VoiceOutputBackend = next.VoiceOutputBackend;
             options.VoiceSynthesis = profile;
             options.VoiceOutputCloudVoice = next.VoiceOutputCloudVoice;
         }

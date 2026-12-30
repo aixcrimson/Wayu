@@ -90,7 +90,7 @@ internal sealed class TranslationMemory
 
     // Profile includes the model and the credential slot ID. Never retain the
     // client, the credential value, or any session callbacks in this object.
-    readonly record struct Scope(ModelProfile Profile, string Endpoint, bool Japan, string Language);
+    readonly record struct Scope(ModelProfile Profile, string Endpoint, bool IncomingJapanese, bool OutgoingJapanese, string Language);
     (Scope Scope, Store Store)? active;
 
     internal void Clear() => active = null;
@@ -108,7 +108,7 @@ internal sealed class TranslationMemory
             Clear();
             return;
         }
-        var scope = new Scope(endpoint.Profile, endpoint.Scope, plan.Japan, plan.Resources.ContentId);
+        var scope = new Scope(endpoint.Profile, endpoint.Scope, plan.IncomingJapanese, plan.OutgoingJapanese, plan.Resources.ContentId);
         if (active is { } last && last.Scope == scope)
         {
             store.Incoming.TakeFrom(last.Store.Incoming);

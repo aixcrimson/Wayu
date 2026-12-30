@@ -107,12 +107,12 @@ internal sealed class BailianTtsSynthesizer : ICloudSpeechSynthesizer
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
         ct = timeout.Token;
         ValidateCredential();
-        string text = TtsTextNormalizer.Normalize(normalizedText);
+        string text = TtsTextNormalizer.Normalize(normalizedText, options.Japan);
         if (text.Length == 0) return new(default,0);
         if (text.Length > MaxTextChars) text = text[..(char.IsHighSurrogate(text[MaxTextChars - 1]) ? MaxTextChars - 1 : MaxTextChars)].TrimEnd();
 
         bool isAudio31 = VoiceTtsCatalog.IsAudio31Model(endpoint.Profile.Model);
-        var voice = VoiceTtsCatalog.ResolveCloudVoice(options.VoiceId, endpoint.Profile.Model);
+        var voice = VoiceTtsCatalog.ResolveCloudVoice(options.VoiceId, endpoint.Profile.Model, options.Japan);
         float rate = Options.ClampCloudVoiceSpeed(options.SpeedPercent) / 100f;
 
         object payload = isAudio31
@@ -126,7 +126,7 @@ internal sealed class BailianTtsSynthesizer : ICloudSpeechSynthesizer
                     format = "pcm",
                     sample_rate = VoiceTtsCatalog.SampleRate,
                     rate,
-                    language_hints = new[] { "en" }
+                    language_hints = new[] { options.Japan ? "ja" : "en" }
                 }
             }
             : new
@@ -136,7 +136,7 @@ internal sealed class BailianTtsSynthesizer : ICloudSpeechSynthesizer
                 {
                     text,
                     voice = voice.Key,
-                    language_type = "English"
+                    language_type = options.Japan ? "Japanese" : "English"
                 }
             };
 

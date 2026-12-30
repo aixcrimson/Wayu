@@ -133,17 +133,9 @@ public partial class VoiceTests
         Assert.False(settings.DictationEnabled);
         Assert.Equal(0x05, settings.DictationKey);
         var mic = new AudioChoice("mic", "test");
-        var cable = new AudioChoice("cable", "test", true);
+        const string cableId = "cable";
         var solo = settings with { TextEnabled = false, TeamVoiceEnabled = false, DictationEnabled = true, Microphone = mic.Id };
-        Assert.Null(AudioChoice.Validate(solo, [mic]));
-        Assert.NotNull(AudioChoice.Validate(solo, []));
-        Assert.NotNull(AudioChoice.Validate(solo with { Microphone = cable.Id }, [mic, cable]));
-        Assert.NotNull(AudioChoice.Validate(solo with { Microphone = "" }, [mic]));
-        Assert.NotNull(AudioChoice.Validate(solo with { DictationKey = 0 }, [mic]));
-        Assert.NotNull(AudioChoice.Validate(solo with { DictationKey = 999 }, [mic]));
-        Assert.NotNull(AudioChoice.Validate(solo with { TeamVoiceEnabled = true }, [mic]));
-        var combined = solo with { TeamVoiceEnabled = true, TeamInput = cable.Id, DictationKey = 6 };
-        Assert.Null(AudioChoice.Validate(combined, [mic, cable]));
+        var combined = solo with { TeamVoiceEnabled = true, TeamInput = cableId, DictationKey = 6 };
         Assert.Equal(combined, JsonSerializer.Deserialize<Options>(JsonSerializer.Serialize(combined)));
 
         LiveSession Session(Options options) =>
@@ -425,12 +417,12 @@ public partial class VoiceTests
     [InlineData("...", "Empty", 1)]
     [InlineData("[SILENCE]", "Empty", 1)]
     [InlineData("", "Empty", 1)]
-    [InlineData("谢谢", "", 2)]
-    [InlineData("等等", "等一下", 2)]
-    [InlineData("等等", "Wait 等一下", 2)]
-    [InlineData("等等", "/all wait", 2)]
-    [InlineData("等等", "Wait\0please", 2)]
-    [InlineData("等等", "Wait", 2, "length")]
+    [InlineData("谢谢", "", 3)]
+    [InlineData("等等", "等一下", 3)]
+    [InlineData("等等", "Wait 等一下", 3)]
+    [InlineData("等等", "/all wait", 3)]
+    [InlineData("等等", "Wait\0please", 3)]
+    [InlineData("等等", "Wait", 3, "length")]
     public async Task DictationRejectsNonSpeechOrInvalidOutput(string input, string output, int calls,
         string finish = "stop")
     {

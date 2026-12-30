@@ -3,7 +3,7 @@
 <rect width="960" height="304" rx="18" fill="#142233"/>
 <g font-family="Microsoft YaHei, sans-serif" font-size="23" text-anchor="middle" fill="#f2f6fa">
 <g transform="translate(0 21)"><rect x="340" width="280" height="74" rx="12" fill="#10685f"/><path d="M275 37h48l-10 -9m10 9 -10 9M637 37h48l-10 -9m10 9 -10 9" stroke="#8ad6cf" stroke-width="3" fill="none"/><text x="150" y="45">队友原声</text><text x="480" y="45">瓦语扬声器</text><text x="810" y="45">耳机和队友字幕</text></g>
-<g transform="translate(0 115)"><rect x="340" width="280" height="74" rx="12" fill="#325996"/><path d="M275 37h48l-10 -9m10 9 -10 9M637 37h48l-10 -9m10 9 -10 9" stroke="#8ad6cf" stroke-width="3" fill="none"/><text x="150" y="45">本人原声或英文播报</text><text x="480" y="45">瓦语麦克风</text><text x="810" y="45">游戏语音输入</text></g>
+<g transform="translate(0 115)"><rect x="340" width="280" height="74" rx="12" fill="#325996"/><path d="M275 37h48l-10 -9m10 9 -10 9M637 37h48l-10 -9m10 9 -10 9" stroke="#8ad6cf" stroke-width="3" fill="none"/><text x="150" y="45">本人原声或译文播报</text><text x="480" y="45">瓦语麦克风</text><text x="810" y="45">游戏语音输入</text></g>
 <g transform="translate(0 209)"><rect x="340" width="280" height="74" rx="12" fill="#354554"/><path d="M275 37h48l-10 -9m10 9 -10 9M637 37h48l-10 -9m10 9 -10 9" stroke="#8ad6cf" stroke-width="3" fill="none"/><text x="150" y="45">游戏音效</text><text x="480" y="45">直接播放</text><text x="810" y="45">实体耳机</text></g>
 </g>
 </svg>

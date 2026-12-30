@@ -7,7 +7,6 @@ public partial class MainWindow
 {
     internal System.Net.Http.HttpClient? VoiceCloudClient { get; init; }
     internal Func<List<VoiceOutputChoice>>? ListVoiceOutputDevices { get; init; }
-    internal Func<Options, TtsModelInspection, IReadOnlyList<VoiceOutputChoice>, string, VoiceOutputReport>? InspectVoiceOutput { get; init; }
     internal TtsModelStore? VoiceModelStore { get; init; }
     internal TtsModelDownloader? VoiceModelDownloader { get; init; }
     internal Func<ISpeechSynthesizer>? CreateTts { get; init; }
@@ -16,7 +15,6 @@ public partial class MainWindow
     internal IPttKeyHolder? PttHolder { get; init; }
     readonly VoiceSynthesisCache voiceCache = new();
     readonly LocalVoiceModel localVoiceModel = new(path => new KittenTtsSynthesizer(path));
-    readonly bool externalAudio;
     CancellationTokenSource? voiceModelDownloading, voicePreview;
     Task voiceDownloadWork = Task.CompletedTask;
     List<VoiceOutputChoice> voiceDevices = [];
@@ -24,18 +22,28 @@ public partial class MainWindow
     bool VoiceOutputOn => live?.VoiceOutputEnabled ?? settings.CanVoiceOutput;
     bool VoiceBusy => voiceModelDownloading != null || voicePreview != null;
 
+    void RefreshVoiceOutputKeyChoices()
+    {
+        bool wasRefreshing = refreshing;
+        refreshing = true;
+        try
+        {
+            TalkKey[] choices = [new(0, $"跟随{settings.DictationLabel}"), .. TalkKey.Choices.Skip(1)];
+            VoiceOutputKeyButton.ItemsSource = choices;
+            VoiceOutputKeyButton.SelectedItem = choices.FirstOrDefault(k => k.Code == settings.VoiceOutputKey) ?? choices[0];
+        }
+        finally { refreshing = wasRefreshing; }
+    }
+
     void InitializeVoiceSettings()
     {
-        TalkKey[] choices = [new(0, "跟随中译英"), .. TalkKey.Choices.Skip(1)];
-        VoiceOutputKeyButton.ItemsSource = choices;
-        VoiceOutputKeyButton.SelectedItem = choices.FirstOrDefault(k => k.Code == settings.VoiceOutputKey) ?? choices[0];
-        VoiceOutputBackendCombo.ItemsSource = VoiceTtsBackends.DisplayChoices;
+        RefreshVoiceOutputKeyChoices();
+        VoiceOutputBackendCombo.ItemsSource = VoiceTtsBackends.DisplayChoicesFor(settings.OutgoingJapanese);
         VoiceCloudModelCombo.ItemsSource = VoiceTtsCatalog.CloudModelChoices;
         VoiceCloudWorkspace.Text = models.CurrentVoiceSynthesis.Workspace;
         SyncVoiceControls();
         VoiceOutputVolumeSlider.Value = settings.VoiceOutputVolume;
-        VoiceOutputMonitorToggle.IsChecked = settings.VoiceOutputMonitor;
-        VoiceOutputMonitorVolumeSlider.Value = externalAudio?settings.VoiceOutputMonitorVolume:AudioSelections.Resolve(settings,[settings.AudioRouting?.PhysicalPlayback??"",settings.TeamListenOutput]).LocalVolume;
+        VoiceOutputMonitorVolumeSlider.Value = AudioSelections.Resolve(settings,[settings.AudioRouting?.PhysicalPlayback??"",settings.TeamListenOutput]).LocalVolume;
         TalkKey[] gameKeys=[new(0,"手动开麦"),..TalkKey.PttChoices];
 
         GamePttButton.ItemsSource=gameKeys;
@@ -46,33 +54,47 @@ public partial class MainWindow
     bool changingVoice;
     void SyncVoiceControls()
     {
+        var view = VoiceView;
         changingVoice = true;
         try
         {
-            bool cloud = settings.UsesCloudVoiceOutput;
-            string model=settings.ActiveVoiceOutputModel;
-            bool bailian=settings.VoiceOutputBackend==VoiceTtsBackends.Bailian;
-            VoiceOutputBackendCombo.SelectedValue = settings.VoiceOutputBackend;
+            bool cloud = view.UsesCloudVoiceOutput;
+            string model=view.ActiveVoiceOutputModel;
+            bool bailian=view.VoiceOutputBackend==VoiceTtsBackends.Bailian;
+            VoiceOutputBackendCombo.ItemsSource = VoiceTtsBackends.DisplayChoicesFor(view.OutgoingJapanese);
+            VoiceOutputBackendCombo.SelectedValue = view.VoiceOutputBackend;
             VoiceCloudModelCombo.Visibility=bailian?Visibility.Visible:Visibility.Collapsed;
             VoiceCloudModelCombo.SelectedValue = bailian ? (VoiceTtsCatalog.IsQwen3Model(model) ? VoiceTtsCatalog.BailianQwen3Tts : VoiceTtsCatalog.BailianAudio31Tts) : null;
-            VoiceExternalModelLabel.Visibility=cloud&&!bailian&&settings.HasSupportedVoiceBackend?Visibility.Visible:Visibility.Collapsed;
+            VoiceExternalModelLabel.Visibility=cloud&&!bailian&&view.HasSupportedVoiceBackend?Visibility.Visible:Visibility.Collapsed;
             VoiceExternalModelLabel.Text=model;
             VoiceCloudWorkspaceRow.Visibility=bailian?Visibility.Visible:Visibility.Collapsed;
-            VoiceCloudNotice.Text=$"启动检测、试听和播报会发送英文短句至{VoiceTtsBackends.Name(settings.VoiceOutputBackend)}，可能计费。命中本机内存缓存时不重复计费。";
-            if(settings.VoiceOutputBackend==VoiceTtsBackends.Tencent)
+            VoiceCloudNotice.Text=$"启动检测、试听和播报会发送{view.TargetLanguageLabel}短句至{VoiceTtsBackends.Name(view.VoiceOutputBackend)}，可能计费。命中本机内存缓存时不重复计费。";
+            if(view.VoiceOutputBackend==VoiceTtsBackends.Tencent)
                 VoiceCloudNotice.Text+="须在广州 TokenHub 控制台开启此语音模型的后付费并授权 API 密钥。";
-            VoiceCloudConfigPanel.Visibility = cloud && settings.HasSupportedVoiceBackend ? Visibility.Visible : Visibility.Collapsed;
-            VoiceLocalModelPanel.Visibility = cloud ? Visibility.Collapsed : Visibility.Visible;
-            var presets = cloud ? VoiceTtsCatalog.CloudVoicesFor(model) : VoiceTtsCatalog.LocalVoices;
+            SetVisible(VoiceCloudConfigPanel, cloud && view.HasSupportedVoiceBackend);
+            SetVisible(VoiceLocalModelPanel, !cloud);
+            var presets = cloud ? VoiceTtsCatalog.CloudVoicesFor(model, view.OutgoingJapanese) : VoiceTtsCatalog.LocalVoices;
             VoiceOutputVoiceCombo.ItemsSource = presets;
-            VoiceOutputVoiceCombo.IsEnabled = settings.HasSupportedVoiceBackend;
-            VoiceOutputVoiceCombo.SelectedItem = presets.FirstOrDefault(v => v.Id == settings.ActiveVoiceOutputVoice);
-            VoiceOutputSpeedSlider.IsEnabled = settings.HasSupportedVoiceBackend && (!cloud || VoiceTtsCatalog.SupportsCloudSpeed(model));
+            VoiceOutputVoiceCombo.IsEnabled = view.HasSupportedVoiceBackendForMode;
+            VoiceOutputVoiceCombo.SelectedItem = presets.FirstOrDefault(v => v.Id == view.ActiveVoiceOutputVoice);
+            VoiceOutputSpeedSlider.IsEnabled = view.HasSupportedVoiceBackendForMode && (!cloud || VoiceTtsCatalog.SupportsCloudSpeed(model));
             VoiceOutputSpeedSlider.Minimum = Options.MinVoiceSpeedPercent;
             VoiceOutputSpeedSlider.Maximum = cloud?Options.MaxCloudVoiceSpeedPercent:Options.MaxLocalVoiceSpeedPercent;
-            VoiceOutputSpeedSlider.Value = settings.VoiceOutputSpeedPercent;
-            TestVoiceOutputButton.ToolTip = cloud ? $"向{VoiceTtsBackends.Name(settings.VoiceOutputBackend)}发送测试短句并播放，可能计费" : "在本机合成并播放";
+            VoiceOutputSpeedSlider.Value = view.VoiceOutputSpeedPercent;
+            VoiceLocalModelNote.Text = view.OutgoingJapanese
+                ? "本地轻量模型仅支持英语语音输出；日语输出请切换上方云端合成（切回英语输出时保留此配置）。"
+                : "免费离线运行，约 61 MB 按需下载。音质略低于云端，延迟低，不占安装包空间。";
+            VoiceLocalModelNote.SetResourceReference(ForegroundProperty, view.OutgoingJapanese ? "WarningInk" : "Muted");
+            DownloadVoiceModelButton.ToolTip = view.OutgoingJapanese ? "本地轻量模型仅支持英语语音输出，日语输出请切换云端合成" : null;
+            TestVoiceOutputButton.ToolTip = view.OutgoingJapanese && !cloud ? "本地轻量模型仅支持英语语音输出，日语输出请切换云端合成" :
+                !view.HasSupportedVoiceBackend ? "当前所选语音合成模型暂不支持，请切换为已支持的合成方式" :
+                cloud ? $"向{VoiceTtsBackends.Name(view.VoiceOutputBackend)}发送测试短句并播放，可能计费" : "在本机合成并播放";
+            FixedSpeedHint.Visibility = !view.HasSupportedVoiceBackendForMode || VoiceOutputSpeedSlider.IsEnabled ? Visibility.Collapsed : Visibility.Visible;
+            VoiceOutputSpeedSlider.Visibility = VoiceOutputSpeedSlider.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
+            VoiceOutputVoiceCombo.IsEnabled &= voicePreset == null;
+            VoiceOutputSpeedSlider.IsEnabled &= voicePreset == null;
             VoiceLabels();
+            RefreshVoiceDraft();
         }
         finally { changingVoice = false; }
     }
@@ -81,6 +103,9 @@ public partial class MainWindow
     {
         if (!ready || changingVoice || VoiceOutputBackendCombo.SelectedValue is not string backend ||
             !VoiceTtsBackends.Supported(backend)) return;
+        ResetVoiceClear();
+        if (VoiceCloudChanged) { SyncVoiceControls(); VoiceError("请先保存或撤销语音合成改动。"); return; }
+        VoiceCloudResult.Text = "";
         var next = settings with { VoiceOutputBackend = backend };
         if (!VoiceBusy && running == null && TrySave(next))
         {
@@ -93,66 +118,211 @@ public partial class MainWindow
         }
         SyncVoiceControls();
         RefreshVoiceDevices();
+        if (!settings.HasSupportedVoiceBackendForMode) PromptUnsupportedVoiceBackend();
+    }
+
+    void PromptUnsupportedVoiceBackend()
+    {
+        if (VoiceOutputCheck.UnsupportedBackendMessage(settings) is not { } msg) return;
+        Feedback.Text = msg;
+        Motion.Shake(Feedback);
+        if (ModelsPanel.Visibility == Visibility.Visible)
+        {
+            VoiceOutputGuideCard.Visibility = Visibility.Visible;
+            Motion.HighlightCard(VoiceOutputGuideCard);
+        }
     }
 
     void VoiceCloudModelChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!ready || changingVoice || settings.VoiceOutputBackend != VoiceTtsBackends.Bailian ||
+        if (!ready || changingVoice || VoiceProvider != VoiceTtsBackends.Bailian ||
             VoiceCloudModelCombo.SelectedValue is not string model ||
             !VoiceTtsCatalog.CloudModelChoices.Any(c => c.Id == model)) return;
+        ResetVoiceClear();
+        if (VoiceCloudChanged) { SyncVoiceControls(); VoiceError("请先保存或撤销语音合成改动。"); return; }
+        VoiceCloudResult.Text = "";
         try
         {
             if (!VoiceBusy && running == null)
                 models.SaveVoiceSynthesis(models.CurrentVoiceSynthesis.Workspace,
                     model, "", false);
         }
-        catch (HubException ex) { Feedback.Text = ex.Message; }
+        catch (HubException ex) { VoiceError(ex.Message); }
         RefreshModelStatusCache();
         SyncVoiceControls();
         ShowVoiceReport();
     }
 
+    System.Windows.Threading.DispatcherTimer? clearTimer;
+    Button? armedClear;
+
+    void CancelVoiceClear(object sender, RoutedEventArgs e) => ResetVoiceClear();
+
+    void ResetVoiceClear()
+    {
+        if (armedClear == null) return;
+        clearTimer?.Stop();
+        clearTimer = null;
+        armedClear = null;
+        ClearVoiceCloudButton.Content = "清除密钥";
+        ClearVoiceModelButton.Content = "清理模型";
+        CancelClearCloud.Visibility = CancelClearModel.Visibility = Visibility.Collapsed;
+    }
+
+    bool ConfirmVoiceClear(Button button)
+    {
+        bool confirmed = armedClear == button;
+        ResetVoiceClear();
+        if (confirmed) return true;
+        armedClear = button;
+        bool cloud = button == ClearVoiceCloudButton;
+        button.Content = cloud ? "确认清除？" : "确认清理？";
+        SetVisible(cloud ? CancelClearCloud : CancelClearModel, true, true);
+        if (Motion.Part(button, "Body") is { } body) Motion.PopIn(body);
+        clearTimer = new() { Interval = TimeSpan.FromSeconds(5) };
+        clearTimer.Tick += (_, _) => ResetVoiceClear();
+        clearTimer.Start();
+        return false;
+    }
+
     void ReplaceVoiceKey(object sender, RoutedEventArgs e)
     {
+        ResetVoiceClear();
+        replacingVoice = true;
+        RefreshVoiceDraft();
         VoiceCloudSaved.Visibility = ReplaceVoiceCloudButton.Visibility = Visibility.Collapsed;
         VoiceCloudKeyInput.Visibility = Visibility.Visible;
         VoiceCloudKeyInput.Focus();
     }
 
-    void SaveVoiceCloud(object sender, RoutedEventArgs e)
+    string? voicePreset;
+    bool replacingVoice;
+    string VoiceProvider => voicePreset ?? settings.VoiceOutputBackend;
+    Options VoiceView => voicePreset == null ? settings : settings with { VoiceOutputBackend = voicePreset };
+    string VoiceWorkspace => Providers.CleanBailianWorkspace(VoiceCloudWorkspace.Text);
+    bool HasVoiceInput
     {
-        if (VoiceBusy || running != null) return;
-        try
-        {
-            bool clear = sender == ClearVoiceCloudButton;
-            if(settings.VoiceOutputBackend==VoiceTtsBackends.Bailian){
-                if(sender==ImportBailianVoiceButton)models.ImportBailianVoiceSynthesis((string)ImportBailianVoiceButton.Tag);
-                else models.SaveVoiceSynthesis(clear?models.CurrentVoiceSynthesis.Workspace:VoiceCloudWorkspace.Text,
-                    settings.ActiveVoiceOutputModel,clear?"":VoiceCloudKeyInput.Password,clear);
-            }else if(VoiceTtsBackends.IsExternal(settings.VoiceOutputBackend)){
-                if(sender==ImportBailianVoiceButton)models.ImportExternalVoiceSynthesis(settings.VoiceOutputBackend,(string)ImportBailianVoiceButton.Tag);
-                else models.SaveExternalVoiceSynthesis(settings.VoiceOutputBackend,clear?"":VoiceCloudKeyInput.Password,clear);
-            }else return;
-            VoiceCloudWorkspace.Text = models.CurrentVoiceSynthesis.Workspace;
-            VoiceCloudKeyInput.Clear();
-            Feedback.Text = clear ? "语音合成密钥已清除。" : "语音合成配置已保存。";
-            RefreshModelStatusCache();
-            RefreshHomeReadiness();
-            ShowVoiceReport();
-        }
-        catch (HubException ex) { Feedback.Text = ex.Message; }
+        get { using var password = VoiceCloudKeyInput.SecurePassword; return password.Length != 0; }
+    }
+    bool VoiceCredentialEdited => replacingVoice || HasVoiceInput ||
+        VoiceProvider == VoiceTtsBackends.Bailian && VoiceWorkspace != models.CurrentVoiceSynthesis.Workspace;
+    internal bool VoiceCloudChanged => voicePreset != null || VoiceCredentialEdited;
+
+    internal Action<string>? OpenVoiceUrl { get; set; }
+    void GetVoiceKey(object sender, RoutedEventArgs e)
+    {
+        try { ModelCard.OpenKeyPage(VoiceProvider, OpenVoiceUrl); }
+        catch { VoiceError("无法打开浏览器，请前往厂商官方控制台获取密钥。"); }
     }
 
-    TtsModelStore? LocalStore => VoiceModelStore ?? (externalAudio ? null : TtsModelStore.Default);
+    void VoiceDraftEdited(object sender, RoutedEventArgs e)
+    {
+        if (!ready || changingVoice) return;
+        ResetVoiceClear();
+        VoiceCloudResult.Text = "";
+        if (VoiceCloudChanged) RefreshVoiceDraft();
+        else ShowVoiceReport();
+    }
+
+    void RefreshVoiceDraft()
+    {
+        bool dirty = VoiceCloudChanged;
+        SetVisible(VoiceCloudDirty, dirty, true);
+        CancelVoiceCloudButton.Visibility = dirty ? Visibility.Visible : Visibility.Collapsed;
+        SaveVoiceCloudButton.IsEnabled = dirty && !VoiceBusy;
+        VoiceCloudActions.Visibility = VoiceProvider == VoiceTtsBackends.Local ? Visibility.Collapsed : Visibility.Visible;
+        bool stored = voicePreset == null && ttsCloudConfigured && !VoiceCredentialEdited;
+        VoiceCloudSaved.Visibility = ReplaceVoiceCloudButton.Visibility = stored ? Visibility.Visible : Visibility.Collapsed;
+        VoiceCloudKeyInput.Visibility = stored ? Visibility.Collapsed : Visibility.Visible;
+        ClearVoiceCloudButton.Visibility = stored ? Visibility.Visible : Visibility.Collapsed;
+        if (dirty)
+        {
+            ImportBailianVoiceButton.Visibility = Visibility.Collapsed;
+            if (voicePreview == null) TestVoiceOutputButton.IsEnabled = false;
+        }
+    }
+
+    void VoiceError(string message)
+    {
+        VoiceCloudResult.SetResourceReference(ForegroundProperty, "ErrorInk");
+        VoiceCloudResult.Text = message;
+    }
+
+    void CancelVoiceCloud(object sender, RoutedEventArgs e) => ResetVoiceDraft();
+
+    void ResetVoiceDraft()
+    {
+        ResetVoiceClear();
+        voicePreset = null;
+        replacingVoice = false;
+        VoiceCloudWorkspace.Text = models.CurrentVoiceSynthesis.Workspace;
+        VoiceCloudKeyInput.Clear();
+        VoiceCloudResult.Text = "";
+        SyncVoiceControls();
+        ShowVoiceReport();
+    }
+
+    bool ValidateVoiceDraft()
+    {
+        try
+        {
+            var key = Providers.CleanKeyInput(VoiceCloudKeyInput.Password);
+            if (replacingVoice || HasVoiceInput) Providers.ValidateKey(key);
+            models.ValidateVoiceDraft(VoiceProvider, VoiceWorkspace, key);
+            return true;
+        }
+        catch (Exception ex) { VoiceError(ModelClient.Explain(ex)); return false; }
+    }
+
+    void SaveVoiceCloud(object sender, RoutedEventArgs e) => TrySaveVoiceCloud(sender);
+
+    bool TrySaveVoiceCloud(object sender)
+    {
+        if (VoiceBusy || running != null) return false;
+        bool clear = sender == ClearVoiceCloudButton;
+        bool import = sender == ImportBailianVoiceButton;
+        if ((clear || import) && VoiceCloudChanged) return false;
+        if (clear && !ConfirmVoiceClear(ClearVoiceCloudButton)) return false;
+        if (!clear && !import && !ValidateVoiceDraft()) return false;
+        ResetVoiceClear();
+        try
+        {
+            var key = clear ? "" : Providers.CleanKeyInput(VoiceCloudKeyInput.Password);
+            if (VoiceProvider == VoiceTtsBackends.Bailian)
+            {
+                if (import) models.ImportBailianVoiceSynthesis((string)ImportBailianVoiceButton.Tag);
+                else models.SaveVoiceSynthesis(clear ? models.CurrentVoiceSynthesis.Workspace : VoiceWorkspace,
+                    VoiceView.ActiveVoiceOutputModel, key, clear, activate: true);
+            }
+            else if (VoiceTtsBackends.IsExternal(VoiceProvider))
+            {
+                if (import) models.ImportExternalVoiceSynthesis(VoiceProvider, (string)ImportBailianVoiceButton.Tag);
+                else models.SaveExternalVoiceSynthesis(VoiceProvider, key, clear, activate: true);
+            }
+            else return false;
+            RefreshModelStatusCache();
+            ResetVoiceDraft();
+            string message = clear ? "语音合成密钥已清除。" : "语音合成配置已保存。";
+            VoiceCloudResult.SetResourceReference(ForegroundProperty, "SuccessInk");
+            VoiceCloudResult.Text = message;
+            Confirm(message);
+            confirmation!.Tick += (_, _) => { if (VoiceCloudResult.Text == message) VoiceCloudResult.Text = ""; };
+            return true;
+        }
+        catch (Exception ex) { VoiceError(ModelClient.Explain(ex)); return false; }
+    }
+
+    TtsModelStore? LocalStore => VoiceModelStore ?? (syntheticSar ? null : TtsModelStore.Default);
 
     void ClearVoiceModel(object sender, RoutedEventArgs e)
     {
         if (VoiceBusy || running != null || settings.UsesCloudVoiceOutput) return;
         try
         {
+            if (!ConfirmVoiceClear(ClearVoiceModelButton)) return;
             localVoiceModel.Reset();
             LocalStore?.ClearUserModels();
-            Feedback.Text = "已清理用户目录的轻量语音包。";
+            Confirm("已清理用户目录的轻量语音包。");
         }
         catch (Exception) { Feedback.Text = "清理失败，请检查目录权限和文件占用。"; }
         RefreshVoiceDevices();
@@ -160,40 +330,53 @@ public partial class MainWindow
 
     void VoiceLabels()
     {
-        VoiceOutputSpeedText.Text = settings.UsesCloudVoiceOutput&&!VoiceTtsCatalog.SupportsCloudSpeed(settings.ActiveVoiceOutputModel) ? "自然语速" : FormattableString.Invariant($"{settings.VoiceOutputSpeedPercent / 100d:F2}x");
+        var view = VoiceView;
+        VoiceOutputSpeedText.Text = view.UsesCloudVoiceOutput&&!VoiceTtsCatalog.SupportsCloudSpeed(view.ActiveVoiceOutputModel) ? "自然语速" : FormattableString.Invariant($"{view.VoiceOutputSpeedPercent / 100d:F2}x");
         VoiceOutputVolumeText.Text = $"{settings.VoiceOutputVolume}%";
-        VoiceOutputMonitorVolumeText.Text = $"{settings.VoiceOutputMonitorVolume}%";
-        VoiceOutputMonitorVolumeSlider.IsEnabled = !externalAudio||settings.VoiceOutputMonitor;
-        if(!externalAudio)
-        {
-            var selection=Applied(settings);
-            VoiceDeviceLabel.Text="播报到";
-            LocalVolumeLabel.Text="本机音量";GameVolumeLabel.Text="游戏音量";
-            LocalVolumeLabel.Visibility=LocalVolumePanel.Visibility=selection.WantsLocal?Visibility.Visible:Visibility.Collapsed;
-            GameVolumeLabel.Visibility=GameVolumePanel.Visibility=selection.WantsGame?Visibility.Visible:Visibility.Collapsed;
-            VoiceOutputMonitorVolumeText.Text=$"{VoiceOutputMonitorVolumeSlider.Value:F0}%";
-            VoiceDestinationSummary.Content=DestinationLabel(selection);
-        }
+        var selection=Applied(settings);
+        VoiceDeviceLabel.Text="播报到";
+        LocalVolumeLabel.Text="本机音量";GameVolumeLabel.Text="游戏音量";
+        LocalVolumeLabel.Visibility=LocalVolumePanel.Visibility=selection.WantsLocal?Visibility.Visible:Visibility.Collapsed;
+        GameVolumeLabel.Visibility=GameVolumePanel.Visibility=selection.WantsGame?Visibility.Visible:Visibility.Collapsed;
+        VoiceOutputMonitorVolumeText.Text=$"{VoiceOutputMonitorVolumeSlider.Value:F0}%";
+        VoiceDestinationSummary.Content=DestinationLabel(selection);
+    }
+
+    readonly System.Windows.Threading.DispatcherTimer playbackDelay = new() { Interval = TimeSpan.FromMilliseconds(300) };
+    VoicePlaybackParams PlaybackSnapshot(Options o) => new(o.VoiceOutputSpeedPercent, o.VoiceOutputVolume,
+        Applied(o).LocalVolume);
+
+    void FlushPlayback()
+    {
+        if (!playbackDelay.IsEnabled) return;
+        playbackDelay.Stop();
+        Persist();
     }
 
     void VoiceSettingsChanged(object sender, RoutedEventArgs e)
     {
-        if (!ready || refreshing || changingVoice) return;
-        if (externalAudio && VoiceOutputDeviceCombo.SelectedItem is VoiceOutputChoice device) settings.VoiceOutputDevice = device.Id;
+        if (!ready || refreshing || changingVoice || voicePreset != null) return;
+        if (sender == VoiceOutputSpeedSlider || sender == VoiceOutputVolumeSlider || sender == VoiceOutputMonitorVolumeSlider)
+        {
+            if (sender == VoiceOutputSpeedSlider && VoiceOutputSpeedSlider.IsEnabled)
+                settings.VoiceOutputSpeedPercent = (int)VoiceOutputSpeedSlider.Value;
+            if (sender == VoiceOutputVolumeSlider) settings.VoiceOutputVolume = (int)VoiceOutputVolumeSlider.Value;
+            if (sender == VoiceOutputMonitorVolumeSlider)
+            {
+                settings.LocalSpeechVolume = (int)VoiceOutputMonitorVolumeSlider.Value;
+            }
+            if (live != null) live.Playback = PlaybackSnapshot(settings);
+            VoiceLabels();
+            playbackDelay.Stop();
+            playbackDelay.Start();
+            return;
+        }
+        if (running != null) return;
         if (VoiceOutputVoiceCombo.SelectedItem is VoicePreset voice)
         {
             settings.SetVoiceOutputPreset(voice.Id);
         }
 
-        if(sender==VoiceOutputSpeedSlider&&VoiceOutputSpeedSlider.IsEnabled)
-            settings.VoiceOutputSpeedPercent = (int)VoiceOutputSpeedSlider.Value;
-        settings.VoiceOutputVolume = (int)VoiceOutputVolumeSlider.Value;
-        if(externalAudio)
-        {
-            settings.VoiceOutputMonitor = VoiceOutputMonitorToggle.IsChecked == true;
-            settings.VoiceOutputMonitorVolume = (int)VoiceOutputMonitorVolumeSlider.Value;
-        }
-        else settings.LocalSpeechVolume=(int)VoiceOutputMonitorVolumeSlider.Value;
 
         VoiceLabels();
         RefreshAudioOptions();
@@ -214,7 +397,9 @@ public partial class MainWindow
                 voiceModel = InspectModel(false);
             }
             if (!enabled) localVoiceModel.Reset();
-            Feedback.Text = enabled ? "请在翻译设置中检查语音包和输出设备。" : "";
+            if (enabled && !settings.HasSupportedVoiceBackendForMode) PromptUnsupportedVoiceBackend();
+            else if (enabled) Confirm($"已开启{settings.VoiceOutputLabel}，可在「模型配置 → {settings.VoiceOutputLabel}」检查配置与试听。");
+            else Feedback.Text = "";
         }
         ConfigureCaptionKeys();
         RefreshCaptionHints();
@@ -225,12 +410,13 @@ public partial class MainWindow
     {
         string dict = DictationKeyLabel;
         string voice = TalkKey.Choices.First(k => k.Code == settings.EffectiveVoiceOutputKey).ShortLabel;
+        string lang = settings.TargetLanguageLabel;
         return settings.EffectiveVoiceOutputKey == settings.DictationKey
-            ? $"按住 {dict} · 松开语音播报并复制英文" : $"按住 {dict} 仅复制\n按住 {voice} 语音播报英文";
+            ? $"按住 {dict} · 松开语音播报并复制{lang}" : $"按住 {dict} 仅复制\n按住 {voice} 语音播报{lang}";
     }
     List<VoiceOutputChoice> OutputDevices()
     {
-        try { return ListVoiceOutputDevices?.Invoke() ?? (externalAudio ? [] : syntheticSar?listPlaybackDevices().Select(x=>new VoiceOutputChoice(x.Id,x.Label,x.Adapter,false)).ToList():AudioChoice.VoiceOutputDevices()); }
+        try { return ListVoiceOutputDevices?.Invoke() ?? (syntheticSar?listPlaybackDevices().Select(x=>new VoiceOutputChoice(x.Id,x.Label,x.Adapter,false,x.IsDefault)).ToList():AudioChoice.VoiceOutputDevices()); }
         catch (Exception ex) { appLog.Error("tts.devices_failed", ex); return []; }
     }
 
@@ -240,29 +426,12 @@ public partial class MainWindow
     void ShowVoiceDevices(List<VoiceOutputChoice> devices)
     {
         voiceDevices = devices;
-        bool wasRefreshing = refreshing;
-        refreshing = true;
-        try
-        {
-            var choices = devices.ToList();
-            if(!externalAudio){VoiceLabels();return;}
-            string target=settings.VoiceOutputDevice;
-            var selected = choices.FirstOrDefault(d => d.Id == target);
-            if (selected == null)
-            {
-                selected = new(target, string.IsNullOrEmpty(target)
-                    ? "请选择语音输出设备" : "上次选择的设备已断开，请重新选择", "", false);
-                choices.Insert(0, selected);
-            }
-            VoiceOutputDeviceCombo.ItemsSource = choices;
-            VoiceOutputDeviceCombo.SelectedItem = selected;
-        }
-        finally { refreshing = wasRefreshing; }
+        VoiceLabels();
     }
 
     void RefreshVoiceDevices()
     {
-        if (settings.JapanMode || VoiceBusy) return;
+        if (VoiceBusy) return;
         ShowVoiceDevices(OutputDevices());
         voiceModel = InspectModel(false);
         ShowVoiceReport();
@@ -270,24 +439,16 @@ public partial class MainWindow
 
     VoiceOutputReport ShowVoiceReport()
     {
-        var adapter = (Device.SelectedItem as AudioChoice)?.Adapter ?? "";
         bool cloud = settings.UsesCloudVoiceOutput;
         bool configured = cloud && ttsCloudConfigured;
         RefreshHomeReadiness();
-        var report = externalAudio ?
-            InspectVoiceOutput?.Invoke(settings, voiceModel, voiceDevices, adapter) ?? VoiceOutputCheck.Evaluate(settings, voiceModel, voiceDevices, adapter, configured) :
-            EvaluateSarVoice(settings,voiceModel,voiceDevices,configured);
-        VoiceOutputBackendCombo.IsEnabled = VoiceCloudConfigPanel.IsEnabled = !VoiceBusy;
+        var report = EvaluateSarVoice(settings,voiceModel,voiceDevices,configured);
+        VoiceOutputBackendCombo.IsEnabled = VoiceCloudConfigPanel.IsEnabled = running == null && !VoiceBusy;
         ClearVoiceModelButton.Visibility = !cloud && LocalStore?.HasUserFiles() == true ? Visibility.Visible : Visibility.Collapsed;
-        ClearVoiceModelButton.IsEnabled = !VoiceBusy;
-        ClearVoiceCloudButton.Visibility = configured ? Visibility.Visible : Visibility.Collapsed;
-        if (!configured || VoiceCloudKeyInput.Password.Length == 0 && !VoiceCloudKeyInput.IsKeyboardFocused)
-        {
-            VoiceCloudSaved.Visibility = ReplaceVoiceCloudButton.Visibility = configured ? Visibility.Visible : Visibility.Collapsed;
-            VoiceCloudKeyInput.Visibility = configured ? Visibility.Collapsed : Visibility.Visible;
-        }
+        ClearVoiceModelButton.IsEnabled = running == null && !VoiceBusy;
+        RefreshVoiceDraft();
         ImportBailianVoiceButton.Visibility = Visibility.Collapsed;
-        if(cloud&&settings.HasSupportedVoiceBackend&&!configured){
+        if(!VoiceCloudChanged&&cloud&&settings.HasSupportedVoiceBackend&&!configured){
             string? label=settings.VoiceOutputBackend==VoiceTtsBackends.Bailian
                 ?models.FindImportableBailianSource()?.SourceLabel:models.FindImportableExternalVoiceSource(settings.VoiceOutputBackend);
             if(label!=null){
@@ -295,7 +456,7 @@ public partial class MainWindow
                 ImportBailianVoiceButton.Tag=label;ImportBailianVoiceButton.Visibility=Visibility.Visible;
             }
         }
-        VoiceOutputStatusBadge.Text = !settings.HasSupportedVoiceBackend ? "合成方式暂不支持" : cloud ? (configured ? "云端已配置" : "未配置密钥") : voiceModel.Status switch
+        VoiceOutputStatusBadge.Text = voicePreset != null ? "方案待保存" : !settings.HasSupportedVoiceBackend ? "合成方式暂不支持" : settings.OutgoingJapanese && !cloud ? "仅英语输出可用" : cloud ? (configured ? "云端已配置" : "未配置密钥") : voiceModel.Status switch
         {
             TtsModelStatus.Ready => "轻量包已安装",
             TtsModelStatus.Corrupted => "需重新下载",
@@ -309,15 +470,14 @@ public partial class MainWindow
         {
             VoiceOutputState.ModelMissing or VoiceOutputState.ModelCorrupted => report.Guide +
                 @" 离线时将完整语音包放入程序目录的 models\tts\kitten-en-v1\，或 %LocalAppData%\Wayu\models\tts\kitten-en-v1\。",
-            VoiceOutputState.Ok when !externalAudio => "",
-            VoiceOutputState.Ok or VoiceOutputState.LoopbackWithTeamInput => report.Guide +
-                " 请在语音设备中一键配置并在游戏内手动选择瓦语麦克风；试听只走已选实体耳机，本机播报不会自动开麦。",
+            VoiceOutputState.Ok => "",
             _ => report.Guide
         };
-        TestVoiceOutputButton.IsEnabled = voicePreview != null || (externalAudio?report.Passed:CachedVoiceModelReady()) && voiceModelDownloading == null;
-        DownloadVoiceModelButton.IsEnabled = voicePreview == null;
-        GamePttHint.Text = GameKeyWarning();
-        if(!externalAudio)VoiceOutputGuideCard.Visibility=report.Passed?Visibility.Collapsed:Visibility.Visible;
+        TestVoiceOutputButton.IsEnabled = voicePreview != null || running == null && !VoiceCloudChanged &&
+            (CachedVoiceModelReady() || !settings.HasSupportedVoiceBackendForMode) && voiceModelDownloading == null;
+        RefreshVoiceDownload();
+        GamePttHint.Text = GamePttButton.Visibility == Visibility.Visible ? GameKeyWarning() : "";
+        VoiceOutputGuideCard.Visibility=report.Passed?Visibility.Collapsed:Visibility.Visible;
         return report;
     }
 
@@ -331,25 +491,25 @@ public partial class MainWindow
         return ShowVoiceReport();
     }
 
-    bool PreviewModelReady()=>settings.HasSupportedVoiceBackend&&
+    bool PreviewModelReady()=>settings.HasSupportedVoiceBackendForMode&&
         (settings.UsesCloudVoiceOutput?models.VoiceSynthesisConfigured():voiceModel.Status==TtsModelStatus.Ready);
 
-    string? ChoosePreviewOutput()
+    void RefreshVoiceDownload() =>
+        DownloadVoiceModelButton.IsEnabled = running == null && voicePreview == null && downloading == null && languageDownloading == null;
+
+    internal async Task<string?> ChoosePreviewOutputAsync(CancellationToken ct)
     {
-        var choices=voiceDevices.Where(d=>!d.Virtual&&!VoiceOutputCheck.IsVirtualAudioAdapter(d.Adapter)&&
-            !d.Muted&&d.Volume>=TeamListenCheck.MinVolume).ToArray();
-        var selected=choices.FirstOrDefault(d=>d.Id==Applied(settings).LocalOutput);
-        if(selected!=null)return selected.Id;
-        if(choices.Length==0)return null;
-        var dialog=new Window{Owner=this,Title="选择试听设备",Width=420,SizeToContent=SizeToContent.Height,
-            WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false,ResizeMode=ResizeMode.NoResize};
-        var panel=new StackPanel{Margin=new Thickness(16)};
-        var picker=new ComboBox{ItemsSource=choices,DisplayMemberPath="Label",Margin=new Thickness(0,0,0,12)};
-        var button=new Button{Content="试听",IsDefault=true,HorizontalAlignment=HorizontalAlignment.Right,IsEnabled=false};
-        picker.SelectionChanged+=(_,_)=>button.IsEnabled=picker.SelectedItem!=null;
-        button.Click+=(_,_)=>dialog.DialogResult=true;
-        panel.Children.Add(picker);panel.Children.Add(button);dialog.Content=panel;
-        return dialog.ShowDialog()==true?(picker.SelectedItem as VoiceOutputChoice)?.Id:null;
+        var choices = voiceDevices.Where(d => !d.Virtual && !VoiceOutputCheck.IsVirtualAudioAdapter(d.Adapter) &&
+            !d.Muted && d.Volume >= TeamListenCheck.MinVolume).ToArray();
+        if (choices.Length == 0 || ct.IsCancellationRequested) return null;
+        bool local = !string.IsNullOrEmpty(settings.LocalSpeechOutput);
+        var preferred = local ? settings.LocalSpeechOutput : settings.TeamListenOutput;
+        if (choices.FirstOrDefault(d => d.Id == preferred) is { } selected) return selected.Id;
+        if (!local && choices.Length == 1) return choices[0].Id;
+        var answer = await PickChoiceDialogAsync(new ChoicePrompt<VoiceOutputChoice>("选择试听设备",
+            local ? "原试听设备不可用，请确认本次播放设备。" : "请选择本次播放设备。", choices,
+            choices.FirstOrDefault(d => d.IsDefault) ?? choices[0]), ct);
+        return answer != null && choices.Contains(answer) ? answer.Id : null;
     }
 
     ISpeechSynthesizer OpenVoiceModel()
@@ -363,9 +523,14 @@ public partial class MainWindow
     async void TestVoiceOutput(object sender, RoutedEventArgs e)
     {
         if (voicePreview != null) { voicePreview.Cancel(); return; }
-        if (settings.JapanMode || running != null || downloading != null || voiceModelDownloading != null) return;
+        if (VoiceCloudChanged || running != null || downloading != null || voiceModelDownloading != null) return;
+        if (!settings.HasSupportedVoiceBackendForMode)
+        {
+            PromptUnsupportedVoiceBackend();
+            return;
+        }
         using var source = CancellationTokenSource.CreateLinkedTokenSource(updateLifetime.Token);
-        voicePreview = source;
+        voicePreview = source; RefreshLanguageControls();
         var ct = source.Token;
         TestVoiceOutputButton.Content = "停止";
         DownloadVoiceModelButton.IsEnabled = false;
@@ -373,45 +538,36 @@ public partial class MainWindow
         try
         {
             var report = await CheckVoiceOutputAsync(ct);
-            if (externalAudio?!report.Passed:!PreviewModelReady()) { Feedback.Text = report.Summary; return; }
+            if (!PreviewModelReady()) { Feedback.Text = report.Summary; return; }
             var o = settings with { };
-            if(!externalAudio)
-            {
-                var physical=ChoosePreviewOutput();
-                if(string.IsNullOrEmpty(physical)||!voiceDevices.Any(x=>!x.Virtual&&x.Id==physical))
-                {Feedback.Text="请选择已核实的实体耳机后试听。";return;}
-                o.VoiceOutputDevice=physical;
-
-                o.VoiceOutputMonitor=false;
-                o.GameVoiceKey=0;
-            }
+            var physical=await ChoosePreviewOutputAsync(ct);
+            ct.ThrowIfCancellationRequested();
+            if(string.IsNullOrEmpty(physical)||!voiceDevices.Any(x=>!x.Virtual&&x.Id==physical))
+            {Feedback.Text="请选择已核实的实体耳机后试听。";return;}
             Feedback.Text = "正在合成试听语音…";
             var player = VoicePlayer ?? VoiceOutputPlayer.Windows;
-            float previewGain=(externalAudio?o.VoiceOutputVolume:Applied(settings).LocalVolume)/100f;
+            float previewGain=Applied(settings).LocalVolume/100f;
             await Task.Run(async () =>
             {
-                var key = VoiceSynthesisCache.KeyFor(o, TtsTextNormalizer.Normalize("Two mid, one B"));
+                var key = VoiceSynthesisCache.KeyFor(o, TtsTextNormalizer.Normalize(VoiceTtsCatalog.SampleText(o.OutgoingJapanese), o.OutgoingJapanese));
                 if (!voiceCache.TryGet(key, out var audio))
                 {
                     using var tts = OpenVoiceModel();
-                    if(externalAudio&&StreamingVoicePlayback.CanUse(StreamingVoice,key,tts,player))
+                    if(StreamingVoicePlayback.CanUse(StreamingVoice,key,tts,player))
                     {
-                        var request=new VoicePlaybackRequest(default,o.VoiceOutputDevice,o.VoiceOutputVolume/100f,
-                            o.VoiceOutputMonitor?AudioChoice.ResolveMonitorDevice(o.TeamListenOutput,voiceDevices)?.Id:null,
-                            o.VoiceOutputMonitorVolume/100f){RenderCompat=()=>appLog.Debug("tts.render_compat","enabled=True")};
+                        var request=new VoicePlaybackRequest(default,physical,previewGain,null,0){RenderCompat=()=>appLog.Debug("tts.render_compat","enabled=True")};
                         await StreamingVoicePlayback.PlayAsync((IStreamingSpeechSynthesizer)tts,(IStreamingVoiceOutputPlayer)player,
                             request,key,voiceCache,null,0,null,ct,m=>appLog.Info("tts.stream",m.Fields));
                         return;
                     }
-                    audio = await tts.SynthesizeAsync(key.NormalizedText, new(key.VoiceId, key.SpeedPercent), ct);
+                    audio = await tts.SynthesizeAsync(key.NormalizedText, new(key.VoiceId, key.SpeedPercent, key.Japan), ct);
                     ct.ThrowIfCancellationRequested();
                     if (audio.IsEmpty) throw new InvalidOperationException();
                     voiceCache.Put(key, audio);
                 }
-                await player.PlayAsync(new(audio, o.VoiceOutputDevice, previewGain,
-                    o.VoiceOutputMonitor ? AudioChoice.ResolveMonitorDevice(o.TeamListenOutput, voiceDevices)?.Id : null, o.VoiceOutputMonitorVolume / 100f){RenderCompat=()=>appLog.Debug("tts.render_compat","enabled=True")}, ct);
+                await player.PlayAsync(new(audio, physical, previewGain, null, 0){RenderCompat=()=>appLog.Debug("tts.render_compat","enabled=True")}, ct);
             }, ct);
-            Feedback.Text = "试听完成。";
+            Confirm("试听完成。");
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { Feedback.Text = "已停止试听。"; }
         catch (Exception ex)
@@ -423,7 +579,7 @@ public partial class MainWindow
         }
         finally
         {
-            voicePreview = null;
+            voicePreview = null; RefreshLanguageControls();
             TestVoiceOutputButton.Content = "试听";
             RefreshUpdateActions();
             ShowVoiceReport();
@@ -440,10 +596,15 @@ public partial class MainWindow
 
     async Task RunVoiceDownloadAsync()
     {
-        if (closing || settings.JapanMode || running != null || voicePreview != null ||
+        if (closing || running != null || voicePreview != null ||
             downloading != null || languageDownloading != null) return;
+        if (settings.OutgoingJapanese)
+        {
+            PromptUnsupportedVoiceBackend();
+            return;
+        }
         using var source = CancellationTokenSource.CreateLinkedTokenSource(updateLifetime.Token);
-        voiceModelDownloading = source;
+        voiceModelDownloading = source; RefreshLanguageControls();
         localVoiceModel.Reset();
         ShowVoiceReport();
         long start = Environment.TickCount64;
@@ -455,7 +616,7 @@ public partial class MainWindow
             VoiceModelProgressText.Text = $"{percent}%";
         }
         Progress(0);
-        VoiceModelDownloadPanel.Visibility = Visibility.Visible;
+        SetVisible(VoiceModelDownloadPanel, true);
         TestVoiceOutputButton.IsEnabled = false;
         DownloadVoiceModelButton.Content = "取消下载";
         RefreshUpdateActions();
@@ -468,7 +629,7 @@ public partial class MainWindow
             voiceModel = await Task.Run(() => InspectModel(true), source.Token);
             if (voiceModel.Status != TtsModelStatus.Ready) throw new InvalidOperationException();
             appLog.Info("tts.download_ok", Fields());
-            Feedback.Text = "语音包已安装并通过校验。";
+            Confirm("语音包已安装并通过校验。");
         }
         catch (OperationCanceledException) when (source.IsCancellationRequested)
         {
@@ -482,7 +643,7 @@ public partial class MainWindow
         }
         finally
         {
-            voiceModelDownloading = null;
+            voiceModelDownloading = null; RefreshLanguageControls();
             VoiceModelDownloadPanel.Visibility = Visibility.Collapsed;
             DownloadVoiceModelButton.Content = "下载轻量语音包";
             RefreshUpdateActions();

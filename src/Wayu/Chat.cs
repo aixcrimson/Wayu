@@ -221,7 +221,7 @@ public static class Language
         foreign = total = 0;
         reason = "no_words";
         string text = body.Normalize(NormalizationForm.FormKC).Trim();
-        bool japan = plan?.Japan == true;
+        bool japan = plan?.IncomingJapanese == true;
         if (text.Length == 0 || source != Source.Chat && IsNonSpeech(text, japan)) return ActionKind.Ignore;
         if (source == Source.Dictation) return Classify(text, source, out reason);
 
@@ -266,7 +266,7 @@ public static class Language
                     count++;
                 }
                 total += count;
-                if (japan && (kana || plan!.Terms.JapaneseCall(text[start..i]))) foreign += count;
+                if (japan && (kana || plan!.IncomingTerms.JapaneseCall(text[start..i]))) foreign += count;
             }
             else total++;
         }

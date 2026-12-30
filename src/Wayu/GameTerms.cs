@@ -16,6 +16,8 @@ internal sealed partial class TermBook
     static string[] Aliases(string[] row, int column) =>
         row[column + 1].Split('、', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
 
+    internal static string StandardTarget(string[] row, int target) => row[target].Trim();
+
     internal static string PreferredTarget(string[] row, int target) =>
         Aliases(row, target).FirstOrDefault() ?? row[target].Trim();
 
@@ -28,7 +30,7 @@ internal sealed partial class TermBook
         Spaces().Replace(text.Normalize(NormalizationForm.FormKC).Replace('’', '\'').Trim().ToLowerInvariant(), " ");
 
     sealed record Entry(int Row, string Key, string Source, string Target, bool Spaced = false);
-    readonly Dictionary<char, Entry[]> incoming, outgoing;
+    readonly Dictionary<char, Entry[]> incoming, outgoing, outgoingSpoken;
     readonly HashSet<string> japanese = new(StringComparer.Ordinal);
 
     internal TermEntry[] IncomingEntries { get; } = [];
@@ -40,6 +42,7 @@ internal sealed partial class TermBook
     internal TermBook(string[][] rows, bool japan)
     {
         incoming = Index(rows, japan ? [5, 3] : [3], 1, out var names);
+        outgoingSpoken = Index(rows, [1], japan ? 5 : 3, out _, standardTarget: true);
         outgoing = Index(rows, [1], japan ? 5 : 3, out _);
         if (!japan)
         {
@@ -59,12 +62,12 @@ internal sealed partial class TermBook
 
     internal bool JapaneseCall(string text) => japanese.Contains(Normalize(text));
 
-    static Dictionary<char, Entry[]> Index(string[][] rows, int[] columns, int target, out Dictionary<string, Entry?> unique)
+    static Dictionary<char, Entry[]> Index(string[][] rows, int[] columns, int target, out Dictionary<string, Entry?> unique, bool standardTarget = false)
     {
         unique = new Dictionary<string, Entry?>(StringComparer.Ordinal);
         for (int i = 0; i < rows.Length; i++)
         {
-            string to = PreferredTarget(rows[i], target);
+            string to = standardTarget ? StandardTarget(rows[i], target) : PreferredTarget(rows[i], target);
             if (to.Length == 0) continue;
             foreach (var col in columns)
             foreach (var name in Names(rows[i], col))
@@ -105,15 +108,15 @@ internal sealed partial class TermBook
         }
     }
 
-    internal IReadOnlyList<(string Source, string Target)> Match(string raw, bool outgoing, bool allowSpaced = true) =>
-        Scan(raw, outgoing, false, allowSpaced).Hits;
+    internal IReadOnlyList<(string Source, string Target)> Match(string raw, bool outgoing, bool allowSpaced = true, bool spoken = false) =>
+        Scan(raw, outgoing, false, allowSpaced, spoken).Hits;
 
-    internal TermAnalysis Analyze(string raw, bool outgoing) => Scan(raw, outgoing, true);
+    internal TermAnalysis Analyze(string raw, bool outgoing, bool spoken = false) => Scan(raw, outgoing, true, spoken: spoken);
 
-    TermAnalysis Scan(string raw, bool outgoing, bool spans, bool allowSpaced = true)
+    TermAnalysis Scan(string raw, bool outgoing, bool spans, bool allowSpaced = true, bool spoken = false)
     {
         string text = Normalize(raw);
-        var index = outgoing ? this.outgoing : incoming;
+        var index = outgoing ? (spoken ? outgoingSpoken : this.outgoing) : incoming;
         var candidates = new List<(int Start, Entry Entry)>();
         for (int i = 0; i < text.Length; i++)
         {

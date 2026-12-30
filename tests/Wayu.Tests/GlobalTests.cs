@@ -24,7 +24,8 @@ public class GlobalTests
         Assert.Empty(options.TeamInput);
         Assert.Empty(options.Microphone);
         Assert.Equal(new Region(54, 1063, 556, 310), options.ChatArea(2560, 1440));
-        Assert.False((options with { JapanMode = true }).ReadsChat);
+        Assert.True((options with { JapanMode = true }).ReadsChat);
+        Assert.False((options with { JapanMode = true, TextEnabled = false }).ReadsChat);
     }
 
     [Fact]

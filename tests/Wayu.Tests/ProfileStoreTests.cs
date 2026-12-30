@@ -55,7 +55,7 @@ public sealed class ProfileStoreTests : IDisposable
         {
             Services = services, SavedModels = new() { ["mt:deepseek"] = translation },
             Font = 21, PauseKey = 118, Chat = new(10, 20, 320, 160), ChatDisplay = "display-test",
-            JapanMode = !japan, TextEnabled = false, TeamVoiceEnabled = true, DictationEnabled = false,
+            JapanMode = !japan, IncomingJapanese = true, TextEnabled = false, TeamVoiceEnabled = true, DictationEnabled = false,
             ChatNickname = "test-name", TeamInput = "test-cable", Microphone = "test-mic"
         };
         var settings = JsonSerializer.SerializeToNode(old)!.AsObject();
@@ -89,7 +89,7 @@ public sealed class ProfileStoreTests : IDisposable
         store.Save(current with { JapanMode = !japan, TextEnabled = true });
         var reopened = Store().Open();
         Assert.Equal(!japan, reopened.JapanMode);
-        Assert.Equal(japan, reopened.ReadsChat);
+        Assert.True(reopened.ReadsChat);
         Assert.Equal(services, reopened.Services);
         AssertNoLanguageOverrides(Read("settings.previous.json"));
         AssertNoLanguageOverrides(Read("settings.json"));
@@ -321,7 +321,8 @@ public sealed class ProfileStoreTests : IDisposable
             o.VoiceOutputMonitorVolume, o.GamePttKey));
         Store().Save(o);
         Assert.Equal(o, Store().Open());
-        Assert.False((o with { JapanMode = true }).CanVoiceOutput);
+        Assert.True((o with { JapanMode = true }).CanVoiceOutput);
+        Assert.False((o with { JapanMode = true, VoiceOutputBackend = VoiceTtsBackends.Local }).HasSupportedVoiceBackendForMode);
     }
 
     [Fact]

@@ -72,7 +72,8 @@ public partial class WindowsTests
     [Theory]
     [InlineData(false, true, true)]
     [InlineData(false, false, false)]
-    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, false)]
     public Task OverlayLeavesDisplayAffinityOff(bool japan, bool text, bool excludeFromDda) =>
         ui.RunAsync(app =>
         {

@@ -37,7 +37,7 @@ internal sealed class PauseShortcut(Func<int, int, int, bool> register, Action<i
         if (options.CanVoiceOutput && options.AutoGamePtt && Matches(options.GamePttKey)) return "与开麦键冲突";
         if (options.HistoryEnabled && Matches(options.HistoryKey)) return "与回看键冲突";
         if (Matches(options.LockKey)) return "与锁定键冲突";
-        if (isArea ? options.PauseKey != 0 && options.PauseKey == key : !options.JapanMode && options.AreaKey != 0 && options.AreaKey == key)
+        if (isArea ? options.PauseKey != 0 && options.PauseKey == key : options.AreaKey != 0 && options.AreaKey == key)
             return isArea ? "与启停键冲突" : "与框选键冲突";
         return "";
     }

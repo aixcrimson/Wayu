@@ -62,12 +62,6 @@ internal sealed class CaptureGpu : IDisposable
 
     internal bool IsDeviceRemoved => device.DeviceRemovedReason.Failure;
 
-    internal IDXGIDevice DxgiDevice()
-    {
-        ObjectDisposedException.ThrowIf(disposed, this);
-        return device.QueryInterface<IDXGIDevice>();
-    }
-
     internal unsafe SKBitmap Read(ID3D11Texture2D source, Region box)
     {
         ObjectDisposedException.ThrowIf(disposed, this);

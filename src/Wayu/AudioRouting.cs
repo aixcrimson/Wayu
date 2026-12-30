@@ -31,7 +31,7 @@ public sealed record AudioRouting
         (Mode is SarRouteMode.LocalOnly or SarRouteMode.SendOnly || SarWire.ValidDeviceId(PhysicalPlayback));
 
     internal bool Receive(bool japan) => Valid && Mode is SarRouteMode.ReceiveOnly or SarRouteMode.Both;
-    internal bool Send(bool japan) => !japan && Valid && Mode is SarRouteMode.SendOnly or SarRouteMode.Both;
+    internal bool Send(bool japan) => Valid && Mode is SarRouteMode.SendOnly or SarRouteMode.Both;
 
     // Mode is the persisted, previously granted preparation authority, not the
     // current dropdown choice or a claim that hardware is presently online.

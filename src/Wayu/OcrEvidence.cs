@@ -56,7 +56,7 @@ internal readonly record struct OcrRow(string Text, SKRectI? Bounds = null, Chat
     internal SpeakerOutline? Outline { get; init; }
     internal bool Segmented { get; init; }
 
-    // RapidOcrNet scores dictionary entries. The parser indexes UTF-16 in trimmed text.
+    // PP-OCRv6 CTC decoding yields one score per dictionary entry. The parser indexes UTF-16 in trimmed text.
     internal static OcrRow Decode(string[]? chars, float[]? scores)
     {
         if (chars is not { Length: > 0 } || scores is not { Length: > 0 } || !(scores.Average() >= .68f))

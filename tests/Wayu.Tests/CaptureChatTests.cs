@@ -199,7 +199,7 @@ public class CaptureChatTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(true, true)]
+    [InlineData(true, false)]
     [InlineData(false, false)]
     public void VoicePreparationSkipsDisabledChatAndDoesNotRecord(bool japan, bool text)
     {
@@ -215,6 +215,51 @@ public class CaptureChatTests(ITestOutputHelper output)
         Assert.NotNull(prepared.Voice);
         Assert.Null(prepared.Ocr);
         Assert.Null(prepared.Feed);
+    }
+
+    [Fact]
+    public async Task AreaPauseClosesFeedAndResumesWithoutRestartingAudio()
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var last = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var boxes = new List<Region>();
+        int audio = 0, closed = 0;
+        var session = new LiveSession(new() { TeamVoiceEnabled = true }, new(""), _ => Assert.Fail(),
+            _ => { }, Assert.Fail, stop.Token, PhraseFixtures.CloudOnlyPack)
+        {
+            CreateVoice = () => new(),
+            CreateOcr = () => new((_, _) => throw new InvalidOperationException()),
+            FindScreen = id => new CaptureScreen(id, 0, 0, 1920, 1080),
+            OpenCapture = (_, box) =>
+            {
+                boxes.Add(box);
+                var signal = boxes.Count switch { 1 => first, 2 => second, _ => last };
+                return new SyntheticCaptureFeed(() => { signal.TrySetResult(); return null; }, () => closed++);
+            },
+            RunAudio = (_, token) => { audio++; return Task.Delay(Timeout.Infinite, token); }
+        };
+        using var prepared = session.PrepareInputs();
+        var early = session.PauseChatCaptureAsync(stop.Token);
+        Assert.False(early.IsCompleted);
+        var run = session.RunAsync(prepared);
+        await early;
+        Assert.Equal(1, closed);
+        Assert.False(first.Task.IsCompleted);
+        session.ResumeChatCapture(null);
+        await second.Task.WaitAsync(stop.Token);
+        await session.PauseChatCaptureAsync(stop.Token);
+        Assert.Equal(2, closed);
+        var changed = new Region(100, 200, 500, 200);
+        session.ResumeChatCapture(new("second", 1920, 1080, changed));
+        await last.Task.WaitAsync(stop.Token);
+        Assert.Equal(boxes[0], boxes[1]);
+        Assert.Equal(changed, boxes[2]);
+        Assert.Equal(1, audio);
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+        Assert.Equal(3, closed);
     }
 
     [Theory]

@@ -13,7 +13,9 @@
                 <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
-            <DockPanel>
+            <StackPanel>
+              <TextBlock Name="Timings" Style="{StaticResource Note}" FontSize="12" Visibility="Collapsed" Margin="0,0,0,6"/>
+              <DockPanel>
                 <Button DockPanel.Dock="Right" Tag="&#xE8B7;" Content="打开目录" Click="OpenLogs" Margin="8,0,0,0"/>
                 <Button Name="Export" DockPanel.Dock="Right" Tag="&#xE74E;" Content="导出区间" Click="ToggleExport" Margin="8,0,0,0"
                         ToolTip="从本机日志读取本次启动中同一会话的两次标记及其间记录，不受预览和筛选限制"/>
@@ -27,7 +29,8 @@
                                    AutomationProperties.LiveSetting="Polite"/>
                     </StackPanel>
                 </DockPanel>
-            </DockPanel>
+              </DockPanel>
+            </StackPanel>
             <DockPanel Grid.Row="1" Margin="0,12">
                 <CheckBox Name="Issues" Style="{StaticResource LogSwitch}" DockPanel.Dock="Right" Content="仅异常" Click="FilterChanged" Margin="16,0,0,0"
                           ToolTip="仅显示警告和错误"/>
@@ -84,6 +87,10 @@
                         </ListBox.Template>
                         <ListBox.ItemContainerStyle>
                             <Style TargetType="ListBoxItem">
+                                <EventSetter Event="Loaded" Handler="RowLoaded"/>
+                                <EventSetter Event="Unloaded" Handler="RowUnloaded"/>
+                                <EventSetter Event="MouseEnter" Handler="RowHover"/>
+                                <EventSetter Event="MouseLeave" Handler="RowHover"/>
                                 <Setter Property="Padding" Value="0"/>
                                 <Setter Property="Margin" Value="0"/>
                                 <!-- 虚拟化列表缩窄时可能沿用旧行宽，将每行限制在滚动条内侧。 -->
@@ -94,13 +101,14 @@
                                         <ControlTemplate TargetType="ListBoxItem">
                                             <Border x:Name="RowBox" Background="Transparent" CornerRadius="4"
                                                     BorderBrush="Transparent" BorderThickness="1">
-                                                <ContentPresenter/>
+                                                <Grid>
+                                                    <Border Name="HoverFill" Background="{DynamicResource SurfaceHover}" CornerRadius="4" Opacity="0" IsHitTestVisible="False"/>
+                                                    <ContentPresenter/>
+                                                </Grid>
                                             </Border>
                                             <ControlTemplate.Triggers>
-                                                <Trigger Property="IsMouseOver" Value="True">
-                                                    <Setter TargetName="RowBox" Property="Background" Value="{DynamicResource SurfaceHover}"/>
-                                                </Trigger>
                                                 <Trigger Property="IsSelected" Value="True">
+                                                    <Setter TargetName="HoverFill" Property="Visibility" Value="Collapsed"/>
                                                     <Setter TargetName="RowBox" Property="Background" Value="{DynamicResource AccentSoft}"/>
                                                     <Setter TargetName="RowBox" Property="BorderBrush" Value="{DynamicResource AccentSoftBorder}"/>
                                                 </Trigger>

@@ -62,7 +62,7 @@ public sealed class AudioSelectionTests
         Assert.True(o.TeamVoiceEnabled&&o.DictationEnabled&&o.VoiceOutputEnabled);
     }
     [Fact]
-    public void ListsAssociateDeviceIdentityNotFriendlyNameAndMaskJapanTx()
+    public void ListsAssociateDeviceIdentityNotFriendlyNameAndAllowJapanTx()
     {
         var same=new[]{("one","耳机"),("two","耳机")};
         var english=AudioSelections.EnglishChoices(same,"瓦语麦克风");
@@ -72,7 +72,7 @@ public sealed class AudioSelectionTests
         Assert.Contains(choices,x=>x.Plan.Kind==GameDeviceKind.SarRx);
         Assert.DoesNotContain(choices,x=>x.Plan.Kind==GameDeviceKind.SarTx);
         var japan=AudioSelections.GameChoices(false,true,"tx",same);
-        Assert.DoesNotContain(japan,x=>x.Plan.Kind==GameDeviceKind.SarTx);
+        Assert.Contains(japan,x=>x.Plan.Kind==GameDeviceKind.SarTx);
     }
     [Fact]
     public void VisibleGameChoicesNeverOfferUnconfigured()
@@ -99,9 +99,9 @@ public sealed class AudioSelectionTests
         var plan=new AudioRouting{Mode=SarRouteMode.Both,PhysicalPlayback="head",RxName="rx",TxName="tx",KeepPaused=keepPaused};
         Assert.True(AudioRouting.ShouldRestore(plan,false));
         Assert.True(AudioRouting.ShouldRestore(plan,true));
-        Assert.Equal(SarRouteMode.ReceiveOnly,AudioSelections.AvailableHardware(plan,true,true).Mode);
+        Assert.Equal(SarRouteMode.Both,AudioSelections.AvailableHardware(plan,true,true).Mode);
         Assert.True(AudioRouting.ShouldRestore(plan with{Mode=SarRouteMode.SendOnly},false));
-        Assert.False(AudioRouting.ShouldRestore(plan with{Mode=SarRouteMode.SendOnly},true));
+        Assert.True(AudioRouting.ShouldRestore(plan with{Mode=SarRouteMode.SendOnly},true));
         Assert.False(AudioRouting.ShouldRestore(plan with{FormatVersion=2},false));
         Assert.False(AudioRouting.ShouldRestore(null,false));
         var disabled=plan.WithoutVirtualDevices();
@@ -124,7 +124,7 @@ public sealed class AudioSelectionTests
         var plan=new AudioRouting{Mode=SarRouteMode.Both,PhysicalPlayback="detached"};
         var actual=AudioSelections.AvailableHardware(plan,false,false);
         Assert.Equal(SarRouteMode.SendOnly,actual.Mode);
-        Assert.Equal(SarRouteMode.LocalOnly,AudioSelections.AvailableHardware(plan,true,false).Mode);
+        Assert.Equal(SarRouteMode.SendOnly,AudioSelections.AvailableHardware(plan,true,false).Mode);
         Assert.Equal(SarRouteMode.Both,plan.Mode);
         Assert.True(actual.Send(false));Assert.False(actual.Receive(false));
     }

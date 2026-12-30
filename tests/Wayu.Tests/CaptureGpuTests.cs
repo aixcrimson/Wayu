@@ -59,8 +59,6 @@ public sealed class CaptureGpuTests(ITestOutputHelper output)
         try { open = CaptureGpu.Create(); }
         catch (SharpGen.Runtime.SharpGenException) { warp = true; open = CaptureGpu.Create(useWarp: true); }
         using var gpu = open;
-        using var dxgi = gpu.DxgiDevice();
-        Assert.NotEqual(nint.Zero, dxgi.NativePointer);
         var data = new uint[width * height];
         for (int row = 0; row < height; row++)
             for (int col = 0; col < width; col++)

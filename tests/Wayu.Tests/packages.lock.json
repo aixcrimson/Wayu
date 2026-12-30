@@ -12,6 +12,19 @@
           "Microsoft.TestPlatform.TestHost": "17.14.1"
         }
       },
+      "RapidOcrNet": {
+        "type": "Direct",
+        "requested": "[4.2.0, )",
+        "resolved": "4.2.0",
+        "contentHash": "BB1mZuXE7J6DnvndiFKcO8/voMHgXzWMtda7qzQyBrSyZqSiI/W99G5jQMxYp0O57nmkH3GcrrehuXHRpiKApA==",
+        "dependencies": {
+          "Clipper2": "2.0.0",
+          "Microsoft.ML.OnnxRuntime": "1.29.0",
+          "Microsoft.ML.OnnxRuntime.Managed": "1.29.0",
+          "SkiaSharp": "3.119.1",
+          "SkiaSharp.NativeAssets.Linux.NoDependencies": "3.119.1"
+        }
+      },
       "xunit": {
         "type": "Direct",
         "requested": "[2.9.3, )",
@@ -89,18 +102,6 @@
         "type": "Transitive",
         "resolved": "13.0.3",
         "contentHash": "HrC5BXdl00IP9zeV+0Z848QWPAoCr9P3bDEZguI+gkLcBKAOxix/tLEAAHC+UvDNPv4a2d18lOReHMOagPa+zQ=="
-      },
-      "RapidOcrNet": {
-        "type": "Transitive",
-        "resolved": "4.2.0",
-        "contentHash": "BB1mZuXE7J6DnvndiFKcO8/voMHgXzWMtda7qzQyBrSyZqSiI/W99G5jQMxYp0O57nmkH3GcrrehuXHRpiKApA==",
-        "dependencies": {
-          "Clipper2": "2.0.0",
-          "Microsoft.ML.OnnxRuntime": "1.29.0",
-          "Microsoft.ML.OnnxRuntime.Managed": "1.29.0",
-          "SkiaSharp": "3.119.1",
-          "SkiaSharp.NativeAssets.Linux.NoDependencies": "3.119.1"
-        }
       },
       "SharpGen.Runtime": {
         "type": "Transitive",
@@ -222,7 +223,7 @@
         "dependencies": {
           "Microsoft.ML.OnnxRuntime": "[1.29.0, )",
           "NAudio.Wasapi": "[3.0.1, )",
-          "RapidOcrNet": "[4.2.0, )",
+          "SkiaSharp": "[3.119.1, )",
           "Vortice.Direct3D11": "[3.8.3, )"
         }
       }

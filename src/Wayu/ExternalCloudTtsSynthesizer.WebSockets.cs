@@ -153,8 +153,8 @@ internal sealed partial class ExternalCloudTtsSynthesizer
     async Task<ModelUsage> ProduceTokenHub(string text,SpeechSynthesisOptions options,StreamedPcmDelivery delivery,CancellationToken ct)
     {
         string voice=options.VoiceId is "English_Trustworth_Man" or "English_Upbeat_Woman"?options.VoiceId:
-            throw new HubException("未知 TokenHub 英文音色。",reason:"invalid_parameter");
-        var uri=WithQuery(endpoint.Request,"voiceId="+Uri.EscapeDataString(voice)+"&format=pcm&sampleRate=24000&language=en");
+            throw new HubException("未知 TokenHub 音色。",reason:"invalid_parameter");
+        var uri=WithQuery(endpoint.Request,"voiceId="+Uri.EscapeDataString(voice)+"&format=pcm&sampleRate=24000&language="+(options.Japan?"ja":"en"));
         using var socket=socketFactory?.Invoke()??new NativeTtsWebSocket();
         await ConnectWs(socket,uri,ct).ConfigureAwait(false);
         try{
@@ -190,7 +190,7 @@ internal sealed partial class ExternalCloudTtsSynthesizer
     async Task<ModelUsage> ProduceDeepSeek(string text,SpeechSynthesisOptions options,StreamedPcmDelivery delivery,CancellationToken ct)
     {
         string voice=options.VoiceId is "tide" or "stella"?options.VoiceId:
-            throw new HubException("未知 DeepSeek 英文音色。",reason:"invalid_parameter");
+            throw new HubException("未知 DeepSeek 音色。",reason:"invalid_parameter");
         var uri=WithQuery(endpoint.Request,"voice_id="+voice+"&format=pcm");
         using var socket=socketFactory?.Invoke()??new NativeTtsWebSocket();
         await ConnectWs(socket,uri,ct).ConfigureAwait(false);

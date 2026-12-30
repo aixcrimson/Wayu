@@ -4,11 +4,9 @@ using NAudio.Wave;
 
 namespace Wayu;
 
-internal sealed record AudioChoice(string Id, string Label, bool Cable = false, string Adapter = "", bool IsDefault = false)
+internal sealed record AudioChoice(string Id, string Label, string Adapter = "", bool IsDefault = false)
 {
-    // Use the adapter name as well as endpoint direction. A renamed physical mic must
-    // never become eligible for continuous capture just because it is called "CABLE Output".
-    internal static bool IsCable(string adapter) =>
+    static bool IsVbAudioCable(string adapter) =>
         adapter.Contains("VB-Audio", StringComparison.OrdinalIgnoreCase) &&
         adapter.Contains("Cable", StringComparison.OrdinalIgnoreCase);
 
@@ -16,7 +14,7 @@ internal sealed record AudioChoice(string Id, string Label, bool Cable = false, 
     {
         if (!devices.TryGetDefaultAudioEndpoint(flow, role, out var device) || device == null) return "";
         using (device)
-            return excludeCable && IsCable(device.DeviceFriendlyName) ? "" : device.ID;
+            return excludeCable && IsVbAudioCable(device.DeviceFriendlyName) ? "" : device.ID;
     }
 
     public static List<AudioChoice> Devices()
@@ -31,23 +29,11 @@ internal sealed record AudioChoice(string Id, string Label, bool Cable = false, 
             {
                 var adapter = device.DeviceFriendlyName;
                 if (!SarWindowsIdentity.Physical(device, DataFlow.Capture)) continue;
-                bool cable = false;
-                list.Add(new(device.ID, device.FriendlyName, cable, adapter,
-                    !cable && string.Equals(device.ID, defaultMic, StringComparison.OrdinalIgnoreCase)));
+                list.Add(new(device.ID, device.FriendlyName, adapter,
+                    string.Equals(device.ID, defaultMic, StringComparison.OrdinalIgnoreCase)));
             }
         return list;
     }
-
-   internal static VoiceOutputChoice? ResolveMonitorDevice(
-       string? preferredId, IReadOnlyList<VoiceOutputChoice> devices)
-   {
-       if (!string.IsNullOrEmpty(preferredId))
-       {
-           var chosen = devices.FirstOrDefault(d => d.Id == preferredId);
-           if (chosen != null) return chosen;
-       }
-       return devices.FirstOrDefault(d => !d.Virtual && !VoiceOutputCheck.IsVirtualAudioAdapter(d.Adapter) && d.IsDefault);
-   }
 
     internal static List<VoiceOutputChoice> VoiceOutputDevices()
     {
@@ -101,57 +87,9 @@ internal sealed record AudioChoice(string Id, string Label, bool Cable = false, 
         {
             UseShellExecute = true
         });
-
-    public static string? Validate(Options options, IReadOnlyList<AudioChoice> devices)
-    {
-        if (options.DictationEnabled && !TalkKey.CanDictate(options))
-            return $"请选择有效的{options.DictationLabel}快捷键。";
-        if (options.TeamVoiceEnabled && !devices.Any(d => d.Cable && d.Id.Length > 0 && d.Id == options.TeamInput))
-            return "请安装 VB-CABLE，刷新设备并选择队友声道 CABLE Output。";
-        if (!options.NeedsMicrophone) return null;
-        if (options.Microphone == options.TeamInput ||
-            !devices.Any(d => !d.Cable && d.Id.Length > 0 && d.Id == options.Microphone))
-            return "请选择可用的独立麦克风。";
-        return null;
-    }
 }
 
-internal enum TeamListenState
-{
-    Unknown,
-    Ok,
-    MicrophoneAccessDenied,
-    CableRenderMissing,
-    DefaultRenderIsCable,
-    EndpointMuted,
-    ListenDisabled,
-    TargetIsCable,
-    TargetUnavailable,
-    MicrophoneUnavailable
-}
-
-internal readonly record struct PlaybackEndpoint(
-    string Id,
-    string Label,
-    bool Cable,
-    string Adapter = "",
-    bool Muted = false,
-    float Volume = 1f);
-
-internal readonly record struct TeamListenSnapshot(
-    bool Known,
-    bool ListenEnabled,
-    string ListenTargetId,
-    IReadOnlyList<PlaybackEndpoint> ActiveRenderDevices,
-    PlaybackEndpoint? DefaultRender,
-    PlaybackEndpoint? DefaultComm,
-    string MicrophoneAdapter = "",
-    bool MicrophoneAccessAllowed = true,
-    bool TeamCaptureMuted = false,
-    float TeamCaptureVolume = 1f,
-    bool MicrophoneAvailable = false,
-    bool MicrophoneMuted = false,
-    float MicrophoneVolume = 1f);
+internal enum TeamListenState { Unknown, Ok, MicrophoneAccessDenied, EndpointMuted, TargetUnavailable }
 
 internal sealed record PlaybackChoice(string Id, string Label, string Adapter = "", bool IsDefault = false);
 
@@ -165,266 +103,11 @@ internal sealed record TeamListenReport(
 {
     public bool Passed => State == TeamListenState.Ok;
     public bool IsWarning => State is not (TeamListenState.Unknown or TeamListenState.Ok);
-    public bool CanAutoConfigure => State is TeamListenState.CableRenderMissing
-        or TeamListenState.DefaultRenderIsCable
-        or TeamListenState.EndpointMuted
-        or TeamListenState.ListenDisabled
-        or TeamListenState.TargetIsCable
-        or TeamListenState.TargetUnavailable;
 }
 
 internal static class TeamListenCheck
 {
     internal const float MinVolume = 0.01f;
-    internal static readonly Guid ListenPropertySet = new("24dbb0fc-9311-4b3d-9cf0-18ff155639d4");
-    internal static readonly PropertyKey ListenEnabledKey = new(ListenPropertySet, 1);
-    internal static readonly PropertyKey ListenTargetKey = new(ListenPropertySet, 0);
-
-    const string SetupSteps =
-        "1. 安装 VB-CABLE 并重启电脑；\n" +
-        "2. 游戏里只把「语音聊天输出」改为 CABLE Input（游戏音效留在耳机）；\n" +
-        "3. 点右上角「打开声音设置」，在「录制」页双击 CABLE Output →「侦听」→ 勾选「侦听此设备」并选你的耳机 → 点「应用」，再回来点「检测」。";
-
-    static bool IsMutedOrSilent(bool muted, float volume) => muted || volume < MinVolume;
-    static bool VolumeKnown(float volume) => volume is >= 0f and <= 1f;
-
-    static TeamListenReport UnknownVolume(string device) => new(
-        TeamListenState.Unknown,
-        "待确认",
-        $"无法读取{device}的音量或静音状态",
-        "请点「打开声音设置」，确认设备已启用并检查「级别」，再回来点「刷新设备」和「检测」。",
-        $"检测未通过：无法读取{device}的音量或静音状态。",
-        null);
-
-    public static TeamListenReport Evaluate(
-        string teamInputId,
-        bool teamInputAvailable,
-        TeamListenSnapshot snapshot,
-        bool checkTeam = true,
-        bool checkMicrophone = false)
-    {
-        if (!checkTeam && !checkMicrophone)
-            return new(
-                TeamListenState.Unknown,
-                "待配置",
-                "尚未启用语音功能或选择设备",
-                "请在主页启用「队友语音」或按键翻译，或在上方选择对应设备后再点「检测」。",
-                "检测未通过：尚未启用语音功能或选择设备。",
-                null);
-
-        if (snapshot.Known && !snapshot.MicrophoneAccessAllowed)
-            return new(
-                TeamListenState.MicrophoneAccessDenied,
-                "无权限",
-                "Windows 禁止桌面应用访问麦克风（队友语音和麦克风都会静默无声）",
-                "1. 点下方「打开麦克风权限」进入 Windows 隐私设置\n" +
-                "2. 开启「麦克风访问权限」「允许应用访问你的麦克风」以及「允许桌面应用访问你的麦克风」\n" +
-                "3. 回到瓦语点「检测」确认",
-                "检测未通过：Windows 麦克风隐私权限未开启。",
-                "mic_access_denied");
-
-        if (checkMicrophone && snapshot.Known)
-        {
-            if (!snapshot.MicrophoneAvailable)
-                return new(
-                    TeamListenState.MicrophoneUnavailable,
-                    "待配置",
-                    "尚未选择可用的独立麦克风",
-                    "请在上方「麦克风」下拉框中选择当前使用的麦克风，或点右上角「刷新设备」后重试。",
-                    "检测未通过：尚未选择可用的独立麦克风。",
-                    "mic_unavailable");
-
-            if (!VolumeKnown(snapshot.MicrophoneVolume)) return UnknownVolume("所选麦克风");
-            if (IsMutedOrSilent(snapshot.MicrophoneMuted, snapshot.MicrophoneVolume))
-                return new(
-                    TeamListenState.EndpointMuted,
-                    "已静音",
-                    "所选麦克风当前已静音或音量为 0",
-                    "1. 点右上角「打开声音设置」（进入「录制」页）\n" +
-                    "2. 双击你的麦克风 → 切到「级别」，取消静音并调高音量 → 点「应用」\n" +
-                    "3. 回到瓦语点「检测」确认",
-                    "检测未通过：所选麦克风已静音或音量为 0。",
-                    "audio_muted");
-        }
-
-        if (checkTeam)
-        {
-            if (!teamInputAvailable || string.IsNullOrEmpty(teamInputId))
-                return new(
-                    TeamListenState.Unknown,
-                    "待配置",
-                    "尚未选择可用的 CABLE Output",
-                    SetupSteps,
-                    "检测未通过：尚未选择可用的 CABLE Output。",
-                    null);
-
-            if (!snapshot.Known)
-                return new(
-                    TeamListenState.Unknown,
-                    "待确认",
-                    "暂时无法读取 Windows 侦听状态",
-                    "请点「刷新设备」，重新确认 CABLE Output 的侦听设置后再点「检测」。\n" +
-                    "如需先使用其他功能，请在主页关闭「队友语音」。",
-                    "检测未通过：暂时无法读取 Windows 侦听状态。",
-                    null);
-
-            var cableRenders = snapshot.ActiveRenderDevices.Where(d => d.Cable).ToList();
-            if (cableRenders.Count == 0)
-                return new(
-                    TeamListenState.CableRenderMissing,
-                    "需修复",
-                    "未检测到启用的 CABLE Input 播放设备",
-                    "这会导致游戏里无法选择 CABLE Input 或队友语音无声：\n" +
-                    "1. 点右上角「打开声音设置」→ 切到「播放」页\n" +
-                    "2. 在空白处右击勾选「显示禁用的设备」，右击 CABLE Input 选择「启用」\n" +
-                    "3. 回到瓦语点「检测」确认",
-                    "检测未通过：CABLE Input 播放端被禁用或缺失。",
-                    "cable_render_missing");
-
-            if (snapshot.DefaultRender?.Cable == true || snapshot.DefaultComm?.Cable == true)
-                return new(
-                    TeamListenState.DefaultRenderIsCable,
-                    "需修复",
-                    "Windows 默认播放设备被 CABLE Input 抢占",
-                    "这会导致听不到声音、回环，或把游戏音效混入翻译：\n" +
-                    "1. 点右上角「打开声音设置」→ 切到「播放」页\n" +
-                    "2. 右击你的耳机 → 设为「默认设备」和「默认通信设备」（只留游戏语音输出选 CABLE Input）\n" +
-                    "3. 回到瓦语点「检测」确认",
-                    "检测未通过：Windows 默认播放设备当前是 CABLE Input。",
-                    "default_render_cable");
-
-            if (!VolumeKnown(snapshot.TeamCaptureVolume)) return UnknownVolume("「CABLE Output」");
-            if (IsMutedOrSilent(snapshot.TeamCaptureMuted, snapshot.TeamCaptureVolume))
-                return new(
-                    TeamListenState.EndpointMuted,
-                    "已静音",
-                    "队友声道 CABLE Output 当前已静音或音量为 0",
-                    "1. 点右上角「打开声音设置」（进入「录制」页）\n" +
-                    "2. 双击 CABLE Output → 切到「级别」，取消静音并调高音量（建议 100）→ 点「应用」\n" +
-                    "3. 回到瓦语点「检测」确认",
-                    "检测未通过：CABLE Output 已静音或音量为 0。",
-                    "audio_muted");
-
-            if (!cableRenders.Any(d => VolumeKnown(d.Volume) && !IsMutedOrSilent(d.Muted, d.Volume)))
-            {
-                if (cableRenders.Any(d => !VolumeKnown(d.Volume))) return UnknownVolume("「CABLE Input」");
-                return new(
-                    TeamListenState.EndpointMuted,
-                    "已静音",
-                    "虚拟播放端 CABLE Input 当前已静音或音量为 0",
-                    "1. 点右上角「打开声音设置」→ 切到「播放」页\n" +
-                    "2. 双击 CABLE Input → 切到「级别」，取消静音并调高音量（建议 100）→ 点「应用」\n" +
-                    "3. 回到瓦语点「检测」确认",
-                    "检测未通过：CABLE Input 已静音或音量为 0。",
-                    "audio_muted");
-            }
-
-            if (!snapshot.ListenEnabled)
-                return new(
-                    TeamListenState.ListenDisabled,
-                    "需配置",
-                    "使用队友语音前，请开启 Windows「侦听此设备」",
-                    "1. 点右上角「打开声音设置」（进入「录制」页）\n" +
-                    "2. 双击 CABLE Output → 切到「侦听」→ 勾选「侦听此设备」→ 选择你的耳机 → 点「应用」\n" +
-                    "3. 回到这里点「检测」确认。如需先使用其他功能，请在主页关闭「队友语音」。",
-                    "检测未通过：请开启 CABLE Output 的「侦听此设备」。",
-                    "listen_disabled");
-
-            bool usingDefault = string.IsNullOrEmpty(snapshot.ListenTargetId);
-            PlaybackEndpoint effectiveTarget;
-            if (usingDefault)
-            {
-                if (snapshot.DefaultRender is not { } defaultRender)
-                    return new(
-                        TeamListenState.TargetUnavailable,
-                        "需修复",
-                        "侦听指向默认播放设备，但当前未检测到可用耳机或扬声器",
-                        "1. 点右上角「打开声音设置」→ 确认耳机已连接并启用\n" +
-                        "2. 双击 CABLE Output → 切到「侦听」→ 选择你的耳机 → 点「应用」\n" +
-                        "3. 回到这里点「检测」确认",
-                        "检测未通过：未检测到可用的默认播放设备。",
-                        "listen_target_missing");
-
-                if (defaultRender.Cable)
-                    return new(
-                        TeamListenState.TargetIsCable,
-                        "需修复",
-                        "侦听目标误选成了 CABLE Input，耳机将听不到队友原声",
-                        "1. 点右上角「打开声音设置」→ 双击 CABLE Output → 切到「侦听」\n" +
-                        "2. 把「通过此设备播放」改为你的耳机 → 点「应用」\n" +
-                        "3. 回到这里点「检测」确认",
-                        "检测未通过：CABLE Output 侦听目标指向了 CABLE Input。",
-                        "listen_loopback");
-
-                effectiveTarget = defaultRender;
-            }
-            else
-            {
-                effectiveTarget = snapshot.ActiveRenderDevices.FirstOrDefault(
-                    d => string.Equals(d.Id, snapshot.ListenTargetId, StringComparison.OrdinalIgnoreCase));
-                if (string.IsNullOrEmpty(effectiveTarget.Id))
-                    return new(
-                        TeamListenState.TargetUnavailable,
-                        "需修复",
-                        "侦听指向的耳机已断开或被禁用，会听不到队友原声",
-                        "1. 点右上角「打开声音设置」→ 双击 CABLE Output → 切到「侦听」\n" +
-                        "2. 把「通过此设备播放」重新选成当前使用的耳机 → 点「应用」\n" +
-                        "3. 回到这里点「检测」确认",
-                        "检测未通过：CABLE Output 侦听指向的耳机已断开。",
-                        "listen_target_missing");
-
-                if (effectiveTarget.Cable)
-                    return new(
-                        TeamListenState.TargetIsCable,
-                        "需修复",
-                        "侦听目标误选成了 CABLE Input，耳机将听不到队友原声",
-                        "1. 点右上角「打开声音设置」→ 双击 CABLE Output → 切到「侦听」\n" +
-                        "2. 把「通过此设备播放」改为你的耳机 → 点「应用」\n" +
-                        "3. 回到这里点「检测」确认",
-                        "检测未通过：CABLE Output 侦听目标指向了 CABLE Input。",
-                        "listen_loopback");
-            }
-
-            if (!VolumeKnown(effectiveTarget.Volume)) return UnknownVolume("侦听输出设备");
-            if (IsMutedOrSilent(effectiveTarget.Muted, effectiveTarget.Volume))
-                return new(
-                    TeamListenState.EndpointMuted,
-                    "已静音",
-                    $"侦听输出的耳机「{effectiveTarget.Label}」当前已静音或音量为 0",
-                    $"1. 点右上角「打开声音设置」→ 切到「播放」页\n" +
-                    $"2. 双击「{effectiveTarget.Label}」→ 切到「级别」，取消静音并调高音量 → 点「应用」\n" +
-                    "3. 回到瓦语点「检测」确认",
-                    $"检测未通过：耳机「{effectiveTarget.Label}」已静音或音量为 0。",
-                    "audio_muted");
-
-            var targetText = usingDefault ? $"默认播放设备（{effectiveTarget.Label}）" : effectiveTarget.Label;
-            return new(
-                TeamListenState.Ok,
-                "正常",
-                $"已开启原声监听 → {targetText}",
-                "暂停瓦语时也能听到队友。游戏里只把语音聊天输出选为 CABLE Input；笔记本拔电若听不到，请在侦听页勾选「使用电池供电时继续运行」。",
-                $"检测通过：队友原声监听正常 → {targetText}。",
-                null);
-        }
-
-        if (!snapshot.Known)
-            return new(
-                TeamListenState.Unknown,
-                "待确认",
-                "暂时无法读取麦克风状态",
-                "请确认已在上方选择可用麦克风，并检查 Windows 麦克风权限和音量。",
-                "检测未通过：暂时无法读取麦克风状态。",
-                null);
-
-        return new(
-            TeamListenState.Ok,
-            "正常",
-            "麦克风已就绪，录音权限与音量正常",
-            "麦克风隐私权限、设备状态与音量检查均已通过。",
-            "检测通过：麦克风权限与音量正常。",
-            null);
-    }
-
     internal static bool IsMicrophoneAccessAllowed()
     {
         static bool Denied(Microsoft.Win32.RegistryKey root, string subKey)
@@ -440,205 +123,18 @@ internal static class TeamListenCheck
 
 }
 
-internal readonly record struct TeamAudioEndpoint(
-    string Id,
-    string Label,
-    bool Cable,
-    bool Active,
-    bool Muted = false,
-    float Volume = 1f);
-
-internal readonly record struct TeamAudioSystemState(
-    IReadOnlyList<TeamAudioEndpoint> Captures,
-    IReadOnlyList<TeamAudioEndpoint> Renders,
-    string DefaultRenderId = "",
-    bool DefaultRenderIsCable = false,
-    string DefaultCommRenderId = "",
-    bool DefaultCommRenderIsCable = false,
-    string DefaultCaptureId = "",
-    bool DefaultCaptureIsCable = false,
-    string DefaultCommCaptureId = "",
-    bool DefaultCommCaptureIsCable = false,
-    bool ListenEnabled = false,
-    string ListenTargetId = "");
-
-internal sealed record TeamAudioSetupResult(
-    bool Succeeded,
-    string TeamInputId,
-    string TargetRenderId,
-    IReadOnlyList<string> Actions,
-    string Message);
-
-internal interface ITeamAudioSystem
-{
-    TeamAudioSystemState ReadState(string preferredTeamInputId);
-    void EnableEndpoint(string deviceId);
-    void SetDefaultEndpoint(string deviceId, bool multimediaAndConsole, bool communications);
-    void EnsureAudible(string deviceId, float fallbackVolume);
-    void SetListen(string captureDeviceId, string targetRenderId, bool restart);
-}
-
-internal static class TeamAudioSetup
-{
-    public const float CableFallbackVolume = 1.0f;
-    public const float HeadsetFallbackVolume = 0.5f;
-    public const float MicrophoneFallbackVolume = 0.8f;
-
-    public static string PickPreferredRender(
-        IReadOnlyList<PlaybackChoice> renders,
-        string savedRenderId,
-        string currentListenTargetId,
-        string microphoneAdapter,
-        string defaultRenderId = "")
-    {
-        if (renders.Count == 0) return "";
-        static bool Match(PlaybackChoice item, string id) =>
-            !string.IsNullOrEmpty(id) && string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase);
-
-        if (renders.FirstOrDefault(r => Match(r, savedRenderId)) is { } saved) return saved.Id;
-        if (renders.FirstOrDefault(r => Match(r, currentListenTargetId)) is { } listened) return listened.Id;
-        string adapter = microphoneAdapter.Trim();
-        if (adapter.Length > 0 && renders.FirstOrDefault(r =>
-                string.Equals(r.Adapter.Trim(), adapter, StringComparison.OrdinalIgnoreCase)) is { } paired)
-            return paired.Id;
-        if (renders.FirstOrDefault(r => Match(r, defaultRenderId)) is { } explicitDefault) return explicitDefault.Id;
-        if (renders.FirstOrDefault(r => r.IsDefault) is { } systemDefault) return systemDefault.Id;
-        return renders.Count == 1 ? renders[0].Id : "";
-    }
-
-    static bool NeedsUnmuteOrBoost(TeamAudioEndpoint endpoint) =>
-        endpoint.Muted || endpoint.Volume is >= 0f and < TeamListenCheck.MinVolume;
-
-    public static TeamAudioSetupResult Configure(
-        ITeamAudioSystem system,
-        string preferredTeamInputId,
-        string targetRenderId,
-        string microphoneId = "")
-    {
-        var state = system.ReadState(preferredTeamInputId);
-        var cableCaptures = state.Captures.Where(c => c.Cable).ToList();
-        var cableRenders = state.Renders.Where(r => r.Cable).ToList();
-        if (cableCaptures.Count == 0 && cableRenders.Count == 0)
-            return new(false, "", targetRenderId, [],
-                "未检测到 VB-CABLE。请先安装 VB-CABLE 并重启电脑，再回来点「一键配置」。");
-        if (cableCaptures.Count == 0)
-            return new(false, "", targetRenderId, [],
-                "未检测到队友声道 CABLE Output，请重新安装 VB-CABLE 并重启电脑。");
-        if (cableRenders.Count == 0)
-            return new(false, "", targetRenderId, [],
-                "未检测到虚拟播放端 CABLE Input，请重新安装 VB-CABLE 并重启电脑。");
-
-        var targetRender = state.Renders.FirstOrDefault(r =>
-            !r.Cable && r.Active && string.Equals(r.Id, targetRenderId, StringComparison.OrdinalIgnoreCase));
-        if (string.IsNullOrEmpty(targetRender.Id))
-            return new(false, preferredTeamInputId, "", [],
-                "请先在「收听耳机」中选择当前使用的耳机或扬声器。");
-
-        var cableCapture = cableCaptures.FirstOrDefault(c =>
-            string.Equals(c.Id, preferredTeamInputId, StringComparison.OrdinalIgnoreCase));
-        if (string.IsNullOrEmpty(cableCapture.Id))
-            cableCapture = cableCaptures.FirstOrDefault(c => c.Active);
-        if (string.IsNullOrEmpty(cableCapture.Id))
-            cableCapture = cableCaptures[0];
-
-        List<string> actions = [];
-        bool enabledAny = false;
-        if (!cableCapture.Active)
-        {
-            system.EnableEndpoint(cableCapture.Id);
-            actions.Add("启用 CABLE Output");
-            enabledAny = true;
-        }
-        if (!cableRenders.Any(r => r.Active))
-        {
-            foreach (var disabledRender in cableRenders.Where(r => !r.Active))
-                system.EnableEndpoint(disabledRender.Id);
-            actions.Add("启用 CABLE Input");
-            enabledAny = true;
-        }
-        if (enabledAny)
-        {
-            state = system.ReadState(cableCapture.Id);
-            cableCapture = state.Captures.FirstOrDefault(c =>
-                string.Equals(c.Id, cableCapture.Id, StringComparison.OrdinalIgnoreCase));
-            cableRenders = state.Renders.Where(r => r.Cable).ToList();
-            targetRender = state.Renders.FirstOrDefault(r =>
-                !r.Cable && r.Active && string.Equals(r.Id, targetRenderId, StringComparison.OrdinalIgnoreCase));
-            if (!cableCapture.Active || !cableRenders.Any(r => r.Active))
-                return new(false, cableCapture.Id, targetRenderId, actions,
-                    "已尝试启用 VB-CABLE 设备但尚未上线，请点「刷新设备」后重试，或在系统声音面板手动启用。");
-            if (string.IsNullOrEmpty(targetRender.Id))
-                return new(false, cableCapture.Id, "", actions,
-                    "所选耳机已断开，请重新选择「收听耳机」后再试。");
-        }
-
-        if (state.DefaultRenderIsCable || state.DefaultCommRenderIsCable)
-        {
-            system.SetDefaultEndpoint(targetRender.Id, state.DefaultRenderIsCable, state.DefaultCommRenderIsCable);
-            actions.Add("恢复默认播放设备");
-        }
-
-        var physicalMics = state.Captures.Where(c => !c.Cable && c.Active).ToList();
-        var chosenMic = !string.IsNullOrEmpty(microphoneId)
-            ? physicalMics.FirstOrDefault(c => string.Equals(c.Id, microphoneId, StringComparison.OrdinalIgnoreCase))
-            : default;
-        var restoreMic = !string.IsNullOrEmpty(chosenMic.Id)
-            ? chosenMic
-            : physicalMics.Count == 1 ? physicalMics[0] : default;
-        if (!string.IsNullOrEmpty(restoreMic.Id) && (state.DefaultCaptureIsCable || state.DefaultCommCaptureIsCable))
-        {
-            system.SetDefaultEndpoint(restoreMic.Id, state.DefaultCaptureIsCable, state.DefaultCommCaptureIsCable);
-            actions.Add("恢复默认麦克风");
-        }
-
-        if (NeedsUnmuteOrBoost(cableCapture))
-        {
-            system.EnsureAudible(cableCapture.Id, CableFallbackVolume);
-            actions.Add("恢复 CABLE Output 音量");
-        }
-        bool boostedCableRender = false;
-        foreach (var render in cableRenders.Where(r => r.Active))
-        {
-            if (!NeedsUnmuteOrBoost(render)) continue;
-            system.EnsureAudible(render.Id, CableFallbackVolume);
-            boostedCableRender = true;
-        }
-        if (boostedCableRender) actions.Add("恢复 CABLE Input 音量");
-
-        if (NeedsUnmuteOrBoost(targetRender))
-        {
-            system.EnsureAudible(targetRender.Id, HeadsetFallbackVolume);
-            actions.Add("恢复耳机音量");
-        }
-        if (!string.IsNullOrEmpty(chosenMic.Id) && NeedsUnmuteOrBoost(chosenMic))
-        {
-            system.EnsureAudible(chosenMic.Id, MicrophoneFallbackVolume);
-            actions.Add("恢复麦克风音量");
-        }
-
-        bool sameListen = state.ListenEnabled &&
-            string.Equals(state.ListenTargetId, targetRender.Id, StringComparison.OrdinalIgnoreCase);
-        system.SetListen(cableCapture.Id, targetRender.Id, restart: state.ListenEnabled);
-        actions.Add(sameListen ? $"刷新原声监听 → {targetRender.Label}" : $"开启原声监听 → {targetRender.Label}");
-
-        string detail = string.Join("、", actions);
-        return new(true, cableCapture.Id, targetRender.Id, actions,
-            $"已完成配置（{detail}）。最后请在游戏「语音聊天」里把输出设备选为 CABLE Input。");
-    }
-}
-
 internal enum Permit { Capture, Released, Invalid, TooLong, Gap }
 
 // Both actions share a microphone. Latch the intent on down, then require all
 // enabled keys up before accepting a new recording.
 internal sealed class MicrophoneKeys(Options config, Func<int, bool> held, SideButtonState? side = null,
-    LogScope log = default, SideButtonState? voiceSide = null)
+    LogScope log = default, SideButtonState? voiceSide = null, Action? blockedVoiceKey = null)
 {
     // Bindings stay fixed for the session. Only the enabled flag changes live.
     readonly int voiceKey = config.SupportsVoiceOutput ? config.EffectiveVoiceOutputKey : 0;
     readonly HashSet<int> enabledKeys = [];
     int activeKey;
-    bool armed, first = true, polling;
+    bool armed, first = true, polling, blockedVoiceDown;
     SideButtonState.Press? press;
     long endedAt;
     string? via;
@@ -672,7 +168,31 @@ internal sealed class MicrophoneKeys(Options config, Func<int, bool> held, SideB
             polled = down;
         }
         Read(dict, side, true);
-        if (voiceKey != dict) Read(voiceKey, voiceSide, voice);
+        if (voiceKey != dict)
+        {
+            if (voice)
+            {
+                blockedVoiceDown = false;
+                Read(voiceKey, voiceSide, true);
+            }
+            else
+            {
+                Read(voiceKey, voiceSide, false);
+                if (voiceKey != 0 && blockedVoiceKey != null)
+                {
+                    bool blockedDown = held(voiceKey) ||
+                        voiceSide?.CurrentOrNext is { RawDown: true, State: Permit.Capture };
+                    if (blockedDown && !blockedVoiceDown && !first)
+                    {
+                        blockedVoiceDown = true;
+                        log.Info("hotkey.blocked", "source=Dictation reason=tts_unsupported");
+                        blockedVoiceKey();
+                    }
+                    else if (!blockedDown) blockedVoiceDown = false;
+                    else if (first) blockedVoiceDown = true;
+                }
+            }
+        }
         first = false;
         if (count == 0) { armed = true; return null; }
         if (blocked) log.Debug("hotkey.blocked", "source=Dictation reason=held");
@@ -1014,7 +534,7 @@ internal sealed class VoiceGate
 internal sealed class AudioLane(bool microphone, Options config, IVoiceDetector detector, Action<Clip, DictationRequest?> emit,
     Action<string> warn, LogScope log, IReplyClipboard clipboard,
     Func<SideButtonListener?>? listen = null, Action<DictationRequest, ReplyPhase>? phaseChanged = null,
-    Func<CancellationToken>? voiceOutputToken = null, SarHostClient? sar = null) : IDisposable
+    Func<CancellationToken>? voiceOutputToken = null, SarHostClient? sar = null, Action? blockedVoiceKey = null) : IDisposable
 {
     public void Dispose() => detector.Dispose();
 
@@ -1037,10 +557,10 @@ internal sealed class AudioLane(bool microphone, Options config, IVoiceDetector 
             config.SupportsVoiceOutput && TalkKey.IsSideButton(config.EffectiveVoiceOutputKey))
             ? listen?.Invoke() : null;
         var keys = microphone ? new MicrophoneKeys(config, TalkKey.Held, side?.ForKey(config.DictationKey), log,
-            side?.ForKey(config.EffectiveVoiceOutputKey)) : null;
+            side?.ForKey(config.EffectiveVoiceOutputKey), blockedVoiceKey) : null;
         if (microphone)
             log.Debug("hotkey.ready", $"source=Dictation raw={side != null}");
-        if(microphone&&!config.JapanMode&&config.GameVoiceInputPlan?.Kind==GameDeviceKind.SarTx&&sar!=null)
+        if(microphone&&config.GameVoiceInputPlan?.Kind==GameDeviceKind.SarTx&&sar!=null)
             sar.SetTranslationGuard(config.DictationKey,config.SupportsVoiceOutput?config.EffectiveVoiceOutputKey:0);
         try
         {
@@ -1065,8 +585,8 @@ internal sealed class AudioLane(bool microphone, Options config, IVoiceDetector 
                     SarHostClient.SpeechReservation? reservation=null;
                     try
                     {
-                        if(microphone&&!config.JapanMode&&config.GameVoiceInputPlan?.Kind==GameDeviceKind.SarTx&&sar!=null)reservation=sar.ReserveSpeech();
-                        else if(microphone&&!config.JapanMode&&config.GameVoiceInputPlan?.Kind==GameDeviceKind.SarTx&&AudioHostStartup.Running())
+                        if(microphone&&config.GameVoiceInputPlan?.Kind==GameDeviceKind.SarTx&&sar!=null)reservation=sar.ReserveSpeech();
+                        else if(microphone&&config.GameVoiceInputPlan?.Kind==GameDeviceKind.SarTx&&AudioHostStartup.Running())
                             throw new InvalidOperationException("Background microphone isolation unconfirmed.");
                         using var guardLife=reservation!=null?CancellationTokenSource.CreateLinkedTokenSource(ct,reservation.Token):null;
                         await RecordAsync(guardLife?.Token??ct,keys,request,Submit,trace);
@@ -1194,8 +714,6 @@ internal enum VoiceOutputState
     ModelCorrupted,
     DeviceMissing,
     DeviceMuted,
-    LoopbackWithTeamInput,
-    MonitorIsVirtual,
     PttKeyConflict,
     Unknown
 }
@@ -1215,15 +733,10 @@ internal sealed record VoiceOutputReport(
 internal static class VoiceOutputCheck
 {
     internal static bool IsVirtualAudioAdapter(string adapter) =>
-        AudioChoice.IsCable(adapter) ||
         adapter.Contains("VoiceMeeter", StringComparison.OrdinalIgnoreCase) ||
         adapter.Contains("Virtual Audio", StringComparison.OrdinalIgnoreCase) ||
         adapter.Contains("Virtual Cable", StringComparison.OrdinalIgnoreCase) ||
         adapter.Contains("VB-Audio", StringComparison.OrdinalIgnoreCase);
-
-    internal static bool SameAdapter(string a, string b) =>
-        !string.IsNullOrWhiteSpace(a) && !string.IsNullOrWhiteSpace(b) &&
-        string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
 
     internal static bool ValidPtt(Options o)=>TalkKey.ValidPtt(o.GamePttKey)&&!ConflictsWithWayuShortcuts(o,o.GamePttKey);
     static bool ConflictsWithWayuShortcuts(Options o, int key)
@@ -1234,33 +747,38 @@ internal static class VoiceOutputCheck
             o.HistoryEnabled && key == o.HistoryKey || Global(o.PauseKey) || Global(o.AreaKey);
     }
 
+    internal static string? UnsupportedBackendMessage(Options o) =>
+        !o.HasSupportedVoiceBackend ? "当前所选语音合成模型暂不支持，请在「模型配置」切换为已支持的合成方式。" :
+        o.OutgoingJapanese && !o.UsesCloudVoiceOutput ? "本地轻量模型仅支持英语语音输出，日语输出请在「模型配置 → 日文语音输出」切换为云端合成。" :
+        null;
+
     internal static VoiceOutputReport Evaluate(Options o, TtsModelInspection model,
-        IReadOnlyList<VoiceOutputChoice> devices, string teamInputAdapter, bool cloudConfigured = false)
+        IReadOnlyList<VoiceOutputChoice> targets, bool cloudConfigured = false)
     {
         static VoiceOutputReport Block(VoiceOutputState state, string title, string guide, string reason) =>
             new(state, "需处理", title, guide, title + "。" + guide, reason);
         if (!o.HasSupportedVoiceBackend)
             return Block(VoiceOutputState.CloudNotConfigured, "合成方式暂不支持",
                 "当前配置中的语音输出后端尚不可用。请明确选择已支持的合成方式；未自动更换厂商。", "tts_backend_unsupported");
+        if (o.OutgoingJapanese && !o.UsesCloudVoiceOutput)
+            return Block(VoiceOutputState.CloudNotConfigured, "本地轻量模型仅支持英语语音输出",
+                "日语输出请切换为云端合成（阿里云百炼、硅基流动、腾讯云或 DeepSeek）；切回英语输出时保留本地配置。", "tts_backend_unsupported");
         if (o.UsesCloudVoiceOutput && !cloudConfigured)
             return Block(VoiceOutputState.CloudNotConfigured, "未配置合成密钥",
-                "请填写所选合成厂商的独立 API 密钥（百炼还需业务空间），或显式导入同厂商配置；也可切换为本地轻量模型。", "tts_key_missing");
+                o.OutgoingJapanese
+                    ? "请填写所选合成厂商的独立 API 密钥（百炼还需业务空间），或显式导入同厂商配置。"
+                    : "请填写所选合成厂商的独立 API 密钥（百炼还需业务空间），或显式导入同厂商配置；也可切换为本地轻量模型。",
+                "tts_key_missing");
         if (!o.UsesCloudVoiceOutput && model.Status is TtsModelStatus.Missing or TtsModelStatus.UnconfiguredCatalog)
             return Block(VoiceOutputState.ModelMissing, "未安装英文语音包", "请下载语音包或离线预置。", "tts_model_missing");
         if (!o.UsesCloudVoiceOutput && model.Status == TtsModelStatus.Corrupted)
             return Block(VoiceOutputState.ModelCorrupted, "语音包校验失败", "请重新下载语音包。", "tts_model_invalid");
-        var output = devices.FirstOrDefault(d => d.Id.Length > 0 && d.Id == o.VoiceOutputDevice);
-        if (output == null)
+        if (!targets.Any(d => d.Id.Length > 0))
             return Block(VoiceOutputState.DeviceMissing, "输出设备不可用", "请刷新并选择已启用的播放设备。", "voice_output_missing");
-        if (o.TeamVoiceEnabled && SameAdapter(output.Adapter, teamInputAdapter))
-            return Block(VoiceOutputState.LoopbackWithTeamInput, "输出与队友语音共用同一声道", "请选择第二条虚拟声道或关闭队友语音。", "voice_output_loopback");
-        if (output.Muted || !(output.Volume >= TeamListenCheck.MinVolume))
+        static bool Usable(VoiceOutputChoice d) => d.Id.Length > 0 && !d.Muted && d.Volume >= TeamListenCheck.MinVolume;
+        if (!targets.Any(Usable))
             return Block(VoiceOutputState.DeviceMuted, "输出设备静音或音量不可用", "请在系统声音设置中检查音量。", "voice_output_muted");
-        var monitor = AudioChoice.ResolveMonitorDevice(o.TeamListenOutput, devices);
-        if (o.VoiceOutputMonitor && monitor != null && (monitor.Virtual || IsVirtualAudioAdapter(monitor.Adapter) ||
-            o.TeamVoiceEnabled && SameAdapter(monitor.Adapter, teamInputAdapter)))
-            return Block(VoiceOutputState.MonitorIsVirtual, "本机监听不能使用虚拟声道", "请将收听耳机设为物理设备。", "monitor_loopback");
-        if (o.AutoGamePtt && (!TalkKey.ValidPtt(o.GamePttKey) || ConflictsWithWayuShortcuts(o, o.GamePttKey)))
+        if (o.AutoGamePtt && !ValidPtt(o) && !targets.Any(d => !d.Virtual && Usable(d)))
             return Block(VoiceOutputState.PttKeyConflict, "开麦键与瓦语快捷键冲突", "请设置独立的键盘按键。", "ptt_conflict");
         return new(VoiceOutputState.Ok, "正常", "语音输出已就绪", "可试听当前音色。", "语音输出检测通过。", null);
     }

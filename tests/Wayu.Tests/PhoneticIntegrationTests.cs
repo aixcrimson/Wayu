@@ -15,6 +15,18 @@ public class PhoneticIntegrationTests
     static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
     static TaskCompletionSource Gate() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    [Fact]
+    public void MixedListeningSkipsKanaAndHanButRecognizesFullWidthLatin()
+    {
+        var pack = Pack("Vexor");
+        var plan = new TranslationPlan(new Options { IncomingJapanese = true }, pack);
+        Assert.Null(plan.PrepareVoiceTerms("テスト中文", TranslationFormat.System, default));
+        Assert.False(pack.IsHongKongPhoneticsCreated);
+        var hints = plan.PrepareVoiceTerms("Ｗｅｘｏｒ  Marker.", TranslationFormat.System, default);
+        Assert.Equal(Block, hints?.Block);
+        Assert.Same(pack.HongKong, plan.OutgoingTerms);
+    }
+
     sealed class Mock : HttpMessageHandler
     {
         internal string Asr = Body;
@@ -104,7 +116,7 @@ public class PhoneticIntegrationTests
                 var direct = new TranslationPlan(new Options { JapanMode = jp }, Pack("Vexor"));
                 mock.Reply = source == Source.Dictation ? (jp ? "テスト" : "hello") : "普通";
                 await client.TranslateAsync(source == Source.Dictation ? "中文" : Body, default, plan: direct, source: source);
-                if (jp) Assert.Null(direct.PrepareVoiceTerms(Body, format, default));
+                if (jp) Assert.Null(direct.PrepareVoiceTerms("テスト", format, default));
                 Assert.False(direct.Resources.IsHongKongPhoneticsCreated);
             }
         mock.Reply = "hello";
@@ -218,10 +230,10 @@ public class PhoneticIntegrationTests
             { Plan = new(new Options { JapanMode = mode == "japan" }, pack), ShowPending = pending.Add, Log = writer.NewSession() };
             await Voice(tx);
             Assert.Equal(1, mock.Recognitions);
-            Assert.Equal(mode == "collision", pack.IsHongKongPhoneticsCreated);
+            Assert.Equal(mode is "collision" or "japan", pack.IsHongKongPhoneticsCreated);
             if (mode is "mt" or "japan" or "collision")
             {
-                Assert.Equal(mode == "collision" ? "有提示" : "普通", Assert.Single(messages).Translation);
+                Assert.Equal(mode is "collision" or "japan" ? "有提示" : "普通", Assert.Single(messages).Translation);
                 Assert.Single(mock.Requests);
             }
             else

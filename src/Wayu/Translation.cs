@@ -83,13 +83,13 @@ public sealed partial class Translator
     CancellationWatch? TrackCancellation(Source source, CancellationToken token) =>
         Diagnostics != null && token.CanBeCanceled ? new(Diagnostics[source].CancelExit, token) : null;
 
-    public Task ChatAsync(ChatLine line, long at, int scan = 0) => Plan.Japan || !line.Eligible ? Task.CompletedTask :
+    public Task ChatAsync(ChatLine line, long at, int scan = 0) => !line.Eligible ? Task.CompletedTask :
         RunAsync(Source.Chat, line.Speaker, line.Body, null, at, scan, channel: line.Channel, teamColor: line.ColorTeam,
             author: line.Author, displayBody: line.DisplayBody);
 
     internal Task CorrectChatAsync(ChatAuthor author, ChatLine line, int scan, Action<ChatAuthor>? refresh)
     {
-        if (Plan.Japan || !line.Eligible || session.IsCancellationRequested) return Task.CompletedTask;
+        if (!line.Eligible || session.IsCancellationRequested) return Task.CompletedTask;
         CancellationTokenSource? wake = null;
         lock (author)
         {
@@ -285,6 +285,7 @@ public sealed partial class Translator
             long languageStart, languageMs;
             var reading = correction ? null : author;
             long asrWait = wait;
+            bool spoken = dictation is { VoiceOutput: true } && !dictation.VoiceOutputToken.IsCancellationRequested;
             while (true)
             {
                 stage = "language";
@@ -296,7 +297,7 @@ public sealed partial class Translator
                 languageMs = (long)Stopwatch.GetElapsedTime(languageStart).TotalMilliseconds;
                 ChatLine? better;
                 bool canTranslate = action == ActionKind.Translate && services.Translation.Configured;
-                if (canTranslate && Plan.TryTranslateLocal(body, source, displayBody, out var hitText, out var hitFormatted, out var hitKind) &&
+                if (canTranslate && Plan.TryTranslateLocal(body, source, displayBody, out var hitText, out var hitFormatted, out var hitKind, spoken) &&
                     services.Translation.IsLocalOutputAllowed(hitText, hitFormatted, Plan.Instruction(source)))
                 {
                     local = hitText;
@@ -345,9 +346,9 @@ public sealed partial class Translator
             {
                 if (ShowPending == null || source == Source.Chat) return;
                 string presented = displayBody ?? body;
-                var srcLang = CaptionText.OriginalLanguage(presented, source, Plan.Japan);
+                var srcLang = CaptionText.OriginalLanguage(presented, source, Plan.JapaneseFor(source));
                 var dstLang = dictation == null ? CaptionLanguage.Chinese :
-                    Plan.Japan ? CaptionLanguage.Japanese : CaptionLanguage.Neutral;
+                    Plan.OutgoingJapanese ? CaptionLanguage.Japanese : CaptionLanguage.Neutral;
                 string formatted = CaptionText.Format(presented, srcLang);
                 pendingMessage = new Message(serial, at, source, speaker, formatted, "", soundEnd)
                 {
@@ -356,7 +357,7 @@ public sealed partial class Translator
                     Author = author,
                     Channel = channel,
                     TeamColor = teamColor,
-                    JapaneseOutput = Plan.Japan && dictation != null,
+                    JapaneseOutput = Plan.OutgoingJapanese && dictation != null,
                     PendingTranslation = true,
                     OriginalLanguage = srcLang,
                     TranslationLanguage = dstLang
@@ -413,7 +414,7 @@ public sealed partial class Translator
                 dictation.CheckCurrent();
                 stats?.TranslationQueue.Add(0); // ASR and the outgoing translation use a single grant.
                 Entry? hit;
-                lock (Memory.Outgoing) hit = Memory.Outgoing.Get(body);
+                lock (Memory.Outgoing) hit = Memory.Outgoing.Get(new TranslationKey(body, spoken ? "tts" : ""));
                 if (hit != null)
                 {
                     (requestId, requestSession) = (hit.Request, hit.Session);
@@ -424,18 +425,22 @@ public sealed partial class Translator
                 {
                     stage = "translation";
                     PublishPending();
-                    var request = NextRequest(trace);
-                    requestId = request.Id;
-                    translation = await TranslateReplyAsync(body, request, wait, dictation);
+                    ModelRequest NewRequest()
+                    {
+                        var request = NextRequest(trace);
+                        requestId = request.Id;
+                        return request;
+                    }
+                    translation = await TranslateReplyAsync(body, wait, dictation, NewRequest, spoken);
                     route = "cloud";
                 }
                 ReleaseSlot();
             }
             session.ThrowIfCancellationRequested();
             string presentedSource = displayBody ?? body;
-            var originalLanguage = CaptionText.OriginalLanguage(presentedSource, source, Plan.Japan);
+            var originalLanguage = CaptionText.OriginalLanguage(presentedSource, source, Plan.JapaneseFor(source));
             var outputLanguage = action == ActionKind.ShowOriginal ? originalLanguage : dictation == null ?
-                CaptionLanguage.Chinese : Plan.Japan ? CaptionLanguage.Japanese : CaptionLanguage.Neutral;
+                CaptionLanguage.Chinese : Plan.OutgoingJapanese ? CaptionLanguage.Japanese : CaptionLanguage.Neutral;
             string original = CaptionText.Format(presentedSource, originalLanguage);
             string output = action == ActionKind.ShowOriginal ? original : localOutput ?? CaptionText.Format(translation, outputLanguage);
             if (Log.Detailed)
@@ -468,12 +473,12 @@ public sealed partial class Translator
                 Channel = channel,
                 TeamColor = teamColor,
                 Copy = copy,
-                JapaneseOutput = Plan.Japan && dictation != null && action == ActionKind.Translate,
+                JapaneseOutput = Plan.OutgoingJapanese && dictation != null && action == ActionKind.Translate,
                 OriginalOnly = action == ActionKind.ShowOriginal,
                 OriginalLanguage = originalLanguage,
-                ExpectsVoiceOutput = !Plan.Japan && dictation is { VoiceOutput: true } &&
+                ExpectsVoiceOutput = dictation is { VoiceOutput: true } &&
                     !dictation.VoiceOutputToken.IsCancellationRequested && copy != CopyResult.Command &&
-                    TtsTextNormalizer.Normalize(output).Length > 0,
+                    TtsTextNormalizer.Normalize(output, Plan.OutgoingJapanese).Length > 0,
                 TranslationLanguage = outputLanguage
             };
             bool repaint = false;

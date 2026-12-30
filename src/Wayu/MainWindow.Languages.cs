@@ -7,61 +7,101 @@ public partial class MainWindow
 {
     async void SwitchMode(object sender, RoutedEventArgs e)
     {
+        ResetVoiceClear();
         bool japan = sender == JapanMode;
         if (!ready || settings.JapanMode == japan) return;
-        if (running != null || pickingArea || VoiceBusy || routeChanging)
+        SyncModeIndicator(true);
+        if (running != null || pickingArea || VoiceBusy || routeChanging || applyingSar || driverInstalling)
         {
             Feedback.Text = VoiceBusy ? "请先结束试听或下载。" : "请先暂停翻译再切换模式";
         }
-        else if(!externalAudio&&!japan&&sarHost?.Endpoints.Tx==null&&settings.AudioRouting?.Send(false)==true&&
-            MessageBox.Show(this,"切回港服将重新准备瓦语麦克风，请核对游戏语音输入。","切换港服",MessageBoxButton.YesNo,MessageBoxImage.Question)!=MessageBoxResult.Yes)
-        { }
         else if (TrySave(settings with { JapanMode = japan }))
         {
             settings.JapanMode = japan;
-            if (japan)
-            {
-                ocrPool.Reset();
-                localVoiceModel.Reset();
-            }
+            if (japan) localVoiceModel.Reset();
             translationMemory.Clear();
             ApplyMode();
-            if(!externalAudio&&settings.AudioRouting is {Valid:true} plan&&(sarHost!=null||AudioRouting.ShouldRestore(plan,japan)))
+            Motion.Enter(Direction, 0, 0, 140);
+            Motion.Enter(PreviewScroll, 0, 0, 140);
+            if (settings.AudioRouting is { Valid: true } plan && (sarHost != null || AudioRouting.ShouldRestore(plan, japan)))
             {
-                await RebuildSarAsync(plan,false,false);
-                draft=null;LoadDevices(false);RefreshSarStatus();
+                await RebuildSarAsync(plan, false, false);
+                ResetSarDraft(); LoadDevices(); RefreshSarStatus();
             }
             else Feedback.Text = "";
             return;
         }
         JapanMode.IsChecked = settings.JapanMode;
         HongKongMode.IsChecked = !settings.JapanMode;
+        SyncModeIndicator(true);
+    }
+
+    void RefreshLanguageControls()
+    {
+        ModePicker.IsEnabled = running == null && !pickingArea && !VoiceBusy && !routeChanging && !applyingSar && !driverInstalling;
+        IncomingJapaneseToggle.IsEnabled = ModePicker.IsEnabled && !settings.OutgoingJapanese;
+    }
+
+    void ToggleIncomingJapanese(object sender, RoutedEventArgs e)
+    {
+        bool next = IncomingJapaneseToggle.IsChecked == true;
+        if (ready && !refreshing && IncomingJapaneseToggle.IsEnabled && !settings.OutgoingJapanese &&
+            next != settings.IncomingJapanese && TrySave(settings with { IncomingJapanese = next }))
+        {
+            settings.IncomingJapanese = next;
+            translationMemory.Clear();
+            RefreshIncomingLanguage();
+            RefreshLabels();
+            RefreshPauseBinding();
+            RenderSample();
+        }
+        IncomingJapaneseToggle.IsChecked = settings.ListenJapanese;
+    }
+
+    void RefreshIncomingLanguage()
+    {
+        IncomingJapaneseToggle.IsChecked = settings.ListenJapanese;
+        RefreshLanguageControls();
+        TranslationCard.SetMode(settings.ListenJapanese, settings.OutgoingJapanese);
+        SpeechCard.SetMode(settings.TeamVoiceEnabled && settings.ListenJapanese, settings.OutgoingJapanese);
+        ChatToggle.ToolTip = settings.ListenJapanese
+            ? "读取聊天选区\n日语或英语占一半或以上的私聊也可能发送给翻译服务"
+            : "读取聊天选区\n英语占一半或以上的私聊也可能发送给翻译服务";
     }
 
     void ApplyMode()
     {
-        bool jp = settings.JapanMode;
+        bool jp = settings.OutgoingJapanese;
         JapanMode.IsChecked = jp;
         HongKongMode.IsChecked = !jp;
+        SyncModeIndicator(ready);
         ChatToggle.IsChecked = settings.ReadsChat;
-        ChatToggle.IsEnabled = ChatJump.IsEnabled = ChatCard.IsEnabled = AreaButton.IsEnabled = !jp;
-        ChatToggle.Content = jp ? "文字聊天（日服暂未开放）" : "文字聊天";
-        ChatToggle.ToolTip = jp ? "日服不读取屏幕" : "读取聊天选区\n英语占一半或以上的私聊也可能发送给翻译服务";
-        ChatFilterSlot.Visibility = jp ? Visibility.Collapsed : Visibility.Visible;
+        ChatToggle.IsEnabled = ChatJump.IsEnabled = ChatCard.IsEnabled = AreaButton.IsEnabled = true;
+        ChatJump.Visibility = ChatCard.Visibility = AreaButton.Visibility = AreaKeyLabel.Visibility =
+            ChatFilterSlot.Visibility = Visibility.Visible;
+        ChatToggle.Content = "文字聊天";
         DictationToggle.Content = DictationLabel.Text = settings.DictationLabel;
         AutomationProperties.SetName(DictationButton, settings.DictationLabel + "快捷键");
-        VoiceOutputSlot.Visibility = VoiceOutputToggle.Visibility = VoiceOutputKeyLabel.Visibility = VoiceOutputKeyButton.Visibility =
-            VoiceOutputCard.Visibility = GamePttLabel.Visibility = GamePttButton.Visibility = GamePttHint.Visibility = jp ? Visibility.Collapsed : Visibility.Visible;
-        if(!externalAudio)RefreshSarModeVisibility();
-        if (jp) GamePttHint.Text = "";
-        else if (ready && (SettingsPanel.Visibility == Visibility.Visible || ModelsPanel.Visibility == Visibility.Visible)) RefreshVoiceDevices();
-        TranslationCard.SetMode(jp);
-        SpeechCard.SetMode(jp);
+        VoiceOutputSlot.Visibility = VoiceOutputToggle.Visibility = VoiceOutputCard.Visibility = Visibility.Visible;
+        VoiceOutputJump.Content = settings.VoiceOutputLabel;
+        VoiceOutputCardTitle.Text = settings.VoiceOutputLabel;
+        AutomationProperties.SetName(VoiceOutputToggle, settings.VoiceOutputLabel);
+        string voiceLabel = jp ? "日语音色" : "英文音色";
+        VoiceOutputVoiceLabel.Text = voiceLabel;
+        AutomationProperties.SetName(VoiceOutputVoiceCombo, voiceLabel);
+        string destLabel = jp ? "日文播报到" : "英文播报到";
+        EnglishDestinationLabel.Text = destLabel;
+        AutomationProperties.SetName(EnglishDestination, destLabel);
+        RefreshVoiceOutputKeyChoices();
+        SyncVoiceControls();
+        RefreshSarModeVisibility();
+        if (ready && (SettingsPanel.Visibility == Visibility.Visible || ModelsPanel.Visibility == Visibility.Visible)) RefreshVoiceDevices();
+        RefreshIncomingLanguage();
         RefreshChatArea();
         RefreshCaptionHints();
         RefreshAudioOptions();
         RenderSample();
     }
 
-    bool JapaneseAsrUnavailable => settings.JapanMode && models.Current.Speech.Protocol == "hy";
+    bool JapaneseAsrUnavailable => settings.TeamVoiceEnabled && settings.ListenJapanese && models.Current.Speech.Protocol == "hy";
 }

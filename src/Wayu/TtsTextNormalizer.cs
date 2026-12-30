@@ -24,18 +24,18 @@ internal static partial class TtsTextNormalizer
     [GeneratedRegex(@"\b[BCDFGHJKLMNPQRSTVWXZ]{2,3}\b")]
     private static partial Regex ConsonantAcronymRegex();
 
-    [GeneratedRegex(@"(?<=[.!?;])\s+")]
+    [GeneratedRegex(@"(?<=[.!?;])\s+|(?<=[。！？])\s*")]
     private static partial Regex SentenceBreakRegex();
 
-    [GeneratedRegex(@"(?<=,)\s+")]
+    [GeneratedRegex(@"(?<=,)\s+|(?<=[、，])\s*")]
     private static partial Regex CommaBreakRegex();
 
 
-    internal static string Normalize(string raw)
+    internal static string Normalize(string raw, bool japan = false)
     {
         if (string.IsNullOrWhiteSpace(raw)) return "";
         string text;
-        try { text = raw.Replace("…", ". ").Normalize(NormalizationForm.FormKC); }
+        try { text = raw.Replace("…", japan ? "。" : ". ").Normalize(NormalizationForm.FormKC); }
         catch (ArgumentException) { text = raw; }
         if (TranslationPlan.ContainsCommand(text)) return "";
 
@@ -46,11 +46,23 @@ internal static partial class TtsTextNormalizer
             else if (char.IsControl(c)) continue;
             else if (c is '’' or '‘' or 'ʼ') sb.Append('\'');
             else if (c is '“' or '”') sb.Append('"');
-            else if (c is '—' or '–') sb.Append(", ");
+            else if (c is '—' or '–') sb.Append(japan ? "、" : ", ");
             else sb.Append(c);
         }
         string cleaned = WhitespaceRegex().Replace(sb.ToString(), " ").Trim();
-        if (!cleaned.Any(char.IsAsciiLetterOrDigit) || TranslationPlan.ContainsCommand(cleaned)) return "";
+        if (TranslationPlan.ContainsCommand(cleaned)) return "";
+        if (japan)
+        {
+            bool speakable = false;
+            foreach (var r in cleaned.EnumerateRunes())
+            {
+                if (r.IsAscii && Rune.IsLetterOrDigit(r) || Language.Han(r) ||
+                    r.Utf16SequenceLength == 1 && Language.Kana((char)r.Value))
+                { speakable = true; break; }
+            }
+            return speakable ? cleaned : "";
+        }
+        if (!cleaned.Any(char.IsAsciiLetterOrDigit)) return "";
         cleaned = NegativeNumberRegex().Replace(cleaned, "minus $1");
         cleaned = VersusRegex().Replace(cleaned, "$1 v $2");
         cleaned = SlashRegex().Replace(cleaned, " or ");

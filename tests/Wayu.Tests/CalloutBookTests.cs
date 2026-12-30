@@ -63,6 +63,25 @@ internal static class CalloutFixtures
 public class CalloutBookTests(ITestOutputHelper output)
 {
     [Fact]
+    public void SpokenBindingsRejectConflictingStandardsIndependently()
+    {
+        var rows = CalloutFixtures.SyntheticRows();
+        var pack = CalloutFixtures.Pack(rows: rows);
+        Assert.True(pack.Callouts.TryTranslate(false, Source.Dictation, "甲号标记30", null, out var speech, true));
+        Assert.Equal("Alpha mark 30", speech);
+        Assert.Equal("Alpha", Assert.Single(pack.HongKong.Match("甲号", true, spoken: true)).Target);
+        var extra = (string[])rows[0].Clone();
+        extra[3] = "Other";
+        var conflict = CalloutFixtures.Pack(rows: [.. rows, extra]);
+        Assert.True(conflict.Callouts.TryTranslate(false, Source.Dictation, "甲号标记30", null, out var copy));
+        Assert.Equal("ap mark 30", copy);
+        Assert.False(conflict.Callouts.TryTranslate(false, Source.Dictation, "甲号标记30", null, out _, true));
+        Assert.Empty(conflict.HongKong.Match("甲号", true, spoken: true));
+        rows[0][3] = "";
+        Assert.Empty(new TermBook(rows, false).Match("甲号", true, spoken: true));
+    }
+
+    [Fact]
     public void SyntheticCategoriesBindOnlyTheirOwnIntegerTemplates()
     {
         string[][] rows = [
@@ -411,14 +430,14 @@ public class CalloutBookTests(ITestOutputHelper output)
             await hkTx.ChatAsync(circled, 3);
             Assert.Single(api.Prompts);
 
-            // JP mode ChatAsync does nothing (not a supported route)
+            // JP mode ChatAsync shares JP incoming callout bucket
             var jpShown = new List<Message>();
             var jpTx = new Translator(api.Services, jpShown.Add, Assert.Fail, default)
             {
                 Plan = new(new Options { JapanMode = true }, pack)
             };
-            await jpTx.ChatAsync(new("队伍", "Peer", "Alpha 120 pt"), 4);
-            Assert.Empty(jpShown);
+            await jpTx.ChatAsync(new("队伍", "たろう", "Alpha 120 pt"), 4);
+            Assert.Equal("甲别标记120", Assert.Single(jpShown).Translation);
 
             // Voice & Dictation via stubbed ASR (0 MT calls)
             int mtCalls = 0;

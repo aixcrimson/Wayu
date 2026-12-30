@@ -209,11 +209,12 @@ public sealed class CaptionBoard : Border
             original.Visibility = originalOnly ? Visibility.Collapsed : Visibility.Visible;
             ApplyLanguage(translated, reply?.TranslationLanguage ?? CaptionLanguage.Neutral);
             ApplyLanguage(original, reply?.OriginalLanguage ?? CaptionLanguage.Neutral);
+            var previousStatus = status.Text;
             status.Text = phase == ReplyPhase.Preparing ? "准备中" :
                 phase == ReplyPhase.Recording ? "录音中" :
                 phase == ReplyPhase.Translating ? "翻译中" :
                 phase == ReplyPhase.Speaking ? "播报中" :
-                reply?.VoiceOutput == VoiceOutputResult.Played ? "英文已播报" :
+                reply?.VoiceOutput == VoiceOutputResult.Played ? (reply.JapaneseOutput ? "日文已播报" : "英文已播报") :
                 reply?.VoiceOutput == VoiceOutputResult.BothPlayed ? "已播报 · 已写入虚拟麦克风" :
                 reply?.VoiceOutput == VoiceOutputResult.GamePlayed ? "已写入虚拟麦克风" :
                 reply?.VoiceOutput == VoiceOutputResult.LocalPlayedGameUnavailable ? "已播报 · 游戏未接入" :
@@ -223,6 +224,7 @@ public sealed class CaptionBoard : Border
                 reply?.VoiceOutput == VoiceOutputResult.GameNotForeground ? "请切回游戏" :
                 reply?.VoiceOutput == VoiceOutputResult.LocalUnavailable ? "本机设备不可用" :
                 reply?.VoiceOutput == VoiceOutputResult.OutputUnavailable ? "播报设备未接入" :
+                reply?.VoiceOutput == VoiceOutputResult.UnsupportedBackend ? "当前语音模型不支持" :
                 reply?.VoiceOutput == VoiceOutputResult.Failed ? "语音播报失败" :
                 reply?.VoiceOutput == VoiceOutputResult.Canceled ? "已取消播报" : reply?.Copy switch
             {
@@ -234,8 +236,9 @@ public sealed class CaptionBoard : Border
                 CopyResult.Failed => "未复制 · 剪贴板不可用",
                 _ => ""
             };
+            if (status.Text != previousStatus && status.Text.Length != 0) Motion.Enter(status, .45, 0, 110);
             status.Foreground = phase == ReplyPhase.Speaking || reply?.VoiceOutput is VoiceOutputResult.Played or VoiceOutputResult.BothPlayed or VoiceOutputResult.GamePlayed ? Speech :
-                reply?.VoiceOutput is VoiceOutputResult.Failed or VoiceOutputResult.Canceled or VoiceOutputResult.LocalPlayedGameUnavailable or VoiceOutputResult.GamePlayedLocalUnavailable or VoiceOutputResult.GameUnavailable or VoiceOutputResult.GameWaiting or VoiceOutputResult.GameNotForeground or VoiceOutputResult.LocalUnavailable or VoiceOutputResult.OutputUnavailable ? Warning :
+                reply?.VoiceOutput is VoiceOutputResult.Failed or VoiceOutputResult.Canceled or VoiceOutputResult.LocalPlayedGameUnavailable or VoiceOutputResult.GamePlayedLocalUnavailable or VoiceOutputResult.GameUnavailable or VoiceOutputResult.GameWaiting or VoiceOutputResult.GameNotForeground or VoiceOutputResult.LocalUnavailable or VoiceOutputResult.OutputUnavailable or VoiceOutputResult.UnsupportedBackend ? Warning :
                 reply?.Copy is null or CopyResult.Copied ? Speech : Warning;
             status.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             statusColumn.MaxWidth = status.Text.Length == 0 ? 0 : Math.Min(112, status.DesiredSize.Width + 1);
@@ -257,6 +260,10 @@ public sealed class CaptionBoard : Border
     static Border Separator() => new() { Height = 1, Background = Divider, Margin = new(0, 6, 0, 6) };
 
     // Only the overlay has separate bounds above and below the saved position.
+    readonly (long Id, bool Pending)[] previousRows = new (long, bool)[Timeline.HistoryCapacity];
+    int previousCount;
+    bool wasHistory;
+    long lastArrivalTick = -90;
     readonly RowSlot[] slots = Enumerable.Range(0, Timeline.HistoryCapacity).Select(_ => new RowSlot()).ToArray();
     readonly StackPanel older = new(), recent = new() { VerticalAlignment = VerticalAlignment.Top };
     readonly ScrollViewer olderScroll = CreateScroll(), recentScroll = CreateScroll();
@@ -297,8 +304,23 @@ public sealed class CaptionBoard : Border
             Pair.Children.Add(Primary);
         }
 
+        static void ResetMotion(UIElement element)
+        {
+            if (element.HasAnimatedProperties) Motion.Stop(element, OpacityProperty);
+            if (element.Opacity != 1) element.Opacity = 1;
+            if (element.RenderTransform is TransformGroup group)
+                foreach (Transform child in group.Children)
+                    if (child is TranslateTransform t)
+                    {
+                        Motion.Stop(t, TranslateTransform.YProperty);
+                        if (t.Y != 0) t.Y = 0;
+                    }
+        }
+
         public void Reset()
         {
+            ResetMotion(Line);
+            ResetMotion(Primary);
             if (Pair.Children.Count > 1) Pair.Children.RemoveAt(1);
             Clear(Who, 14, Team);
             Clear(Primary, 18, Brushes.White);
@@ -338,7 +360,12 @@ public sealed class CaptionBoard : Border
         double labelSize = Math.Clamp(fontSize - 4, 13, 16);
         if (showPanel) replyPanel.Configure(fontSize, labelSize, ReserveReply, above);
         UpdateReply();
-        if (rows.Length == 0 && !showPanel) return;
+        if (rows.Length == 0 && !showPanel)
+        {
+            previousCount = 0;
+            wasHistory = hideReply;
+            return;
+        }
         int split = double.IsFinite(above) && hideReply ? Math.Max(0, rows.Length - Timeline.DefaultCapacity) : 0;
         for (int i = 0; i < rows.Length; i++)
         {
@@ -401,6 +428,41 @@ public sealed class CaptionBoard : Border
         brand.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         double chrome = Padding.Top + Padding.Bottom + BorderThickness.Top + BorderThickness.Bottom;
         layout.Children.Add(Viewport(recentScroll, recent, Math.Max(1, below - chrome - brand.DesiredSize.Height)));
+        AnimateRows(rows, hideReply, split);
+    }
+
+    // 仅比较两个小快照。视觉行会复用，不能用行号判断新消息或补译。
+    void AnimateRows(Caption[] rows, bool history, int split)
+    {
+        int count = Math.Min(rows.Length, previousRows.Length);
+        if (Motion.CanAnimate(this))
+        {
+            if (!wasHistory && history && split > 0) Motion.Enter(older, .35, 0, 140);
+            else if (wasHistory == history)
+            {
+                long now = Environment.TickCount64;
+                for (int i = count - 1; i >= 0; --i)
+                {
+                    var message = rows[i].Message;
+                    int j = 0;
+                    while (j < previousCount && previousRows[j].Id != message.Id) j++;
+                    if (j < previousCount)
+                    {
+                        if (previousRows[j].Pending && !message.PendingTranslation)
+                            Motion.Enter(slots[i].Primary, .45, 2, 120);
+                    }
+                    else if (now - lastArrivalTick >= 90)
+                    {
+                        Motion.Enter(slots[i].Line, .72, 3, 115);
+                        lastArrivalTick = now;
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < count; ++i)
+            previousRows[i] = (rows[i].Message.Id, rows[i].Message.PendingTranslation);
+        previousCount = count;
+        wasHistory = history;
     }
 }
 
@@ -457,6 +519,12 @@ public sealed class Overlay : Window
         public uint Flags;
     }
     public readonly CaptionBoard Board = new();
+    readonly System.Windows.Threading.DispatcherTimer badgeTimer = new() { Interval = TimeSpan.FromMilliseconds(1060) };
+    internal readonly TextBlock LockBadge = new()
+    {
+        Background = new SolidColorBrush(Color.FromArgb(190, 20, 24, 32)), Foreground = Brushes.White,
+        FontSize = 12, Padding = new Thickness(6, 2, 6, 2), Visibility = Visibility.Collapsed
+    };
     nint Handle => new WindowInteropHelper(this).Handle;
     Func<Screen>? dragScreen;
     bool positioning, displayChanging;
@@ -466,7 +534,7 @@ public sealed class Overlay : Window
     internal Point CaptionPosition { get; private set; }
     internal event Action? DisplayChanged;
     internal event Action? DragCompleted;
-    readonly System.Windows.Threading.DispatcherTimer scrollTimer = new() { Interval = TimeSpan.FromMilliseconds(40) };
+    readonly System.Windows.Threading.DispatcherTimer scrollTimer = new() { Interval = TimeSpan.FromMilliseconds(16) };
     long scrollStarted, replyStarted;
     (long Id, bool Pending)? scrollingReply;
     internal void ScrollOverflow(long now)
@@ -498,12 +566,22 @@ public sealed class Overlay : Window
     public Overlay(Options options)
     {
         scrollTimer.Tick += (_, _) => ScrollOverflow(Environment.TickCount64);
-        Closed += (_, _) => scrollTimer.Stop();
+        badgeTimer.Tick += (_, _) =>
+        {
+            badgeTimer.Stop();
+            Motion.FadeOut(LockBadge, onCompleted: () => LockBadge.Visibility = Visibility.Collapsed);
+        };
+        Closed += (_, _) => { scrollTimer.Stop(); badgeTimer.Stop(); };
         Title = "瓦语字幕";
         AllowsTransparency = true; WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize;
         Background = Brushes.Transparent; Topmost = true; ShowActivated = false; ShowInTaskbar = false;
         // EnsureHandle creates the native window before the first SizeToContent measurement.
-        Width = 405; Height = Board.MinHeight; SizeToContent = SizeToContent.Height; Content = Board;
+        Width = 405; Height = Board.MinHeight; SizeToContent = SizeToContent.Height; Content = new Grid
+        {
+            Children = { Board, new Canvas { IsHitTestVisible = false, Children = { LockBadge } } }
+        };
+        Canvas.SetRight(LockBadge, 6);
+        Canvas.SetBottom(LockBadge, 4);
         Left = options.Left ?? CaptionPlacement.Gap;
         Top = options.Top ?? CaptionPlacement.DefaultTop(SystemParameters.PrimaryScreenHeight);
         SourceInitialized += (_, _) =>
@@ -533,6 +611,13 @@ public sealed class Overlay : Window
         if (after == before) return;
         CaptionPosition = new(after.X, after.Y + (Board.Above?.ActualHeight ?? 0));
         DragCompleted?.Invoke();
+    }
+
+    internal void RestorePosition(Point anchor)
+    {
+        Place(anchor.X, anchor.Y, VisualTreeHelper.GetDpi(this));
+        FitToDisplay();
+        CaptionPosition = anchor;
     }
 
     void Place(double left, double top, DpiScale dpi)
@@ -695,6 +780,16 @@ public sealed class Overlay : Window
     }
     public void Lock(bool value)
     {
+        if (Locked != value && IsVisible)
+        {
+            LockBadge.Text = value ? "位置已锁定" : "已解锁 · 可拖动";
+            Motion.Stop(LockBadge, OpacityProperty);
+            LockBadge.Opacity = 1;
+            LockBadge.Visibility = Visibility.Visible;
+            Motion.Enter(LockBadge, 0, 3, 130);
+            badgeTimer.Stop();
+            badgeTimer.Start();
+        }
         Locked = value;
         Board.BorderBrush = value ? CaptionBoard.DefaultBorder : Brushes.White;
         IsHitTestVisible = !value; Cursor = value ? Cursors.Arrow : Cursors.SizeAll;

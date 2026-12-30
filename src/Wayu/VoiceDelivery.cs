@@ -32,6 +32,10 @@ internal sealed class VoiceDelivery(AudioSelections selection,IVoiceOutputPlayer
     IVoiceOutputPlayer? gamePlayer,Func<VoiceBranchState> localState,Func<VoiceBranchState> gameState,
     IPttKeyHolder? ptt,Options settings,Func<bool>? gameForeground=null,Func<int,bool>? held=null,Func<string>? gameEpoch=null)
 {
+    readonly int gameKey = settings.GamePttKey;
+    internal volatile VoicePlaybackParams Playback = new(settings.VoiceOutputSpeedPercent,
+        settings.VoiceOutputVolume, selection.LocalVolume);
+
     // A prepared route with an authorized auto key may open its own client
     // stream; manual playback requires an already stable active stream.
     internal static VoiceBranchState GameRouteState(bool prepared,bool automatic,bool validPtt,bool active)=>
@@ -67,8 +71,9 @@ internal sealed class VoiceDelivery(AudioSelections selection,IVoiceOutputPlayer
     internal async Task<VoiceDeliveryResult> PlayStreamAsync(IStreamingSpeechSynthesizer synth,
         VoiceSynthesisCache.CacheKey key,VoiceSynthesisCache? cache,Action<bool,bool>? pttEvent,
         CancellationToken ct,string? expectedEpoch=null,Action<bool,Exception>? onBranchFailed=null,
-        Action? renderCompat=null,Action<StreamPlaybackMetrics>? report=null)
+        Action? renderCompat=null,Action<StreamPlaybackMetrics>? report=null, VoicePlaybackParams? playback=null)
     {
+        playback ??= Playback;
         using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(ct);
         using var buffer=new StreamingVoiceBuffer(lifetime.Token);
         long start=Environment.TickCount64,synthDone=-1;
@@ -77,7 +82,7 @@ internal sealed class VoiceDelivery(AudioSelections selection,IVoiceOutputPlayer
         {
             try
             {
-                var done=await synth.ProduceAsync(key.NormalizedText,new(key.VoiceId,key.SpeedPercent),
+                var done=await synth.ProduceAsync(key.NormalizedText,new(key.VoiceId,key.SpeedPercent,key.Japan),
                     (pcm,token)=>{token.ThrowIfCancellationRequested();buffer.Append(pcm);return ValueTask.CompletedTask;},
                     lifetime.Token).ConfigureAwait(false);
                 buffer.Complete();
@@ -91,7 +96,7 @@ internal sealed class VoiceDelivery(AudioSelections selection,IVoiceOutputPlayer
         async Task<VoiceDeliveryResult> Play()
         {
             await buffer.Ready.ConfigureAwait(false);
-            return await PlayAsync(default,pttEvent,lifetime.Token,expectedEpoch,onBranchFailed,renderCompat,buffer).ConfigureAwait(false);
+            return await PlayAsync(default,pttEvent,lifetime.Token,expectedEpoch,onBranchFailed,renderCompat,buffer,playback).ConfigureAwait(false);
         }
         var producer=Produce();
         var playing=Play();
@@ -109,8 +114,9 @@ internal sealed class VoiceDelivery(AudioSelections selection,IVoiceOutputPlayer
 
     internal string? CaptureGameEpoch()=>gameEpoch?.Invoke();
     internal async Task<VoiceDeliveryResult> PlayAsync(SynthesizedAudio audio,Action<bool,bool>? pttEvent,CancellationToken ct,string? expectedEpoch=null,
-        Action<bool,Exception>? onBranchFailed=null,Action? renderCompat=null,StreamingVoiceBuffer? stream=null)
+        Action<bool,Exception>? onBranchFailed=null,Action? renderCompat=null,StreamingVoiceBuffer? stream=null, VoicePlaybackParams? playback=null)
     {
+        playback ??= Playback;
         long start=Environment.TickCount64;
         var local=Task.Run(()=>PlayOne(false),CancellationToken.None);
         var game=Task.Run(()=>PlayOne(true),CancellationToken.None);
@@ -140,8 +146,8 @@ internal sealed class VoiceDelivery(AudioSelections selection,IVoiceOutputPlayer
                 if(player==null)return new(VoiceBranchState.Unavailable);
                 int lostFocus=0;
                 // A user-held key belongs to the user. Never inject a second down or release it.
-                bool manual=tx&&ptt!=null&&held?.Invoke(settings.GamePttKey)==true;
-                bool StillHeld()=>!manual||held!(settings.GamePttKey);
+                bool manual=tx&&ptt!=null&&held?.Invoke(gameKey)==true;
+                bool StillHeld()=>!manual||held!(gameKey);
                 // A foreground loss cancels only Tx, even while waiting to acquire
                 // its capture flow or to finish the PTT tail. Never replay the old
                 // sentence after switching back; the next utterance is independent.
@@ -165,12 +171,12 @@ internal sealed class VoiceDelivery(AudioSelections selection,IVoiceOutputPlayer
                 try
                 {
                     var r=new VoicePlaybackRequest(audio,tx?SarVoicePlayer.Target:selection.LocalOutput,
-                        (tx?settings.VoiceOutputVolume:selection.LocalVolume)/100f,null,0)
+                        (tx ? playback.GameVolume : playback.LocalVolume)/100f,null,0)
                     { Stream=stream,IsolateReader=stream!=null,RenderCompat=renderCompat,PrimaryStarted=()=>Interlocked.CompareExchange(ref first,Environment.TickCount64-start,-1),RouteEpoch=tx?expectedEpoch:null };
                     // No lease or automatic keypress for the physical output. The
                     // game player alone owns the lease and verifies stream continuity.
                     await StreamingVoicePlayback.PlayCompleteAsync(player,r,tx&&!manual?ptt:null,
-                        settings.GamePttKey,tx?pttEvent:null,token).ConfigureAwait(false);
+                        gameKey,tx?pttEvent:null,token).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
                     if(stream is {CompleteSuccessfully:false})throw new InvalidOperationException("Incomplete playback.");
                     return new(VoiceBranchState.Completed,Interlocked.Read(ref first),Environment.TickCount64-start);

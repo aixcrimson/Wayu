@@ -42,7 +42,7 @@
             </Border>
         </Grid>
         <Grid Name="Zoom" Visibility="Collapsed" Margin="16">
-            <Border Style="{StaticResource Card}" Padding="16">
+            <Border Name="ZoomCard" Style="{StaticResource Card}" Padding="16">
                 <Grid>
                     <StackPanel VerticalAlignment="Top" HorizontalAlignment="Left">
                         <Button Name="BackButton" Tag="&#xE72B;" Content="返回" Click="Back"/>

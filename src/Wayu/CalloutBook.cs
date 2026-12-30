@@ -46,12 +46,15 @@ internal sealed class CalloutBook
         string TargetEntity, string TargetPart0, string TargetPart1, string TargetPart2, bool TargetFirstIsEntity,
         int RuleIndex, int VariantOrdinal, int EntityRow, string EntitySource, bool IsBare)
     {
-        internal string Render(int value)
+        internal string? SpokenTargetEntity { get; set; }
+
+        internal string Render(int value, bool spoken = false)
         {
+            string entity = spoken ? SpokenTargetEntity! : TargetEntity;
             string num = value.ToString(CultureInfo.InvariantCulture);
             return TargetFirstIsEntity
-                ? string.Concat(TargetPart0, TargetEntity, TargetPart1, num, TargetPart2)
-                : string.Concat(TargetPart0, num, TargetPart1, TargetEntity, TargetPart2);
+                ? string.Concat(TargetPart0, entity, TargetPart1, num, TargetPart2)
+                : string.Concat(TargetPart0, num, TargetPart1, entity, TargetPart2);
         }
     }
 
@@ -538,7 +541,10 @@ internal sealed class CalloutBook
 
     sealed record SlotDef(string Name, bool IsGlossary, string? Category, int Min, int Max, CalloutNumberMode Mode, string? ModeLabel);
 
-    sealed record BucketEntity(int Row, string Source, string Key, int TokenCount, string Target, List<string> Duplicates);
+    sealed record BucketEntity(int Row, string Source, string Key, int TokenCount, string Target, List<string> Duplicates)
+    {
+        internal string? SpokenTarget { get; set; }
+    }
 
     static readonly int[][] BucketSourceCols = [[3], [5, 3], [1], [1]];
     static readonly int[] BucketTargetCol = [1, 1, 3, 5];
@@ -560,6 +566,14 @@ internal sealed class CalloutBook
         if (!categoryExists) throw new InvalidDataException();
 
         // Cross-category & cross-row ambiguity scan across ALL rows in the workbook.
+        var spokenNormTarget = new Dictionary<string, string?>();
+        var spokenTokTarget = new Dictionary<string, string?>();
+        static void Track(Dictionary<string, string?> table, string key, string standard)
+        {
+            if (standard.Length == 0 || table.TryGetValue(key, out var prior) && prior != standard)
+                table[key] = null;
+            else table[key] = standard;
+        }
         var normTarget = new Dictionary<string, string?>(StringComparer.Ordinal);
         var tokTarget = new Dictionary<string, string?>(StringComparer.Ordinal);
         var otherNorm = new HashSet<string>(StringComparer.Ordinal);
@@ -568,6 +582,7 @@ internal sealed class CalloutBook
         foreach (var row in rows)
         {
             bool isOther = row[0] != category;
+            string standard = TermBook.StandardTarget(row, tgtCol);
             string to = TermBook.PreferredTarget(row, tgtCol);
             foreach (int col in srcCols)
             foreach (string name in TermBook.Names(row, col))
@@ -575,6 +590,7 @@ internal sealed class CalloutBook
                 string nk = TermBook.Normalize(name);
                 if (nk.Length > 0)
                 {
+                    if (bucket >= 2) Track(spokenNormTarget, nk, standard);
                     if (isOther) otherNorm.Add(nk);
                     if (to.Length > 0)
                     {
@@ -584,6 +600,7 @@ internal sealed class CalloutBook
                 }
                 if (TryTokenizeEntity(name, out string tk, out _))
                 {
+                    if (bucket >= 2) Track(spokenTokTarget, tk, standard);
                     if (isOther) otherTok.Add(tk);
                     if (to.Length > 0)
                     {
@@ -649,16 +666,20 @@ internal sealed class CalloutBook
                     if (!TryTokenizeEntity(target, out _, out _))
                         throw new InvalidDataException();
 
+                    string? spoken = spokenNormTarget.GetValueOrDefault(nk);
+                    if (spoken == null || spokenTokTarget.GetValueOrDefault(key) != spoken ||
+                        spoken.Length > MaxEntityLength || !TryTokenizeEntity(spoken, out _, out _)) spoken = null;
                     if (byKey.TryGetValue(key, out var existing))
                     {
                         if (existing.Target != target) throw new InvalidDataException();
+                        if (existing.SpokenTarget != spoken) existing.SpokenTarget = null;
                         existing.Duplicates.Add(name);
                         auditEntities.Add(new(slotName, bucket, excelRow, colLetter, name, key, target, "duplicate"));
                         continue;
                     }
 
                     if (accepted.Count >= MaxUniqueEntitiesPerBucket) throw new InvalidDataException();
-                    var entity = new BucketEntity(excelRow, name, key, tokCount, target, []);
+                    var entity = new BucketEntity(excelRow, name, key, tokCount, target, []) { SpokenTarget = spoken };
                     accepted.Add(entity);
                     byKey.Add(key, entity);
                     auditEntities.Add(new(slotName, bucket, excelRow, colLetter, name, key, target, "accepted"));
@@ -897,6 +918,8 @@ internal sealed class CalloutBook
                             ruleIdx + 1, vIdx + 1, ent.Row, ent.Source, isBare);
 
                         // Compile-time boundary, word-glue, ValidTarget and EchoesPrompt checks at Min, Max and LongestAllowed.
+                        if (ent.SpokenTarget is { } standard && !GluesAscii(tgtLeft, standard) && !GluesAscii(standard, tgtRight))
+                            binding.SpokenTargetEntity = standard;
                         var probes = new List<(int Value, string Text, bool IsEn)>(3)
                         {
                             (rowIntSlot.Min, rowIntSlot.Min.ToString(CultureInfo.InvariantCulture), false)
@@ -913,6 +936,13 @@ internal sealed class CalloutBook
                                 !string.Equals(reparsed.NumberText, probe.Text, StringComparison.Ordinal))
                                 throw new InvalidDataException();
 
+                            if (binding.SpokenTargetEntity != null)
+                            {
+                                string speech = binding.Render(probe.Value, true);
+                                if (!PhraseBook.ValidTarget(true, japan, sample, speech, out var fmt, japanTerms, spoken: true) ||
+                                    ModelClient.EchoesPrompt(speech, prompts[promptIndex]) ||
+                                    ModelClient.EchoesPrompt(fmt, prompts[promptIndex])) binding.SpokenTargetEntity = null;
+                            }
                             string rendered = binding.Render(probe.Value);
                             if (!PhraseBook.ValidTarget(outgoing, japan, sample, rendered, out string formatted, japanTerms))
                                 throw new InvalidDataException();
@@ -1019,13 +1049,13 @@ internal sealed class CalloutBook
     }
 
     internal bool TryTranslate(bool japan, Source source, string body, string? displayBody,
-        [NotNullWhen(true)] out string? target)
+        [NotNullWhen(true)] out string? target, bool spoken = false)
     {
         target = null;
         int bucketIndex = (japan, source) switch
         {
             (false, Source.Chat or Source.Voice) => 0,
-            (true, Source.Voice) => 1,
+            (true, Source.Chat or Source.Voice) => 1,
             (false, Source.Dictation) => 2,
             (true, Source.Dictation) => 3,
             _ => -1
@@ -1098,7 +1128,9 @@ internal sealed class CalloutBook
             if (!pauseOk) return false;
         }
 
-        target = b.Render(hitValue);
+        spoken &= source == Source.Dictation;
+        if (spoken && b.SpokenTargetEntity == null) return false;
+        target = b.Render(hitValue, spoken);
         return true;
     }
 }

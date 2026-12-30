@@ -36,14 +36,25 @@ public partial class MainWindow
 
     async void ShowUpdates(object sender, RoutedEventArgs e)
     {
-        UpdateLayer.Visibility = Visibility.Visible;
+        if (pendingDialog != null) return;
+        Motion.ShowDialog(UpdateLayer, UpdateCard);
         Workspace.IsEnabled = false;
         DismissUpdates.Focus();
         RefreshLanguageVersion();
-        if (available == null && !LanguageCanInstall) await CheckUpdatesAsync(automatic: false);
+        await Task.WhenAll(available == null ? CheckUpdatesAsync(false) : Task.CompletedTask,
+            LanguageCanInstall ? Task.CompletedTask : CheckLanguageUpdatesAsync(false));
     }
 
     async void RetryUpdates(object sender, RoutedEventArgs e) => await CheckUpdatesAsync(automatic: false);
+
+    bool manualProgramCheck, manualLanguageCheck, updateSpinning;
+    void SyncUpdateSpin()
+    {
+        bool active = manualProgramCheck || manualLanguageCheck;
+        if (active == updateSpinning || Motion.Part(UpdateButton, "Glyph") is not { } glyph) return;
+        updateSpinning = active;
+        Motion.SetContinuousSpin(glyph, active, UpdateButton);
+    }
 
     internal async Task CheckUpdatesAsync(bool automatic)
     {
@@ -60,6 +71,8 @@ public partial class MainWindow
             if (automatic) return;
         }
         checking = true;
+        manualProgramCheck = !automatic;
+        SyncUpdateSpin();
         RetryUpdate.IsEnabled = false;
         RefreshUpdateActions();
         UpdateTitle.Text = "正在检查更新";
@@ -83,6 +96,8 @@ public partial class MainWindow
         }
         finally
         {
+            manualProgramCheck = false;
+            SyncUpdateSpin();
             checking = false;
             RetryUpdate.IsEnabled = true;
             RefreshUpdateActions();
@@ -93,7 +108,8 @@ public partial class MainWindow
     {
         available = release;
         ReleaseNotes.Text = release?.Notes ?? "";
-        OpenDownload.Visibility = ReleaseNotesPanel.Visibility = UpdateAdvice.Visibility =
+        SetVisible(ReleaseNotesPanel, release != null);
+        OpenDownload.Visibility = UpdateAdvice.Visibility =
             release == null ? Visibility.Collapsed : Visibility.Visible;
         DismissUpdates.Content = release == null ? "关闭" : "暂不更新";
         InstallUpdate.Visibility = release?.Package == null ? Visibility.Collapsed : Visibility.Visible;
@@ -119,6 +135,7 @@ public partial class MainWindow
         }
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(updateLifetime.Token);
         downloading = cancel;
+        RefreshVoiceDownload();
         CheckOnStartup.IsEnabled = RetryUpdate.IsEnabled = OpenDownload.IsEnabled = InstallUpdate.IsEnabled = false;
         RefreshUpdateActions();
         DismissUpdates.Content = "取消下载";
@@ -154,6 +171,7 @@ public partial class MainWindow
         finally
         {
             downloading = null;
+            RefreshVoiceDownload();
             CheckOnStartup.IsEnabled = RetryUpdate.IsEnabled = OpenDownload.IsEnabled = InstallUpdate.IsEnabled = true;
             DismissUpdates.Content = "暂不更新";
             UpdateProgress.Visibility = Visibility.Collapsed;
@@ -215,6 +233,14 @@ public partial class MainWindow
         InstallUpdate.IsEnabled = !VoiceBusy && downloading == null && languageDownloading == null && !checking;
         RetryLanguageUpdate.IsEnabled = !checkingLanguage && languageDownloading == null;
         InstallLanguageUpdate.IsEnabled = !VoiceBusy && LanguageCanInstall && !checkingLanguage && languageDownloading == null && downloading == null;
+        InstallLanguageUpdate.Visibility = LanguageCanInstall ? Visibility.Visible : Visibility.Collapsed;
+        if (languageDownloading != null)
+        {
+            DismissUpdates.Content = "后台下载";
+            UpdateButton.Content = $"语言包 {LanguageUpdateProgress.Value:0}%";
+            return;
+        }
+        if (downloading == null) DismissUpdates.Content = available == null ? "关闭" : "暂不更新";
         UpdateButton.Content = available != null ? "发现新版" : LanguageCanInstall ? "语言包可更新" :
             checking || checkingLanguage ? "检查中…" : "检查更新";
     }
@@ -239,6 +265,8 @@ public partial class MainWindow
             if (automatic) return;
         }
         checkingLanguage = true;
+        manualLanguageCheck = !automatic;
+        SyncUpdateSpin();
         languageOffer = null;
         languageUpdateMessage = "正在检查语言包更新…";
         RefreshLanguageVersion();
@@ -255,6 +283,8 @@ public partial class MainWindow
         finally
         {
             checkingLanguage = false;
+            manualLanguageCheck = false;
+            SyncUpdateSpin();
             if (!closing) RefreshLanguageVersion();
         }
     }
@@ -268,6 +298,7 @@ public partial class MainWindow
             !LanguageCanInstall || languageOffer is not { } offer) return;
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(updateLifetime.Token);
         languageDownloading = cancel;
+        RefreshVoiceDownload();
         LanguageUpdateProgress.Value = 0;
         LanguageUpdateProgress.Visibility = CancelLanguageUpdate.Visibility = Visibility.Visible;
         languageUpdateMessage = "正在连接语言包更新源…";
@@ -276,6 +307,7 @@ public partial class MainWindow
         {
             if (languageDownloading != cancel || cancel.IsCancellationRequested || closing) return;
             LanguageUpdateProgress.Value = value.Percent;
+            RefreshUpdateActions();
             languageUpdateMessage = value.Bytes == value.Size ? "正在校验并安装语言包…" : value.ToString();
             RefreshLanguageStatus();
         });
@@ -289,6 +321,7 @@ public partial class MainWindow
         finally
         {
             languageDownloading = null;
+            RefreshVoiceDownload();
             if (!closing)
             {
                 LanguageUpdateProgress.Visibility = CancelLanguageUpdate.Visibility = Visibility.Collapsed;
@@ -339,14 +372,12 @@ public partial class MainWindow
     void DismissUpdatePanel()
     {
         if (downloading != null) downloading.Cancel();
-        else if (languageDownloading != null) languageDownloading.Cancel();
         else HideUpdates();
     }
 
     void HideUpdates()
     {
         downloading?.Cancel();
-        languageDownloading?.Cancel();
         if (UpdateLayer.Visibility != Visibility.Visible) return;
         UpdateLayer.Visibility = Visibility.Collapsed;
         Workspace.IsEnabled = true;

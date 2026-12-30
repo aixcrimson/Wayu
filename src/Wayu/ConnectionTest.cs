@@ -52,8 +52,15 @@ internal sealed class StartupConnections(TimeSpan? timeout = null)
     }
     sealed record Passed(bool Japan, ModelProfile Profile, string Stamp);
     Passed? translation, speech, synthesis;
+    internal bool HasPassed { get; private set; }
 
-    internal async Task<Failure?> CheckAsync(ModelServices services, bool japan,
+    internal Task<Failure?> CheckAsync(ModelServices services, bool japan,
+        Func<ModelClient, CancellationToken, Task<(string Text, long Ms)>> probe,
+        ModelScheduler scheduler, LogScope log, CancellationToken ct,
+        ICloudSpeechSynthesizer? tts = null, Options? config = null, VoiceSynthesisCache? cache = null) =>
+        CheckAsync(services, (japan, japan, japan), probe, scheduler, log, ct, tts, config, cache);
+
+    internal async Task<Failure?> CheckAsync(ModelServices services, (bool Speech, bool Translation, bool Tts) languages,
         Func<ModelClient, CancellationToken, Task<(string Text, long Ms)>> probe,
         ModelScheduler scheduler, LogScope log, CancellationToken ct,
         ICloudSpeechSynthesizer? tts = null, Options? config = null, VoiceSynthesisCache? cache = null)
@@ -69,7 +76,9 @@ internal sealed class StartupConnections(TimeSpan? timeout = null)
         (translation, var mt) = results[0];
         (speech, var asr) = results[1];
         (synthesis, var voiceError) = results[2];
-        return mt == null && asr == null && voiceError == null ? null : new(mt, asr, voiceError);
+        if (mt != null || asr != null || voiceError != null) return new(mt, asr, voiceError);
+        HasPassed = true;
+        return null;
 
         async Task<(Passed? Match, string? Error)> CheckTts()
         {
@@ -80,16 +89,16 @@ internal sealed class StartupConnections(TimeSpan? timeout = null)
                 if (tts == null) throw new HubException("未配置语音合成密钥。");
                 tts.ValidateCredential();
                 var (profile, stamp) = tts.ConnectionIdentity;
-                var current = new Passed(japan, profile, stamp);
+                var current = new Passed(languages.Tts, profile, stamp);
                 if (current == synthesis)
                 {
                     log.Info("connection.reused", stage);
                     return (current, null);
                 }
-                var key = VoiceSynthesisCache.KeyFor(config, TtsTextNormalizer.Normalize("Two mid, one B"));
+                var key = VoiceSynthesisCache.KeyFor(config, TtsTextNormalizer.Normalize(VoiceTtsCatalog.SampleText(languages.Tts), languages.Tts));
                 var timer = Stopwatch.StartNew();
                 log.Info("connection.test", stage);
-                var audio = await tts.SynthesizeAsync(key.NormalizedText, new(key.VoiceId, key.SpeedPercent), token)
+                var audio = await tts.SynthesizeAsync(key.NormalizedText, new(key.VoiceId, key.SpeedPercent, key.Japan), token)
                     .AsTask().WaitAsync(token);
                 token.ThrowIfCancellationRequested();
                 if (audio.IsEmpty) throw new HubException("没有返回测试音频。");
@@ -115,7 +124,7 @@ internal sealed class StartupConnections(TimeSpan? timeout = null)
             {
                 service.ValidateCredential();
                 var (profile, stamp) = service.ConnectionIdentity;
-                var current = new Passed(japan, profile, stamp);
+                var current = new Passed(service.Voice ? languages.Speech : languages.Translation, profile, stamp);
                 if (previous == current)
                 {
                     log.Info("connection.reused", stage);

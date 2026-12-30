@@ -22,6 +22,8 @@ public class TtsTextNormalizerTests
         string a = new('a', 100);
         string s = $"{a}. {a}, {a} {a} {a}";
         Assert.Equal([a+".", a+",", a+" "+a, a], TtsTextNormalizer.SplitChunks(s));
+        Assert.Equal(["hit 1.5, total 1,000"], TtsTextNormalizer.SplitChunks("hit 1.5, total 1,000"));
+        Assert.Equal(["ミッド2人。", "Bに1人！"], TtsTextNormalizer.SplitChunks("ミッド2人。Bに1人！"));
         string[] parts = TtsTextNormalizer.SplitChunks(new('x', 1500));
         Assert.Equal(4, parts.Length);
         Assert.All(parts, p => Assert.Equal(220, p.Length));

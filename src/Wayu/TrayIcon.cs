@@ -11,14 +11,14 @@ internal sealed class TrayIcon : IDisposable
     readonly Forms.ContextMenuStrip menu = new();
     readonly Forms.ToolStripMenuItem pause;
     readonly Icon icon;
-    public TrayIcon(Action restore, Func<Task> stop, Func<Task> exit)
+    public TrayIcon(Action restore, Action toggle, Func<Task> exit)
     {
         var resource = Application.GetResourceStream(new Uri("/Wayu;component/Assets/Wayu.ico", UriKind.Relative));
         using var stream = resource.Stream;
         icon = new Icon(stream, Forms.SystemInformation.SmallIconSize);
         menu.ShowImageMargin = false;
         menu.Items.Add("打开瓦语", null, (_, _) => restore());
-        pause = new Forms.ToolStripMenuItem("暂停翻译", null, async (_, _) => await stop()) { Visible = false };
+        pause = new Forms.ToolStripMenuItem("开始翻译", null, (_, _) => toggle());
         menu.Items.Add(pause);
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("退出瓦语", null, async (_, _) => await exit());
@@ -28,13 +28,15 @@ internal sealed class TrayIcon : IDisposable
         tray.Visible = true;
     }
 
-    public void Update(string state, string? stopAction)
+    public void Update(string state, string action)
     {
         string tooltip = "瓦语 · " + state;
         if (tray.Text != tooltip) tray.Text = tooltip;
-        if (stopAction != null) pause.Text = stopAction;
-        pause.Visible = stopAction != null;
+        pause.Text = action;
     }
+
+    public void NotifyHidden() =>
+        tray.ShowBalloonTip(4000, "瓦语", "瓦语已收起到托盘，可右击托盘图标操作或退出", Forms.ToolTipIcon.Info);
 
     public void ReportBlocked(string page) =>
         tray.ShowBalloonTip(4000, "瓦语 · 未开始翻译", $"请打开瓦语，在「{page}」查看原因并修复。", Forms.ToolTipIcon.Warning);

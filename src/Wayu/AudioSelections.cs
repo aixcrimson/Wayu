@@ -115,7 +115,7 @@ internal sealed record AudioSelections(GameDevicePlan GameOutput,GameDevicePlan 
         // Selection of physical/direct/no game never withdraws a previously approved endpoint.
         var previous=old is {Valid:true}?old:null;
         bool rx=previous?.Receive(false)==true||WantsRx&&listenReady;
-        bool tx=previous?.Send(false)==true||!japan&&WantsTx;
+        bool tx=previous?.Send(false)==true||WantsTx;
         string monitor=listenReady?ListenOutput:previous?.PhysicalPlayback??"";
         return new AudioRouting{Mode=(rx,tx) switch{(true,true)=>SarRouteMode.Both,(true,false)=>SarRouteMode.ReceiveOnly,
             (false,true)=>SarRouteMode.SendOnly,_=>SarRouteMode.LocalOnly},RxName=rxName,TxName=txName,KeepPaused=true,
@@ -149,7 +149,7 @@ internal sealed record AudioSelections(GameDevicePlan GameOutput,GameDevicePlan 
         IEnumerable<(string Id,string Label)> physical,string? fullVirtualName=null)
     {
         List<GameDeviceChoice> choices=[];
-        if(output||!japan)choices.Add(new(new(output?GameDeviceKind.SarRx:GameDeviceKind.SarTx),virtualName)
+        choices.Add(new(new(output?GameDeviceKind.SarRx:GameDeviceKind.SarTx),virtualName)
             {FullLabel=fullVirtualName??virtualName});
         var kind=output?GameDeviceKind.PhysicalPlayback:GameDeviceKind.PhysicalCapture;
         choices.AddRange(physical.Where(p=>GameDevicePlan.ValidId(p.Id)).DistinctBy(p=>p.Id,StringComparer.OrdinalIgnoreCase)

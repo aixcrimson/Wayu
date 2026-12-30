@@ -13,6 +13,131 @@ public partial class WindowsTests
 {
     static void ClickUi(ButtonBase button) => button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
 
+    [Fact]
+    public void InputsCleanOnlyRecognizedCredentialsAndBeijingUrls()
+    {
+        Assert.Equal("demo", Providers.CleanKeyInput("\r\n bEaReR  demo \n"));
+        Assert.Equal("ws-test", Providers.CleanBailianWorkspace(" HTTPS://WS-Test.cn-beijing.maas.aliyuncs.com/compatible-mode/v1 "));
+        Assert.Equal("ws-test", Providers.CleanBailianWorkspace(" WS-TEST "));
+        Assert.NotEqual("ws-test", Providers.CleanBailianWorkspace("https://ws-test.cn-beijing.maas.aliyuncs.com.example.org/path"));
+        Assert.NotEqual("ws-test", Providers.CleanBailianWorkspace("http://ws-test.cn-beijing.maas.aliyuncs.com/path"));
+    }
+
+    [Fact]
+    public Task TestedSnapshotExpiresAndExplicitSyncUsesIndependentCredentials() => ui.RunAsync(_ =>
+    {
+        var o = new Options { Services = ModelAccounts.Defaults() };
+        var vault = new MemoryVault();
+        var w = new MainWindow(o, _ => { }, vault, () => [], supportFiles: syntheticSupport);
+        UseOfflineProbes(w);
+        try
+        {
+            ClickUi(w.NavModels);
+            Assert.Equal(Visibility.Visible, w.SpeechSummary.Visibility);
+            Assert.Equal(Visibility.Collapsed, w.SpeechCard.Visibility);
+            w.ModelPresetPicker.SelectedIndex = 2;
+            Assert.Equal(Visibility.Visible, w.SpeechCard.Visibility);
+            var card = w.TranslationCard;
+            Assert.Equal(Visibility.Collapsed, card.More.Visibility);
+            card.Workspace.Text = "https://WS-SAMPLE.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
+            card.KeyInput.Password = "Bearer mock-1";
+            ClickUi(card.Test);
+            Assert.Equal(Visibility.Visible, card.SaveTestedButton.Visibility);
+            card.KeyInput.Password = "Bearer mock-2";
+            Assert.Equal(Visibility.Collapsed, card.SaveTestedButton.Visibility);
+            Assert.Empty(vault.Values);
+            Assert.Equal(Visibility.Visible, card.SaveSyncButton.Visibility);
+            ClickUi(card.SaveSyncButton);
+            Assert.Equal("ws-sample", o.Services!.Speech.Workspace);
+            Assert.NotEqual(o.Services.Speech.Credential, o.Services.Translation.Credential);
+            Assert.Equal(2, vault.Values.Count);
+            Assert.All(vault.Values.Values, value => Assert.Equal("mock-2", value));
+            ClickUi(card.Replace);
+            card.KeyInput.Password = "mock-3";
+            ClickUi(card.Test);
+            ClickUi(card.SaveTestedButton);
+            Assert.False(card.Changed);
+            Assert.Contains("mock-3", vault.Values.Values);
+            Assert.Contains("mock-2", vault.Values.Values);
+        }
+        finally { w.Close(); }
+    }, 15);
+
+    [Fact]
+    public Task VoiceDraftProtectsSecretsAndSavesOnLeave() => ui.RunAsync(_ =>
+    {
+        var o = new Options { Services = ModelAccounts.Defaults() };
+        var vault = new MemoryVault();
+        var w = new MainWindow(o, _ => { }, vault, () => [], supportFiles: syntheticSupport);
+        try
+        {
+            ClickUi(w.NavModels);
+            string? opened = null;
+            w.OpenVoiceUrl = url => opened = url;
+            foreach (var provider in new[] { "silicon", "deepseek", "tencent", "bailian" })
+            {
+                w.VoiceOutputBackendCombo.SelectedValue = provider;
+                ClickUi(w.GetVoiceKeyButton);
+                Assert.StartsWith("https://", opened);
+                if (provider == "deepseek") Assert.Equal(Visibility.Visible, w.FixedSpeedHint.Visibility);
+            }
+            Assert.False(w.SaveVoiceCloudButton.IsEnabled);
+            w.VoiceCloudWorkspace.Text = "https://WS-SAMPLE.cn-beijing.maas.aliyuncs.com/path";
+            w.VoiceCloudKeyInput.Password = " bearer demo-voice ";
+            Assert.True(w.SaveVoiceCloudButton.IsEnabled);
+            w.VoiceOutputBackendCombo.SelectedValue = "silicon";
+            Assert.Equal("bailian", w.VoiceOutputBackendCombo.SelectedValue);
+            Assert.True(w.VoiceCloudChanged);
+            w.ToggleTranslation();
+            Assert.Contains("保存或撤销", w.Feedback.Text);
+            Assert.Empty(vault.Values);
+            ClickUi(w.NavSettings);
+            Assert.Equal(Visibility.Visible, w.DiscardPanel.Visibility);
+            ClickUi(w.SaveDraftButton);
+            Assert.True(w.NavSettings.IsChecked);
+            Assert.Equal("ws-sample", o.VoiceSynthesis!.Workspace);
+            Assert.Equal("demo-voice", Assert.Single(vault.Values.Values));
+            Assert.False(w.VoiceCloudChanged);
+            Assert.Empty(w.VoiceCloudKeyInput.Password);
+            ClickUi(w.NavModels);
+            ClickUi(w.ReplaceVoiceCloudButton);
+            Assert.True(w.VoiceCloudChanged);
+            ClickUi(w.CancelVoiceCloudButton);
+            Assert.False(w.VoiceCloudChanged);
+            Assert.Equal(Visibility.Visible, w.VoiceCloudSaved.Visibility);
+            Assert.DoesNotContain("demo-voice", JsonSerializer.Serialize(o));
+        }
+        finally { w.Close(); }
+    }, 15);
+
+    [Fact]
+    public Task PresetStagesAllThreeCardsUntilExplicitSave() => ui.RunAsync(_ =>
+    {
+        var o = new Options { Services = ModelAccounts.Defaults(), DictationEnabled = true, VoiceOutputEnabled = true };
+        var vault = new MemoryVault();
+        int writes = 0;
+        var w = new MainWindow(o, _ => writes++, vault, () => [], supportFiles: syntheticSupport);
+        try
+        {
+            ClickUi(w.NavModels);
+            w.ModelPresetPicker.SelectedIndex = 3;
+            Assert.Equal("silicon", w.VoiceOutputBackendCombo.SelectedValue);
+            Assert.Equal("bailian", o.VoiceOutputBackend);
+            Assert.True(w.VoiceCloudChanged);
+            Assert.Equal(0, writes);
+            w.TranslationCard.KeyInput.Password = "demo-mt";
+            w.SpeechCard.KeyInput.Password = "demo-asr";
+            w.VoiceCloudKeyInput.Password = "demo-tts";
+            ClickUi(w.NavHome);
+            ClickUi(w.SaveDraftButton);
+            Assert.True(w.NavHome.IsChecked);
+            Assert.Equal("silicon", o.VoiceOutputBackend);
+            Assert.Equal(3, vault.Values.Count);
+            Assert.False(w.VoiceCloudChanged);
+        }
+        finally { w.Close(); }
+    }, 15);
+
     [Theory]
     [InlineData(778)]
     [InlineData(794)]

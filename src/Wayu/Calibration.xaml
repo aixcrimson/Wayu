@@ -18,7 +18,7 @@
         <!-- Keep the selection hit-testable on a layered window without capturing the desktop. -->
         <Canvas Name="Surface" Background="#01000000" Cursor="Cross" Focusable="True" SizeChanged="SurfaceResized"
                 MouseLeftButtonDown="Start" MouseMove="Move" MouseLeftButtonUp="End" LostMouseCapture="CaptureLost">
-            <Path Fill="#8A0E1B26" IsHitTestVisible="False">
+            <Path Name="Scrim" Fill="#8A0E1B26" IsHitTestVisible="False">
                 <Path.Data>
                     <GeometryGroup FillRule="EvenOdd">
                         <RectangleGeometry x:Name="ScreenMask"/>
@@ -50,6 +50,7 @@
         <Border Name="Tools" Style="{StaticResource Card}" HorizontalAlignment="Center" VerticalAlignment="Top"
                 Margin="12,16" Padding="16,12" UseLayoutRounding="True" SizeChanged="SurfaceResized">
             <DockPanel>
+                <Button DockPanel.Dock="Right" Name="SwitchScreenButton" Visibility="Collapsed" Click="SwitchScreen" Margin="8,0" VerticalAlignment="Center"/>
                 <Button DockPanel.Dock="Right" Name="ApplyButton" Content="保存选区" Style="{StaticResource Primary}"
                         IsDefault="True" Click="Apply" ToolTip="Enter 保存" Margin="8,0,0,0" VerticalAlignment="Center"/>
                 <Button DockPanel.Dock="Right" Content="取消" IsCancel="True" ToolTip="Esc 取消" Margin="16,0,0,0" VerticalAlignment="Center"/>

@@ -23,6 +23,7 @@ internal sealed class PhraseBook
         FrozenDictionary<string, string>.Empty,
         FrozenDictionary<string, string>.Empty);
 
+    readonly FrozenDictionary<string, string> hkOutgoingSpoken, jpOutgoingSpoken;
     readonly FrozenDictionary<string, string> hkIncoming, jpIncoming, hkOutgoing, jpOutgoing;
 
     internal int RowCount { get; }
@@ -34,7 +35,8 @@ internal sealed class PhraseBook
 
     PhraseBook(int rows, int variants,
         FrozenDictionary<string, string> hkIn, FrozenDictionary<string, string> jpIn,
-        FrozenDictionary<string, string> hkOut, FrozenDictionary<string, string> jpOut)
+        FrozenDictionary<string, string> hkOut, FrozenDictionary<string, string> jpOut,
+        FrozenDictionary<string, string>? hkSpeech = null, FrozenDictionary<string, string>? jpSpeech = null)
     {
         RowCount = rows;
         VariantCount = variants;
@@ -42,6 +44,8 @@ internal sealed class PhraseBook
         jpIncoming = jpIn;
         hkOutgoing = hkOut;
         jpOutgoing = jpOut;
+        hkOutgoingSpoken = hkSpeech ?? hkOut;
+        jpOutgoingSpoken = jpSpeech ?? jpOut;
     }
 
     internal static bool TryParseDirection(string? label, out PhraseDirection direction)
@@ -155,7 +159,7 @@ internal sealed class PhraseBook
         !outgoing ? CaptionLanguage.Chinese : japan ? CaptionLanguage.Japanese : CaptionLanguage.Neutral;
 
     internal static bool ValidTarget(bool outgoing, bool japan, string original, string target,
-        out string formatted, TermBook japanTerms)
+        out string formatted, TermBook japanTerms, bool spoken = false)
     {
         formatted = "";
         if (string.IsNullOrWhiteSpace(target) || target.Length > MaxTextLength || HasForbiddenText(target))
@@ -187,16 +191,74 @@ internal sealed class PhraseBook
                 !CaptionText.HasKana(target) && !CaptionText.HasKana(formatted);
         }
 
-        var hits = japan ? japanTerms.Match(original, outgoing: true, allowSpaced: false) : null;
+        var hits = japan ? japanTerms.Match(original, outgoing: true, allowSpaced: false, spoken: spoken) : null;
         return TranslationPlan.ValidDictation(target, original, japan, hits) &&
             TranslationPlan.ValidDictation(formatted, original, japan, hits);
     }
 
-    internal static PhraseBook Compile(string[][]? rows, TermBook japanTerms, string[] prompts)
+    sealed class SpokenNames
+    {
+        sealed record Name(string Standard, HashSet<int> Rows);
+        readonly Dictionary<string, Name?> names = new(StringComparer.Ordinal);
+        readonly TermBook sources;
+
+        internal SpokenNames(string[][] rows, bool japan, TermBook terms)
+        {
+            sources = terms;
+            int column = japan ? 5 : 3;
+            for (int i = 0; i < rows.Length; i++)
+            {
+                string standard = TermBook.StandardTarget(rows[i], column);
+                foreach (string name in TermBook.Names(rows[i], column))
+                {
+                    string key = TermBook.Normalize(name);
+                    if (!names.TryGetValue(key, out var prior))
+                        names[key] = standard.Length == 0 ? null : new(standard, [i]);
+                    else if (prior?.Standard == standard) prior.Rows.Add(i);
+                    else names[key] = null;
+                }
+            }
+        }
+
+        internal string Expand(string source, string target)
+        {
+            if (names.GetValueOrDefault(TermBook.Normalize(target)) is { } exact) return exact.Standard;
+            var rows = sources.Analyze(source, true, spoken: true).Spans.Select(s => s.Row).ToHashSet();
+            if (rows.Count == 0) return target;
+            static bool Word(char c) => char.IsAsciiLetterOrDigit(c) || c == '_';
+            var result = new StringBuilder();
+            for (int i = 0; i < target.Length;)
+            {
+                int start = i;
+                if (!char.IsLowSurrogate(target[i]) && !char.IsWhiteSpace(target[i]) &&
+                    (i == 0 || !Word(target[i - 1]) || !Word(target[i])))
+                {
+                    for (int end = target.Length; end > i; end--)
+                    {
+                        if (char.IsHighSurrogate(target[end - 1]) || char.IsWhiteSpace(target[end - 1]) ||
+                            end < target.Length && Word(target[end - 1]) && Word(target[end])) continue;
+                        if (names.GetValueOrDefault(TermBook.Normalize(target[i..end])) is not { } match ||
+                            !match.Rows.Overlaps(rows)) continue;
+                        result.Append(match.Standard);
+                        i = end;
+                        break;
+                    }
+                }
+                if (i == start) result.Append(target[i++]);
+            }
+            return result.ToString();
+        }
+    }
+
+    internal static PhraseBook Compile(string[][]? rows, TermBook japanTerms, string[] prompts, string[][]? glossaryRows = null, TermBook? englishTerms = null)
     {
         if (rows is not { Length: > 0 }) return Empty;
         if (prompts is not { Length: 4 }) throw new InvalidDataException();
 
+        var hkNames = new SpokenNames(glossaryRows ?? [], false, englishTerms ?? new(glossaryRows ?? [], false));
+        var jpNames = new SpokenNames(glossaryRows ?? [], true, japanTerms);
+        var hkSpeech = new Dictionary<string, string>();
+        var jpSpeech = new Dictionary<string, string>();
         var hkIn = new Dictionary<string, string>(StringComparer.Ordinal);
         var jpIn = new Dictionary<string, string>(StringComparer.Ordinal);
         var hkOut = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -263,6 +325,15 @@ internal sealed class PhraseBook
                         _ => jpOut
                     };
                     if (!bucket.TryAdd(key, target)) throw new InvalidDataException();
+                    if (outgoing)
+                    {
+                        string speech = (japan ? jpNames : hkNames).Expand(src, target);
+                        if (speech != target && (!ValidTarget(true, japan, src, speech, out var fmt, japanTerms, spoken: true) ||
+                            key.EndsWith('?') != fmt.Normalize(NormalizationForm.FormKC).EndsWith('?') ||
+                            ModelClient.EchoesPrompt(speech, prompts[promptIndex]) || ModelClient.EchoesPrompt(fmt, prompts[promptIndex])))
+                            speech = target;
+                        (japan ? jpSpeech : hkSpeech).Add(key, speech);
+                    }
                 }
             }
         }
@@ -270,17 +341,17 @@ internal sealed class PhraseBook
         static FrozenDictionary<string, string> Freeze(Dictionary<string, string> map) =>
             map.Count == 0 ? FrozenDictionary<string, string>.Empty : map.ToFrozenDictionary(StringComparer.Ordinal);
 
-        return new(rows.Length, totalVariants, Freeze(hkIn), Freeze(jpIn), Freeze(hkOut), Freeze(jpOut));
+        return new(rows.Length, totalVariants, Freeze(hkIn), Freeze(jpIn), Freeze(hkOut), Freeze(jpOut), Freeze(hkSpeech), Freeze(jpSpeech));
     }
 
-    internal bool TryGet(bool japan, Source source, string body, [NotNullWhen(true)] out string? target)
+    internal bool TryGet(bool japan, Source source, string body, [NotNullWhen(true)] out string? target, bool spoken = false)
     {
         var table = (japan, source) switch
         {
             (false, Source.Chat or Source.Voice) => hkIncoming,
-            (true, Source.Voice) => jpIncoming,
-            (false, Source.Dictation) => hkOutgoing,
-            (true, Source.Dictation) => jpOutgoing,
+            (true, Source.Chat or Source.Voice) => jpIncoming,
+            (false, Source.Dictation) => spoken ? hkOutgoingSpoken : hkOutgoing,
+            (true, Source.Dictation) => spoken ? jpOutgoingSpoken : jpOutgoing,
             _ => null
         };
         if (table is not { Count: > 0 }) { target = null; return false; }

@@ -55,9 +55,8 @@ public partial class WindowsTests
             Assert.Equal(0, program);
             Assert.Empty(ws.Requests); // Off means both checks stay off at launch.
 
-            Click(window.UpdateButton);
+            Click(window.LanguageLink);
             Assert.Equal("暂时无法检查更新", window.UpdateTitle.Text);
-            Click(window.RetryLanguageUpdate);
             WaitUi(() => window.InstallLanguageUpdate.IsEnabled, window.Dispatcher);
             Assert.Equal(1, program);
             Assert.Equal(["manifest.json"], ws.Requests);
@@ -146,6 +145,13 @@ public partial class WindowsTests
             Click(window.InstallLanguageUpdate);
             WaitUi(() => window.LanguageUpdateProgress.Value > 0, window.Dispatcher);
             Assert.Equal(Visibility.Visible, window.CancelLanguageUpdate.Visibility);
+            Assert.Equal("后台下载", window.DismissUpdates.Content);
+            Click(window.DismissUpdates);
+            Assert.True(window.Workspace.IsEnabled);
+            Assert.Contains("%", window.UpdateButton.Content.ToString());
+            Click(window.UpdateButton);
+            Assert.Equal(Visibility.Visible, window.CancelLanguageUpdate.Visibility);
+            Assert.False(window.DownloadVoiceModelButton.IsEnabled);
             Assert.False(window.InstallUpdate.IsEnabled);
             window.InstallUpdateAsync().GetAwaiter().GetResult();
             Assert.Equal(0, installers);
@@ -154,7 +160,9 @@ public partial class WindowsTests
             Assert.Contains("已取消", window.LanguageUpdateStatus.Text);
             Assert.Empty(ws.Files);
 
+            Assert.True(window.DownloadVoiceModelButton.IsEnabled);
             var program = window.InstallUpdateAsync();
+            Assert.False(window.DownloadVoiceModelButton.IsEnabled);
             Assert.Equal(1, installers); // Only the stub runs, never the actual installer.
             Assert.False(window.InstallLanguageUpdate.IsEnabled);
             int requests = ws.Requests.Count;
@@ -164,6 +172,7 @@ public partial class WindowsTests
             WaitUi(() => program.IsCompleted, window.Dispatcher);
             program.GetAwaiter().GetResult();
             Assert.Contains("未完成", window.UpdateTitle.Text);
+            Assert.True(window.DownloadVoiceModelButton.IsEnabled);
             Assert.True(window.InstallLanguageUpdate.IsEnabled);
         }
         finally { window.Close(); }

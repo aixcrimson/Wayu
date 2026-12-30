@@ -34,9 +34,9 @@ internal sealed class TranslationPlan
 
     internal VoiceTerms? PrepareVoiceTerms(string body, TranslationFormat format, CancellationToken ct)
     {
-        if (Japan || format is not (TranslationFormat.Inline or TranslationFormat.System) ||
+        if (!body.Any(Language.Latin) || format is not (TranslationFormat.Inline or TranslationFormat.System) ||
             !PhoneticMatcher.ValidInput(body)) return null;
-        var analysis = Terms.Analyze(body, false);
+        var analysis = IncomingTerms.Analyze(body, false);
         if (!PhoneticMatcher.ValidInput(analysis.Normalized)) return null;
         var matcher = Resources.HongKongPhonetics;
         ct.ThrowIfCancellationRequested();
@@ -49,7 +49,10 @@ internal sealed class TranslationPlan
         return new(body, this, format, analysis.Hits, lines, block);
     }
 
-    internal bool Japan { get; }
+    internal bool IncomingJapanese { get; }
+    internal bool OutgoingJapanese { get; }
+    internal bool JapaneseFor(Source source) => source == Source.Dictation ? OutgoingJapanese : IncomingJapanese;
+    internal TermBook TermsFor(Source source) => source == Source.Dictation ? OutgoingTerms : IncomingTerms;
     // The UI can change these independently while the session is running.
     internal volatile bool ChatChineseFilter;
     internal volatile bool TeamVoiceChineseFilter;
@@ -61,11 +64,13 @@ internal sealed class TranslationPlan
     };
     internal LanguagePack Resources => Snapshot.Pack;
     internal string State => Snapshot.State;
-    internal TermBook Terms => Japan ? Resources.Japan : Resources.HongKong;
+    internal TermBook IncomingTerms => IncomingJapanese ? Resources.Japan : Resources.HongKong;
+    internal TermBook OutgoingTerms => OutgoingJapanese ? Resources.Japan : Resources.HongKong;
 
     internal TranslationPlan(Options? settings = null, LanguagePack? resources = null)
     {
-        Japan = settings?.JapanMode == true;
+        IncomingJapanese = settings?.ListenJapanese == true;
+        OutgoingJapanese = settings?.OutgoingJapanese == true;
         ChatChineseFilter = settings?.ChatChineseFilter ?? true;
         TeamVoiceChineseFilter = settings?.TeamVoiceChineseFilter ?? true;
         Snapshot = resources != null ? new(resources, "builtin") : LanguagePack.ReadLocal();
@@ -78,17 +83,20 @@ internal sealed class TranslationPlan
         TryTranslateLocal(body, source, null, out target, out formatted, out _);
 
     internal bool TryTranslateLocal(string body, Source source, string? displayBody,
-        [NotNullWhen(true)] out string? target, [NotNullWhen(true)] out string? formatted, out LocalKind kind)
+        [NotNullWhen(true)] out string? target, [NotNullWhen(true)] out string? formatted, out LocalKind kind, bool spoken = false)
     {
         target = formatted = null;
         kind = LocalKind.None;
         bool outgoing = source == Source.Dictation;
 
-        if (Resources.Phrases.TryGet(Japan, source, body, out var phraseRaw))
+        if (Resources.Phrases.TryGet(JapaneseFor(source), source, body, out var phraseRaw, spoken))
         {
             if (outgoing)
             {
-                if (!PhraseBook.ValidTarget(true, Japan, body, phraseRaw, out var phraseFmt, Resources.Japan))
+                // An unchanged phrase can rely on an alias for Japanese output validation.
+                bool expanded = spoken && Resources.Phrases.TryGet(OutgoingJapanese, source, body, out var original) &&
+                    original != phraseRaw;
+                if (!PhraseBook.ValidTarget(true, OutgoingJapanese, body, phraseRaw, out var phraseFmt, Resources.Japan, expanded))
                     return false; // Locked to phrase candidate; never fall through to callout.
                 target = phraseRaw;
                 formatted = phraseFmt;
@@ -101,9 +109,9 @@ internal sealed class TranslationPlan
             return true;
         }
 
-        if (!Resources.Callouts.TryTranslate(Japan, source, body, displayBody, out var calloutRaw))
+        if (!Resources.Callouts.TryTranslate(JapaneseFor(source), source, body, displayBody, out var calloutRaw, spoken))
             return false;
-        if (!PhraseBook.ValidTarget(outgoing, Japan, body, calloutRaw, out var calloutFmt, Resources.Japan))
+        if (!PhraseBook.ValidTarget(outgoing, JapaneseFor(source), body, calloutRaw, out var calloutFmt, Resources.Japan, spoken))
             return false;
         target = calloutRaw;
         formatted = calloutFmt;
@@ -113,24 +121,25 @@ internal sealed class TranslationPlan
 
     internal SpeechHints Speech(bool dictate)
     {
-        int index = dictate ? 2 : Japan ? 1 : 0;
-        var words = dictate ? Resources.Chinese : Japan ? Resources.JapanVoice : Resources.HongKongVoice;
+        int index = dictate ? 2 : IncomingJapanese ? 1 : 0;
+        var words = dictate ? Resources.Chinese : IncomingJapanese ? Resources.MixedTeamVoice : Resources.HongKongVoice;
         return new(dictate ? "zh" : null, Resources.Data.Contexts[index], words,
-            dictate ? ["zh"] : Japan ? ["ja", "en"] : null, Resources.Data.Vocabularies?[index]);
+            dictate ? ["zh"] : IncomingJapanese ? ["ja", "en", "zh"] : null,
+            index == 1 ? Resources.MixedTeamWeights : Resources.Data.Vocabularies?[index]);
     }
 
     internal string Instruction(Source source) =>
-        Resources.Data.Prompts[(source == Source.Dictation ? 2 : 0) + (Japan ? 1 : 0)];
+        Resources.Data.Prompts[(source == Source.Dictation ? 2 : 0) + (JapaneseFor(source) ? 1 : 0)];
 
     internal (string Prompt, IReadOnlyList<(string Source, string Target)> Hits)
         Compose(string text, Source source, TranslationFormat format = TranslationFormat.Inline) =>
         ComposeCore(text, source, format, null);
 
     internal (string Prompt, IReadOnlyList<(string Source, string Target)> Hits)
-        ComposeCore(string text, Source source, TranslationFormat format, VoiceTerms? voiceTerms)
+        ComposeCore(string text, Source source, TranslationFormat format, VoiceTerms? voiceTerms, bool spoken = false)
     {
         string block = voiceTerms?.Block ?? "";
-        var hits = voiceTerms?.Hits ?? Terms.Match(text, source == Source.Dictation);
+        var hits = voiceTerms?.Hits ?? TermsFor(source).Match(text, source == Source.Dictation, spoken: spoken);
         string instruction = Instruction(source);
         if (format == TranslationFormat.QwenMt) return (instruction, hits);
         if (format == TranslationFormat.System && hits.Count == 0 && block.Length == 0) return (instruction, hits);
@@ -154,20 +163,54 @@ internal sealed class TranslationPlan
     }
 
     internal static bool ValidDictation(string result, string original, bool japan,
-        IReadOnlyList<(string Source, string Target)>? hits = null)
+        IReadOnlyList<(string Source, string Target)>? hits = null) =>
+        ValidateDictation(result, original, japan, hits, out _);
+
+    internal static bool ValidateDictation(string result, string original, bool japan,
+        IReadOnlyList<(string Source, string Target)>? hits, out string? reason)
     {
-        string text = result.Normalize(NormalizationForm.FormKC).Trim();
-        if (text.Length == 0 || Regex.IsMatch(text, @"^(?:翻译|日语|日文|訳文|日本語|翻訳|Translation)\s*:|^(?:以下是|翻译结果|译文|翻訳結果|こちらが訳)", RegexOptions.IgnoreCase))
-            return false;
-        if (ContainsCommand(text)) return false;
-        if (!japan)
-            return !text.Any(c => char.IsControl(c) && !char.IsWhiteSpace(c)) &&
-                Language.Classify(text, Source.Voice) == ActionKind.Translate;
-        if (text.Any(c => char.IsControl(c) || c is '\u2028' or '\u2029')) return false;
-        static string Callout(string s) => Language.Fingerprint(CaptionText.MatchKey(s));
-        string call = Callout(text);
-        return call != Callout(original) &&
-            (text.Any(Language.Kana) || call is "了解" or "解除" or "設置" or "敵発見" or "裏注意" or "裏取り注意" ||
-             hits?.Any(hit => call == Callout(hit.Target)) == true);
+        string text;
+        try { text = result.Normalize(NormalizationForm.FormKC).Trim(); }
+        catch (ArgumentException) { reason = "invalid_unicode"; return false; }
+
+        reason = null;
+        if (text.Length == 0) reason = "empty";
+        else if (Regex.IsMatch(text, @"^(?:翻译|日语|日文|訳文|日本語|翻訳|Translation)\s*:|^(?:以下是|翻译结果|译文|翻訳結果|こちらが訳)", RegexOptions.IgnoreCase))
+            reason = "label_prefix";
+        else if (ContainsCommand(text)) reason = "command";
+        else if (!japan)
+        {
+            if (text.Any(c => char.IsControl(c) && !char.IsWhiteSpace(c)))
+            {
+                reason = "control_char";
+                return false;
+            }
+            bool han = false, latin = false, digit = false;
+            foreach (var c in text.EnumerateRunes())
+            {
+                if (Language.Han(c)) han = true;
+                else if ((c.IsAscii || c.Value is >= 0x00C0 and <= 0x024F) && Rune.IsLetter(c)) latin = true;
+                else if (c.Value != 0x02BC && Rune.IsLetter(c))
+                {
+                    reason = "non_english_letter";
+                    return false;
+                }
+                else if (Rune.IsDigit(c)) digit = true;
+            }
+            if (han) reason = "han_residue";
+            else if (!latin && !digit) reason = "no_words";
+        }
+        else if (text.Any(c => char.IsControl(c) || c is '\u2028' or '\u2029')) reason = "control_char";
+        else
+        {
+            static string Callout(string s) => Language.Fingerprint(CaptionText.MatchKey(s));
+            string call = Callout(text);
+            if (call == Callout(original)) reason = "echo_source";
+            else if (text.Any(Language.Kana) || call is "了解" or "解除" or "設置" or "敵発見" or "裏注意" or "裏取り注意" ||
+                     hits?.Any(hit => call == Callout(hit.Target)) == true) return true;
+            else if (!text.EnumerateRunes().Any(Rune.IsDigit) || text.EnumerateRunes().Any(Rune.IsLetter))
+                reason = "no_japanese";
+        }
+        return reason == null;
     }
 }

@@ -229,7 +229,7 @@ public class SiliconTtsCandidateTests
         Assert.Equal("future-provider",o.VoiceOutputBackend);
         Assert.Equal("future-provider",JsonSerializer.Deserialize<Options>(JsonSerializer.Serialize(o))!.VoiceOutputBackend);
         Assert.False(o.HasSupportedVoiceBackend);
-        var report=VoiceOutputCheck.Evaluate(o,new(TtsModelStatus.Ready,null,null),[],"",true);
+        var report=VoiceOutputCheck.Evaluate(o,new(TtsModelStatus.Ready,null,null),[],true);
         Assert.False(report.Passed);
         Assert.Equal("tts_backend_unsupported",report.LogReason);
         Assert.Equal("bailian",JsonSerializer.Deserialize<Options>("{}")!.VoiceOutputBackend);

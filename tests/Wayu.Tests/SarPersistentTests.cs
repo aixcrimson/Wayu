@@ -100,7 +100,7 @@ public class SarPersistentTests
         Assert.Null(old.AudioHostBackground);
         var i=new SarHostIntent(Route(),false,true,"mic",'V',true);
         Assert.True(i.Valid);
-        Assert.False((i with{Japan=true}).Valid);
+        Assert.True((i with{Japan=true}).Valid);
         Assert.False((i with{EnableTx=false}).Valid);
         Assert.False((i with{MicId="bad\nid"}).Valid);
         Assert.False((i with{GameKey=TalkKey.Mouse4}).Valid);

@@ -46,6 +46,8 @@ internal sealed class LanguagePack
     internal PhraseBook Phrases { get; }
     internal CalloutBook Callouts { get; }
     internal TermBook Japan { get; }
+    internal string[] MixedTeamVoice { get; }
+    internal IReadOnlyDictionary<string, int>? MixedTeamWeights { get; }
     internal string[] Chinese { get; }
     internal string[] HongKongVoice { get; }
     internal string[] JapanVoice { get; }
@@ -68,13 +70,26 @@ internal sealed class LanguagePack
         if (data.PhoneticAliases is { } aliases)
             ValidatePhoneticAliases(aliases);
         HongKongVoice = Words(0, 3, 1);
-        JapanVoice = Words(1, 5, 3);
+        JapanVoice = Words(1, 5, 3, 1);
         Chinese = Words(2, 1);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var mixed = new List<string>();
+        Dictionary<string, int>? weights = data.Vocabularies == null ? null : new(StringComparer.Ordinal);
+        foreach (int group in new[] { 1, 2 })
+        foreach (string word in group == 1 ? JapanVoice : Chinese)
+        {
+            if (mixed.Count == MaxSpeechWords) break;
+            if (!seen.Add(TermBook.Normalize(word))) continue;
+            mixed.Add(word);
+            weights?.Add(word, data.Vocabularies![group][word]);
+        }
+        MixedTeamVoice = mixed.ToArray();
+        MixedTeamWeights = weights;
         HongKong = new(data.Rows, false);
         hongKongPhonetics = new(() => PhoneticMatcher.Compile(HongKong, Data.Vocabularies != null ? HongKongVoice : null, Data.PhoneticAliases),
             LazyThreadSafetyMode.ExecutionAndPublication);
         Japan = new(data.Rows, true);
-        Phrases = PhraseBook.Compile(data.Phrases, Japan, data.Prompts);
+        Phrases = PhraseBook.Compile(data.Phrases, Japan, data.Prompts, data.Rows, HongKong);
         Callouts = CalloutBook.Compile(data.Callouts, data.Rows, Japan, data.Prompts);
 
         string[] Words(int index, params int[] columns)
@@ -109,7 +124,7 @@ internal sealed class LanguagePack
         static string Outgoing(string to) =>
             $"Translate Chinese VALORANT comms into brief, {to} (use short callout phrases when natural, without dropping who/whom or changing meaning). Always use matching suggested terms verbatim. Keep numbers, negation, and damage vs HP. Output only the translation.";
         return new(new LanguageData(1, LanguageBaseline.Revision, LanguageBaseline.Feishu,
-            ["Transcribe Chinese and English team chat.", "Transcribe Japanese and English team chat.", "Transcribe the Chinese player."],
+            ["Transcribe Chinese and English team chat.", "Transcribe Chinese, Japanese and English team chat.", "Transcribe the Chinese player."],
             [Incoming("EN/ZH"), Incoming("JP/EN"), Outgoing("natural in-game English"), Outgoing("casual in-game Japanese")],
             rows.ToArray()));
     }

@@ -20,27 +20,39 @@ if (Test-Path -LiteralPath (Join-Path $root 'public') -PathType Container) {
     Assert-WayuEmbeddedLanguage ([IO.File]::ReadAllBytes((Join-Path $app 'Wayu.dll'))) $root
 }
 $cache = Get-WayuSetupCache -Artifacts (Join-Path $root 'artifacts')
-$runtimes = Get-WayuRuntimeFiles -Cache $cache
-$tools = Get-WayuToolFile $cache 'inno.nupkg' 'https://api.nuget.org/v3-flatcontainer/tools.innosetup/6.7.3/tools.innosetup.6.7.3.nupkg' 'F780898E402FF80612CC8D9FCB8C6E02932BD1CB4C900FFDAA31F9341CFB49F4'
-$language = Get-WayuToolFile $cache 'ChineseSimplified.isl' 'https://raw.githubusercontent.com/jrsoftware/issrc/is-6_7_3/Files/Languages/Unofficial/ChineseSimplified.isl' '7D544B9BB1D142CFA11F2E5D3CC8ABE2E55F8E066C5124E3772675AA236E1278'
-$build = (New-Item -ItemType Directory -Path (Join-Path $art ('installer-' + [Guid]::NewGuid().ToString('N')))).FullName
-$toolDir = Join-Path $build 'compiler'
-[IO.Compression.ZipFile]::ExtractToDirectory($tools, $toolDir)
-$compiler = Join-Path $toolDir 'tools\ISCC.exe'
-foreach ($name in 'ISCC.exe','ISCmplr.dll','ISPP.dll') {
-    $signature = Get-AuthenticodeSignature -LiteralPath (Join-Path $toolDir 'tools' $name)
-    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|, )O=Pyrsys B\.V\.(,|$)') {
-        throw "Inno Setup signature check failed for $name."
+Assert-WayuRuntimeSpecs
+foreach ($item in $WayuRuntimes) {
+    $file = Join-Path $cache $item.Name
+    if ((Test-Path -LiteralPath $file) -and (Get-FileHash -LiteralPath $file).Hash -cne $item.Hash) {
+        throw "Invalid cached runtime: $file"
     }
 }
+$build = (New-Item -ItemType Directory -Path (Join-Path $art ('installer-' + [Guid]::NewGuid().ToString('N')))).FullName
+$inno = Get-WayuCompiler $cache $build
+$compiler = $inno.Compiler
+$language = $inno.Language
 $script = Join-Path $PSScriptRoot 'Wayu.iss'
 foreach ($pin in $WayuSarFiles[0].Name,$WayuSarFiles[0].Hash) {
     foreach ($source in $script,(Join-Path $root 'src/Wayu/SarDriverProvision.cs')) {
         if (!(Select-String -LiteralPath $source -SimpleMatch -CaseSensitive $pin)) { throw 'SAR installer and app pins differ.' }
     }
 }
-if (Select-String -LiteralPath $script -Pattern 'CreateDownloadPage|DownloadTemporaryFile|TDownloadWizardPage|\.Download\b|Flags:[^;]*\bdownload\b') {
-    throw 'Setup must work without downloading any files.'
+$source = Get-Content -LiteralPath $script -Raw
+$allowed = @(
+    "if NeedDesktop then Downloads.Add(DesktopUrl, 'desktop.exe', DesktopHash);"
+    "if NeedVc then Downloads.Add(VcUrl, 'vc.exe', VcHash);"
+)
+foreach ($line in $allowed) {
+    if ([regex]::Matches($source, '(?m)^\s*' + [regex]::Escape($line) + '\s*$').Count -ne 1) { throw 'Unexpected runtime queue.' }
+    $source = $source.Replace($line, '')
+}
+$source = $source -replace '\b(?:SarPage|Added|Originals)\.Add\(', ''
+if ($source -notmatch '(?m)^\s*Downloads\.Clear;\s*$' -or
+    $source -notmatch "(?m)^\s*DesktopUrl = '\{#DesktopUrl\}';\s*$" -or
+    $source -notmatch "(?m)^\s*VcUrl = '\{#VcUrl\}';\s*$" -or
+    $source -match 'DownloadTemporaryFile|Flags:[^;\r\n]*\bdownload\b|\.\s*Add\w*\s*\(' -or
+    [regex]::Matches($source, '(?i)CreateDownloadPage|TDownloadWizardPage|\.\s*Download\b').Count -ne 3) {
+    throw 'Unexpected installer download.'
 }
 $include = Join-Path $build 'files.iss'
 $lines = foreach ($name in $WayuPackage) {
@@ -51,11 +63,13 @@ $lines = foreach ($name in $WayuPackage) {
 }
 Set-Content -LiteralPath $include -Value $lines -Encoding utf8BOM
 $backupList = Join-Path $build 'backup.iss'
-$WayuPackage | ForEach-Object { "    SaveOriginal('$($_.Replace('/','\'))');" } |
-    Set-Content -LiteralPath $backupList -Encoding utf8BOM
+@(
+    $WayuPackage | ForEach-Object { "    SaveOriginal('$($_.Replace('/','\'))');" }
+    $WayuRetiredFiles | ForEach-Object { "    RetireOriginal('$($_.Replace('/','\'))');" }
+) | Set-Content -LiteralPath $backupList -Encoding utf8BOM
 $arguments = @('/Q',"/DWayuVersion=$version","/DOutput=$build","/DChinese=$language","/DFileList=$include","/DBackupList=$backupList")
 foreach ($item in $WayuRuntimes) {
-    $arguments += "/D$($item.Kind)File=$($runtimes[$item.Kind])"
+    $arguments += "/D$($item.Kind)Url=$($item.Url)"
     $arguments += "/D$($item.Kind)Hash=$($item.Hash)"
 }
 # Separate staging-only build. No elevation, shortcuts, uninstaller, registry writes or runtime installation.
@@ -64,30 +78,44 @@ $testArgs = @('/DWayuCheck=1', "/DTestId=$testId")
 & $compiler @arguments @testArgs $script
 if ($LASTEXITCODE) { throw 'Cannot build setup check.' }
 $testFile = Join-Path $build 'TestSetup.exe'
+$failureMarkers = @{
+    corrupt = 'Runtime hash mismatch: desktop.exe'
+    download_fail = 'Runtime download failed:'
+    cancel = 'Runtime download canceled.'
+    second_fail = 'Runtime download failed: Simulated second transfer failure'
+}
 function Assert-WayuRuntimeTest([string] $LogPath, [string] $Scenario) {
     $lines = Get-Content -LiteralPath $LogPath
+    if ($failureMarkers.ContainsKey($Scenario) -and !($lines | Select-String -SimpleMatch $failureMarkers[$Scenario])) {
+        throw "Missing failure marker for $Scenario. See $LogPath."
+    }
+    if ($Scenario -eq 'second_fail' -and !($lines | Select-String -SimpleMatch 'Runtime staged: desktop.exe')) {
+        throw 'First download was not staged.'
+    }
+    $rounds = if ($Scenario -eq 'none') { 0 } elseif ($Scenario -eq 'retry') { 2 } else { 1 }
+    if (@($lines | Select-String -SimpleMatch 'Runtime queue prepared.').Count -ne $rounds) { throw "Wrong queue count: $LogPath" }
     foreach ($item in $WayuRuntimes) {
-        $expected = [int]($Scenario -eq 'both' -or $Scenario -eq $item.Kind)
-        $verified = @($lines | Select-String -SimpleMatch "Verified embedded runtime: $($item.Name)")
-        if ($verified.Count -ne $expected) { throw "Unexpected $($item.Kind) extraction in $Scenario. See $LogPath." }
+        $expected = [int]($Scenario -in 'both','retry' -or $Scenario -eq $item.Kind)
+        foreach ($marker in 'Verified runtime: ', 'Runtime simulated install: ') {
+            if (@($lines | Select-String -SimpleMatch ($marker + $item.Name)).Count -ne $expected) {
+                throw "Unexpected $($item.Kind) action in $Scenario. See $LogPath."
+            }
+        }
     }
     Write-Host "Offline prerequisite check passed ($Scenario)."
 }
-$badLog = Join-Path $build 'corrupt.log'
-$bad = Start-Process -FilePath $testFile -WindowStyle Hidden -Wait -PassThru -ArgumentList @(
-    '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/RUNTIMETEST=corrupt',('/LOG="' + $badLog + '"'))
-if ($bad.ExitCode -eq 0 -or !(Select-String -LiteralPath $badLog -SimpleMatch 'Runtime hash mismatch: desktop.exe') -or
-    (Test-Path -LiteralPath (Join-Path $build 'test-install\Wayu.exe'))) {
-    throw "Damaged runtime was not rejected before installation. See $badLog."
+foreach ($scenario in 'corrupt','download_fail','cancel','second_fail','retry','both','desktop','vc','none') {
+    $log = Join-Path $build "$scenario.log"
+    $dir = Join-Path $build "runtime-$scenario"
+    $check = Start-Process -FilePath $testFile -WindowStyle Hidden -Wait -PassThru -ArgumentList @(
+        '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/RUNTIMETEST=$scenario",('/DIR="' + $dir + '"'),('/LOG="' + $log + '"'))
+    $failed = $failureMarkers.ContainsKey($scenario)
+    if (($check.ExitCode -eq 0) -eq $failed) { throw "Unexpected exit $($check.ExitCode). See $log." }
+    Assert-WayuRuntimeTest $log $scenario
+    if ($failed) {
+        if (Test-Path -LiteralPath (Join-Path $dir 'Wayu.exe')) { throw 'Installed despite runtime failure.' }
+    } else { Assert-WayuPackage -Folder $dir -Zip $zip }
 }
-Assert-WayuRuntimeTest $badLog 'corrupt'
-$log = Join-Path $build 'check.log'
-$check = Start-Process -FilePath $testFile -WindowStyle Hidden -Wait -PassThru -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG="' + $log + '"'))
-if ($check.ExitCode -ne 0) { throw "Setup test failed. See $log." }
-Assert-WayuRuntimeTest $log 'both'
-Assert-WayuPackage -Folder (Join-Path $build 'test-install') -Zip $zip
-Get-Content -LiteralPath $log | Where-Object {$_ -like '*Desktop needed:*'}
-Write-Host 'Setup staging check passed. Extracted files match the Windows ZIP.'
 $sarScenarios = @('selected','declined','present','corrupt','cancel','failed','reboot')
 foreach ($scenario in $sarScenarios) {
     $sarLog = Join-Path $build "sar-$scenario.log"
@@ -110,55 +138,33 @@ foreach ($scenario in $sarScenarios) {
     Assert-WayuPackage -Folder $sarInstall -Zip $zip
     Write-Host "SAR optional component check passed ($scenario; no driver execution)."
 }
-$install = Join-Path $build 'test-install'
-foreach ($mode in 'rollback','portable','installed') {
-    $updateLog = Join-Path $build "$mode.log"
-    $kind = if ($mode -eq 'rollback') { 'portable' } else { $mode }
-    $scenario = @{ rollback = 'none'; portable = 'desktop'; installed = 'vc' }[$mode]
-    $start = [Diagnostics.ProcessStartInfo]::new($testFile)
-    $start.UseShellExecute = $false
-    $start.WindowStyle = 'Hidden'
-    foreach ($argument in '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NOCANCEL',
-             "/WAYUUPDATE=$kind","/DIR=$install","/LOG=$updateLog","/RUNTIMETEST=$scenario") {
-        $start.ArgumentList.Add($argument)
-    }
-    if ($mode -eq 'rollback') { $start.ArgumentList.Add('/FAILUPDATE=1') }
-    else { [IO.File]::WriteAllText((Join-Path $install 'Wayu.dll'), 'old version') }
-    $mutex = [Threading.Mutex]::new($false, "Local\WayuCheck$testId")
-    try {
-        $locked = [IO.File]::OpenRead($testFile)
-        try { $update = [Diagnostics.Process]::Start($start) }
-        finally { $locked.Dispose() }
-        Start-Sleep -Milliseconds 1200
-    } finally { $mutex.Dispose() }
-    if (!$update.WaitForExit(90000) -or ($update.ExitCode -eq 0) -eq ($mode -eq 'rollback')) {
-        throw "Setup $mode check failed. See $updateLog."
-    }
-    if ($mode -eq 'rollback' -and !(Select-String -LiteralPath $updateLog -SimpleMatch 'Wayu.deps.json')) {
-        throw 'Failed before the rollback check.'
-    }
-    Assert-WayuRuntimeTest $updateLog $scenario
-    if ($mode -ne 'rollback' -and !(Select-String -LiteralPath $updateLog -SimpleMatch 'SAR optional installation skipped.')) { throw 'An update must not install SAR.' }
-    Assert-WayuPackage -Folder $install -Zip $zip
-    Write-Host "Setup $mode check passed."
-}
-# Real previous public ZIP bytes can seed both directory layouts without running
-# the prior app or writing machine-wide installer registration. The update
-# executes the same backup/staging code with only prerequisite actions disabled.
-foreach ($oldZip in $UpgradeZipPaths) {
+# Seed both layouts from the current test fixture and each supplied previous ZIP.
+# No app launch, machine registration, driver execution or system runtime changes.
+foreach ($oldZip in (@($zip) + $UpgradeZipPaths)) {
     $old = Get-Item -LiteralPath $oldZip
     if ($old.Name -notmatch '^Wayu-(\d+\.\d+\.\d+)-win-x64\.zip$') { throw 'Unexpected prior archive.' }
     $oldVersion = $Matches[1]
-    foreach ($mode in 'installed','portable','rollback') {
+    foreach ($mode in 'installed','portable','rollback-installed','rollback-portable',
+                      'download_fail-installed','download_fail-portable','corrupt-installed','corrupt-portable') {
+        $kind = $mode.Split('-')[-1]
+        $rollback = $mode.StartsWith('rollback-')
+        $scenario = if ($mode -match '^(download_fail|corrupt)-') { $Matches[1] }
+                    elseif ($oldZip -eq $zip -and !$rollback) { if ($kind -eq 'installed') { 'vc' } else { 'desktop' } }
+                    else { 'none' }
+        $failure = $rollback -or $failureMarkers.ContainsKey($scenario)
         $prior = Join-Path $build "upgrade-$oldVersion-$mode"
         [IO.Compression.ZipFile]::ExtractToDirectory($old.FullName,$prior)
         $legacyExe = Get-Item -LiteralPath (Join-Path $prior 'Wayu.exe')
         if ($legacyExe.VersionInfo.ProductVersion.Split('+')[0] -cne $oldVersion) { throw 'Prior executable version mismatch.' }
-        # Installed layout has no runtimes. Keep them in the portable layout.
-        if ($mode -eq 'installed') {
-            foreach ($runtime in $WayuRuntimes) { [IO.File]::Delete((Join-Path $prior $runtime.ZipPath)) }
+        if ($oldZip -eq $zip) { [IO.File]::WriteAllText((Join-Path $prior 'Wayu.dll'), 'old version') }
+        if ($kind -eq 'installed') {
             $runtimeDir = Join-Path $prior 'runtimes'
-            if ((Test-Path -LiteralPath $runtimeDir) -and !@(Get-ChildItem -LiteralPath $runtimeDir -Force).Count) { [IO.Directory]::Delete($runtimeDir) }
+            if (Test-Path -LiteralPath $runtimeDir) {
+                $folder = Get-Item -LiteralPath $runtimeDir -Force
+                if ($folder.Parent.FullName -ne $prior -or $folder.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+                    (Get-ChildItem -LiteralPath $runtimeDir -Recurse -Force -Attributes ReparsePoint)) { throw 'Unexpected legacy runtime path.' }
+                Remove-Item -LiteralPath $folder.FullName -Recurse -Force
+            }
         }
         $sentinel = Join-Path $prior 'user-note.txt'
         [IO.File]::WriteAllText($sentinel,'synthetic unrelated user content')
@@ -167,29 +173,45 @@ foreach ($oldZip in $UpgradeZipPaths) {
         $log = Join-Path $build "upgrade-$oldVersion-$mode.log"
         $start = [Diagnostics.ProcessStartInfo]::new($testFile)
         $start.UseShellExecute = $false; $start.WindowStyle = 'Hidden'
-        $kind = if ($mode -eq 'rollback') { 'portable' } else { $mode }
-        foreach ($arg in '/SILENT','/NORESTART','/NOCANCEL','/SUPPRESSMSGBOXES',"/WAYUUPDATE=$kind","/DIR=$prior","/LOG=$log","/RUNTIMETEST=none","/SARTEST=selected"){ $start.ArgumentList.Add($arg) }
-        if($mode -eq 'rollback'){ $start.ArgumentList.Add('/FAILUPDATE=1') }
-        $process=[Diagnostics.Process]::Start($start)
-        if (!$process.WaitForExit(90000) -or ($process.ExitCode -eq 0) -eq ($mode -eq 'rollback')) { throw "Upgrade $oldVersion $mode failed. See $log." }
-        if ($mode -eq 'rollback') {
+        $silent = if ($oldZip -eq $zip) { '/VERYSILENT' } else { '/SILENT' }
+        foreach ($arg in $silent,'/NORESTART','/NOCANCEL','/SUPPRESSMSGBOXES',"/WAYUUPDATE=$kind","/DIR=$prior","/LOG=$log","/RUNTIMETEST=$scenario","/SARTEST=selected") {
+            $start.ArgumentList.Add($arg)
+        }
+        if ($rollback) { $start.ArgumentList.Add('/FAILUPDATE=1') }
+        if ($oldZip -eq $zip -and !$failure) {
+            $mutex = [Threading.Mutex]::new($false, "Local\WayuCheck$testId")
+            try {
+                $locked = [IO.File]::OpenRead($testFile)
+                try { $process = [Diagnostics.Process]::Start($start) } finally { $locked.Dispose() }
+                Start-Sleep -Milliseconds 1200
+            } finally { $mutex.Dispose() }
+        } else { $process = [Diagnostics.Process]::Start($start) }
+        if (!$process.WaitForExit(90000) -or ($process.ExitCode -eq 0) -eq $failure) { throw "Upgrade $oldVersion $mode failed. See $log." }
+        Assert-WayuRuntimeTest $log $scenario
+        if ($rollback -and !(Select-String -LiteralPath $log -SimpleMatch 'Wayu.deps.json')) { throw 'Failed before rollback.' }
+        if ($failure) {
             $after = @{}
             Get-ChildItem -LiteralPath $prior -Recurse -File | ForEach-Object { $after[[IO.Path]::GetRelativePath($prior,$_.FullName).Replace('\','/')] = (Get-FileHash -LiteralPath $_.FullName).Hash }
             if ($after.Count -ne $before.Count) { throw 'Upgrade rollback left files.' }
             foreach ($name in $before.Keys) { if($after[$name] -cne $before[$name]){ throw "Rollback changed $name." } }
         } else {
+            foreach ($name in $WayuRetiredFiles) {
+                if (Test-Path -LiteralPath (Join-Path $prior $name)) { throw "Update left retired file $name." }
+            }
             foreach ($name in $WayuPackage) {
                 if ((Get-FileHash -LiteralPath (Join-Path $prior $name)).Hash -cne (Get-FileHash -LiteralPath (Join-Path $app $name)).Hash) { throw "Update changed $name." }
             }
             foreach ($name in $before.Keys) {
-                if ($name -cnotin $WayuPackage -and (Get-FileHash -LiteralPath (Join-Path $prior $name)).Hash -cne $before[$name]) {throw "Update changed unrelated $name."}
+                if ($name -cnotin $WayuPackage -and $name -cnotin $WayuRetiredFiles -and (Get-FileHash -LiteralPath (Join-Path $prior $name)).Hash -cne $before[$name]) {throw "Update changed unrelated $name."}
             }
             if (!(Select-String -LiteralPath $log -SimpleMatch 'SAR optional installation skipped.')) { throw 'The legacy update attempted a driver install.' }
         }
-        Write-Host "Verified actual $oldVersion payload migration ($mode; isolated installer simulation)."
+        Write-Host "Verified $oldVersion payload migration ($mode; isolated installer simulation)."
     }
 }
+$timer = [Diagnostics.Stopwatch]::StartNew()
 & $compiler @arguments $script
+Write-Host "Setup compilation: $($timer.Elapsed)"
 if ($LASTEXITCODE) { throw 'Cannot build Windows installer.' }
 $setup = Join-Path $build ([IO.Path]::GetFileName($target))
 Assert-WayuSetup -Path $setup -Version $version

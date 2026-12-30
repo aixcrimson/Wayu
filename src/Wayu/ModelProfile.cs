@@ -46,6 +46,22 @@ internal sealed record Provider(string Id, string Name, string Address, string[]
 
 internal static partial class Providers
 {
+    internal static string CleanKeyInput(string raw)
+    {
+        var key = raw.Trim();
+        return key.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? key[7..].Trim() : key;
+    }
+
+    internal static string CleanBailianWorkspace(string raw)
+    {
+        var value = raw.Trim().ToLowerInvariant();
+        const string suffix = ".cn-beijing.maas.aliyuncs.com";
+        if (Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps &&
+            uri.IsDefaultPort && uri.UserInfo.Length == 0 && uri.Host.EndsWith(suffix, StringComparison.Ordinal))
+            return uri.Host[..^suffix.Length];
+        return value;
+    }
+
     public const string HyAsr = "hy-asr-3.0";
     // Display label only. The ASR tool accepts no model or language parameter.
     public const string DeepSeekAsr = "DeepSeek ASR";

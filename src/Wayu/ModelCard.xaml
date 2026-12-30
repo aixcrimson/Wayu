@@ -34,6 +34,7 @@
                 <Border x:Name="ItemRecommendation" DockPanel.Dock="Right" Style="{StaticResource Recommendation}" Visibility="Collapsed">
                     <TextBlock Style="{StaticResource RecommendationText}"/>
                 </Border>
+                <TextBlock DockPanel.Dock="Right" Text="{Binding Scenario}" Margin="8,0,0,0" Foreground="{DynamicResource Muted}" FontSize="12" VerticalAlignment="Center"/>
                 <TextBlock x:Name="ItemId" Text="{Binding Id}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
             </DockPanel>
             <DataTemplate.Triggers>
@@ -76,7 +77,7 @@
                     <StackPanel Name="Tenant" Margin="0,12,0,0">
                         <TextBlock Name="TenantLabel" Style="{StaticResource FieldTitle}"/>
                         <Grid>
-                            <TextBox Name="Workspace" TabIndex="3" MaxLength="80" AutomationProperties.Name="工作区 ID" TextChanged="TargetChanged"/>
+                            <TextBox Name="Workspace" TabIndex="3" MaxLength="1024" AutomationProperties.Name="工作区 ID" TextChanged="TargetChanged"/>
                             <TextBlock Text="填写北京地域业务空间 ID" Margin="10,0" IsHitTestVisible="False" Focusable="False" Foreground="{DynamicResource Muted}">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
@@ -87,11 +88,12 @@
                                 </TextBlock.Style>
                             </TextBlock>
                         </Grid>
+                        <TextBlock Style="{StaticResource Note}" Text="在百炼北京地域的业务空间详情中复制 ID，也可粘贴完整接口地址。"/>
                     </StackPanel>
                 <DockPanel Name="Advanced" Visibility="Collapsed" Margin="0,12,0,0">
                     <StackPanel DockPanel.Dock="Right" Width="176" Margin="12,0,0,0">
                         <TextBlock Text="接口协议" Style="{StaticResource FieldTitle}"/>
-                        <ComboBox Name="Protocol" TabIndex="7" SelectionChanged="TargetChanged" AutomationProperties.Name="接口协议"/>
+                        <TextBlock Name="Protocol" Style="{StaticResource Note}" TextWrapping="Wrap" AutomationProperties.Name="接口协议"/>
                     </StackPanel>
                     <StackPanel>
                         <TextBlock Name="AddressLabel" Text="API 地址" Style="{StaticResource FieldTitle}"/>
@@ -130,9 +132,13 @@
                 <Button Name="Copy" TabIndex="12" Style="{StaticResource Link}" HorizontalAlignment="Left" Margin="0,4,0,0" Content="使用翻译密钥" Click="CopyKey"
                         ToolTip="两项均用同一受支持的官方服务地址和业务空间时可复制。保存后两份密钥独立管理。"/>
             </StackPanel>
-            <Border Visibility="{Binding Visibility, ElementName=Result}" Background="{DynamicResource SurfaceSubtle}"
+            <Button Name="SaveSyncButton" Content="保存并同步密钥到另一项" Click="SaveAndSync" Visibility="Collapsed" Style="{StaticResource Link}" HorizontalAlignment="Left"/>
+            <Border Name="ResultBanner" Visibility="Collapsed" Background="{DynamicResource SurfaceSubtle}"
                     BorderBrush="{Binding Foreground, ElementName=Result}" BorderThickness="3,0,0,0" CornerRadius="4" Padding="12,8" Margin="0,12,0,0">
-                <TextBlock Name="Result" Style="{StaticResource Note}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+                <DockPanel>
+                    <Button Name="SaveTestedButton" Content="保存此配置" DockPanel.Dock="Right" Style="{StaticResource Primary}" Click="SaveClick" Visibility="Collapsed" Margin="8,0,0,0"/>
+                    <TextBlock Name="Result" Style="{StaticResource Note}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+                </DockPanel>
             </Border>
         </StackPanel>
     </Border>

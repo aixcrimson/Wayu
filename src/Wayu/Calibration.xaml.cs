@@ -77,10 +77,28 @@ public partial class Calibration : Window
         });
     }
 
-    internal static Screen ResolveScreen(Window owner, bool fromHotkey)
+    bool switchScreen;
+    void SwitchScreen(object sender, RoutedEventArgs e)
+    {
+        switchScreen = true;
+        Close();
+    }
+
+    internal static int ScreenIndex(string[] devices, string saved, string fallback)
+    {
+        int index = Array.FindIndex(devices, d => string.Equals(d, saved, StringComparison.OrdinalIgnoreCase));
+        return index >= 0 ? index : Math.Max(0, Array.IndexOf(devices, fallback));
+    }
+
+    internal static Screen ResolveScreen(Window owner, Options options, bool fromHotkey)
     {
         var ownerHandle = new WindowInteropHelper(owner).Handle;
-        if (!fromHotkey) return Screen.FromHandle(ownerHandle);
+        if (!fromHotkey)
+        {
+            var screens = Screen.AllScreens;
+            return screens[ScreenIndex(screens.Select(s => s.DeviceName).ToArray(), options.ChatDisplay,
+                Screen.FromHandle(ownerHandle).DeviceName)];
+        }
         nint foreground = GetForegroundWindow();
         if (foreground != 0 && (owner.IsVisible || foreground != ownerHandle))
             return Screen.FromHandle(foreground);
@@ -90,18 +108,30 @@ public partial class Calibration : Window
     // Store physical coordinates relative to the display where the box was drawn.
     internal static (Region Box, int Width, int Height, string Device)? Pick(Window owner, Options options, bool fromHotkey = false)
     {
-        var screen = ResolveScreen(owner, fromHotkey);
-        var bounds = screen.Bounds;
-        var editor = new Calibration(bounds.Width, bounds.Height, options);
-        if (!fromHotkey || owner.IsVisible)
+        var screen = ResolveScreen(owner, options, fromHotkey);
+        bool owned = !fromHotkey || owner.IsVisible;
+        while (true)
         {
-            editor.Owner = owner;
-            owner.Hide();
+            var screens = Screen.AllScreens;
+            int index = Array.FindIndex(screens, s => s.DeviceName == screen.DeviceName);
+            if (index < 0) throw new InvalidOperationException();
+            var bounds = screen.Bounds;
+            var editor = new Calibration(bounds.Width, bounds.Height, options);
+            if (screens.Length > 1)
+            {
+                editor.SwitchScreenButton.Visibility = Visibility.Visible;
+                editor.SwitchScreenButton.Content = $"切换屏幕 ({index + 1}/{screens.Length})";
+            }
+            if (owned) { editor.Owner = owner; owner.Hide(); }
+            if (editor.ShowAt(bounds.X, bounds.Y))
+            {
+                if (!Screen.AllScreens.Any(s => s.DeviceName == screen.DeviceName && s.Bounds == bounds))
+                    throw new InvalidOperationException();
+                return (editor.Selection, bounds.Width, bounds.Height, screen.DeviceName);
+            }
+            if (!editor.switchScreen) return null;
+            screen = screens[(index + 1) % screens.Length];
         }
-        if (!editor.ShowAt(bounds.X, bounds.Y)) return null;
-        if (!Screen.AllScreens.Any(s => s.DeviceName == screen.DeviceName && s.Bounds == bounds))
-            throw new InvalidOperationException();
-        return (editor.Selection, bounds.Width, bounds.Height, screen.DeviceName);
     }
 
     internal bool ShowAt(int x, int y)
@@ -121,6 +151,11 @@ public partial class Calibration : Window
                 SetForegroundWindow(handle);
                 Activate();
                 Keyboard.Focus(Surface);
+                if (Motion.CanAnimate(Surface))
+                {
+                    Motion.Enter(Scrim, 0, 0, 150);
+                    Motion.Enter(Tools, 0, -8, 180);
+                }
             };
         return ShowDialog() == true;
     }
@@ -152,7 +187,13 @@ public partial class Calibration : Window
         ApplyButton.IsEnabled = valid && drag == null;
         Hint.Text = valid ? "框内移动 · 边角缩放 · 框外重画 · 方向键微调 · Enter 保存 · Esc 取消" :
             "请将宽度调至 90～1800 像素，高度调至 16～850 像素。";
-        Tools.VerticalAlignment = rect.Top >= Surface.ActualHeight - rect.Bottom ? VerticalAlignment.Top : VerticalAlignment.Bottom;
+        double distance = (rect.Top + rect.Bottom - Surface.ActualHeight) / 2;
+        var side = distance >= 0 ? VerticalAlignment.Top : VerticalAlignment.Bottom;
+        if (side != Tools.VerticalAlignment && (drag == null || Math.Abs(distance) >= 16))
+        {
+            Tools.VerticalAlignment = side;
+            if (ShowActivated) Motion.Enter(Tools, .25, 0, 110);
+        }
         PositionDiagram(rect);
     }
 
@@ -165,7 +206,8 @@ public partial class Calibration : Window
         double safeBottom = toolsTop ? surfaceH - 12 : surfaceH - toolsH - 26;
 
         // Collapsed elements return DesiredSize (0,0) in WPF; make Hidden while measuring.
-        DiagramCard.Visibility = Visibility.Hidden;
+        bool visible = DiagramCard.Visibility == Visibility.Visible;
+        if (!visible) DiagramCard.Visibility = Visibility.Hidden;
         DiagramCard.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         double dw = DiagramCard.DesiredSize.Width, dh = DiagramCard.DesiredSize.Height;
         if (dw <= 0 || dh <= 0 || safeBottom - safeTop < dh || surfaceW < dw + 24)
@@ -192,9 +234,12 @@ public partial class Calibration : Window
             var box = new Rect(left, top, dw, dh);
             if (!box.IntersectsWith(avoid))
             {
+                bool moved = !visible || Math.Abs(Canvas.GetLeft(DiagramCard) - left) > 40 ||
+                    Math.Abs(Canvas.GetTop(DiagramCard) - top) > 40;
                 Canvas.SetLeft(DiagramCard, left);
                 Canvas.SetTop(DiagramCard, top);
                 DiagramCard.Visibility = Visibility.Visible;
+                if (moved && ShowActivated) Motion.Enter(DiagramCard, .25, 0, 110);
                 return;
             }
         }

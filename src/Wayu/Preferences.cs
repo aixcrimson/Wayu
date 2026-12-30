@@ -44,6 +44,8 @@ public sealed record Options : IJsonOnDeserialized
     public bool AutoCheckUpdates { get; set; } = true;
     public bool SupportCollapsed { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool TrayHideNoticeSeen { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool LightTheme { get; set; }
     public DateTimeOffset? LastUpdateCheck { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -64,11 +66,17 @@ public sealed record Options : IJsonOnDeserialized
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, ModelProfile>? SavedModels { get; set; }
     public bool JapanMode { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IncomingJapanese { get; set; }
+    [JsonIgnore] internal bool OutgoingJapanese => JapanMode;
+    [JsonIgnore] internal bool ListenJapanese => JapanMode || IncomingJapanese;
     internal string? ProfileNotice { get; set; }
-    internal bool ReadsChat => !JapanMode && TextEnabled;
-    internal string DictationLabel => JapanMode ? "中译日" : "中译英";
+    internal bool ReadsChat => TextEnabled;
+    internal string DictationLabel => OutgoingJapanese ? "中译日" : "中译英";
+    internal string VoiceOutputLabel => OutgoingJapanese ? "日文语音输出" : "英文语音输出";
+    internal string TargetLanguageLabel => OutgoingJapanese ? "日文" : "英文";
 
-    // Only the public allocation identifier may be persisted here. Never accept a pasted API secret.
+    // Preserve the public allocation identifier for rollback to older versions. Never accept a pasted API secret.
     public string BillingKeyId { get; set => field = Providers.IsAllocationKeyId(value) ? value : ""; } = "";
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     [JsonConverter(typeof(AudioRoutingConverter))]
@@ -94,9 +102,10 @@ public sealed record Options : IJsonOnDeserialized
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     [JsonConverter(typeof(LocalSpeechVolumeConverter))]
     public int? LocalSpeechVolume { get; set; }
-    // Legacy rollback fields only; verified SAR routing never consumes these IDs.
+    // TeamInput is retained only for rollback. SAR uses the verified Rx endpoint.
     public string TeamInput { get; set; } = "";
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    // Physical playback endpoint for SAR team monitoring.
     public string TeamListenOutput { get; set; } = "";
     public string Microphone { get; set; } = "";
     public bool DictationEnabled { get; set; }
@@ -141,11 +150,13 @@ public sealed record Options : IJsonOnDeserialized
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string,string>? ExternalVoiceIds {get;set;}
 
-    // 云端英文音色（按所选云端模型自动归一化，与本地音色独立保存，切换引擎不互覆盖）
+    // 云端音色（按所选云端模型与模式自动归一化，与本地音色独立保存，切换引擎不互覆盖）
     public string VoiceOutputCloudVoice
     {
         get;
-        set => field = VoiceTtsCatalog.ResolveCloudVoice(value, VoiceSynthesis?.Model).Id;
+        set => field = VoiceTtsCatalog.IsKnownBailianVoice(value)
+            ? value!
+            : VoiceTtsCatalog.ResolveCloudVoice(value, VoiceSynthesis?.Model, OutgoingJapanese).Id;
     } = VoiceTtsCatalog.DefaultCloudVoiceId;
 
     // 本地轻量免费模型英文音色（旧版如 "am_michael" 自动平滑回退为默认 "Jasper"）
@@ -162,6 +173,9 @@ public sealed record Options : IJsonOnDeserialized
     internal bool HasSupportedVoiceBackend => VoiceTtsBackends.Supported(VoiceOutputBackend);
 
     [JsonIgnore]
+    internal bool HasSupportedVoiceBackendForMode => HasSupportedVoiceBackend && (!OutgoingJapanese || UsesCloudVoiceOutput);
+
+    [JsonIgnore]
     internal string ActiveVoiceOutputModel => !HasSupportedVoiceBackend?"":VoiceOutputBackend switch{
         VoiceTtsBackends.Local=>VoiceTtsCatalog.LocalPackId,
         VoiceTtsBackends.Bailian=>VoiceTtsCatalog.IsValidCloudModel(VoiceSynthesis?.Model)?VoiceSynthesis!.Model:VoiceTtsCatalog.DefaultCloudModel,
@@ -171,8 +185,8 @@ public sealed record Options : IJsonOnDeserialized
     [JsonIgnore]
     internal string ActiveVoiceOutputVoice => !HasSupportedVoiceBackend?"":VoiceOutputBackend switch{
         VoiceTtsBackends.Local=>VoiceOutputVoice,
-        VoiceTtsBackends.Bailian=>VoiceTtsCatalog.ResolveCloudVoice(VoiceOutputCloudVoice,ActiveVoiceOutputModel).Id,
-        _=>VoiceTtsCatalog.ResolveCloudVoice(ExternalVoiceIds?.GetValueOrDefault(VoiceOutputBackend),ActiveVoiceOutputModel).Id
+        VoiceTtsBackends.Bailian=>VoiceTtsCatalog.ResolveCloudVoice(VoiceOutputCloudVoice,ActiveVoiceOutputModel,OutgoingJapanese).Id,
+        _=>VoiceTtsCatalog.ResolveCloudVoice(ExternalVoiceIds?.GetValueOrDefault(VoiceOutputBackend),ActiveVoiceOutputModel,OutgoingJapanese).Id
     };
 
     [JsonIgnore]
@@ -182,10 +196,10 @@ public sealed record Options : IJsonOnDeserialized
     {
         if(!HasSupportedVoiceBackend)return;
         if(VoiceOutputBackend==VoiceTtsBackends.Local)VoiceOutputVoice=id;
-        else if(VoiceOutputBackend==VoiceTtsBackends.Bailian)VoiceOutputCloudVoice=id;
+        else if(VoiceOutputBackend==VoiceTtsBackends.Bailian)VoiceOutputCloudVoice=VoiceTtsCatalog.ResolveCloudVoice(id,ActiveVoiceOutputModel,OutgoingJapanese).Id;
         else{
             var next=ExternalVoiceIds==null?new Dictionary<string,string>(StringComparer.Ordinal):new(ExternalVoiceIds,StringComparer.Ordinal);
-            next[VoiceOutputBackend]=VoiceTtsCatalog.ResolveCloudVoice(id,ActiveVoiceOutputModel).Id;
+            next[VoiceOutputBackend]=VoiceTtsCatalog.ResolveCloudVoice(id,ActiveVoiceOutputModel,OutgoingJapanese).Id;
             ExternalVoiceIds=next;
         }
     }
@@ -262,7 +276,7 @@ public sealed record Options : IJsonOnDeserialized
     internal int EffectiveVoiceOutputKey => TalkKey.Valid(VoiceOutputKey) ? VoiceOutputKey : DictationKey;
 
     [JsonIgnore]
-    internal bool SupportsVoiceOutput => !JapanMode && DictationEnabled &&
+    internal bool SupportsVoiceOutput => DictationEnabled &&
         TalkKey.Valid(DictationKey) && TalkKey.Valid(EffectiveVoiceOutputKey);
 
     [JsonIgnore]

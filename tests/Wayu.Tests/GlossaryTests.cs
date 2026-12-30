@@ -10,6 +10,45 @@ public class GlossaryTests
     static LanguagePack Pack => LanguagePack.Default;
 
     [Fact]
+    public void MixedVocabularyIsBoundedAndKeepsFirstWeight()
+    {
+        var words = Enumerable.Range(0, 1999).ToDictionary(i => $"word{i}", _ => 2);
+        var data = PhraseFixtures.Pack().Data with
+        {
+            Vocabularies = [new() { ["english"] = 1 }, words,
+                new() { ["ＷＯＲＤ０"] = 9, ["甲"] = 5, ["乙"] = 6 }]
+        };
+        var pack = new LanguagePack(data);
+        Assert.Equal(2000, pack.MixedTeamVoice.Length);
+        Assert.Equal("甲", pack.MixedTeamVoice[^1]);
+        Assert.Equal(2, pack.MixedTeamWeights!["word0"]);
+        Assert.Equal(5, pack.MixedTeamWeights["甲"]);
+        Assert.Equal(1999, pack.JapanVoice.Length);
+        Assert.Equal(3, pack.Chinese.Length);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void LanguageAxesRoundTrip(bool japan, bool incoming)
+    {
+        var o = new Options { JapanMode = japan, IncomingJapanese = incoming };
+        string json = System.Text.Json.JsonSerializer.Serialize(o);
+        Assert.Equal(incoming, json.Contains("IncomingJapanese"));
+        Assert.DoesNotContain("ListenJapanese", json);
+        Assert.DoesNotContain("OutgoingJapanese", json);
+        var pack = CalloutFixtures.EmptyCalloutPack();
+        var plan = new TranslationPlan(System.Text.Json.JsonSerializer.Deserialize<Options>(json), pack);
+        Assert.Same(japan ? pack.Japan : pack.HongKong, plan.TermsFor(Source.Dictation));
+        Assert.Same(japan || incoming ? pack.Japan : pack.HongKong, plan.TermsFor(Source.Chat));
+        Assert.Same(japan || incoming ? pack.MixedTeamVoice : pack.HongKongVoice, plan.Speech(false).Vocabulary);
+        Assert.Same(pack.Chinese, plan.Speech(true).Vocabulary);
+        Assert.Equal(VoiceSynthesisCache.KeyFor(o, "hello"), VoiceSynthesisCache.KeyFor(o with { IncomingJapanese = !incoming }, "hello"));
+    }
+
+    [Fact]
     public void DictionaryMatchesAreIndependentOfSpeechLists()
     {
         foreach (var book in new[] { Pack.HongKong, Pack.Japan })
@@ -38,6 +77,11 @@ public class GlossaryTests
         {
             Assert.Equal(Pack.Data.Phrases?.Length ?? 0, Pack.Phrases.RowCount);
             Assert.Equal(Pack.Data.Callouts?.Rules?.Length ?? 0, Pack.Callouts.RuleCount);
+            foreach (var (sourceText, expected) in new[] { ("没事", "no problem"), ("没关系", "no problem"), ("马上回来", "be right back"), ("在路上了", "on my way") })
+            {
+                Assert.True(Pack.Phrases.TryGet(false, Source.Dictation, sourceText, out var actual));
+                Assert.Equal(expected, actual);
+            }
             foreach (var row in Pack.Data.Phrases ?? [])
             foreach (var source in row[1].Split('、'))
             {
@@ -62,7 +106,10 @@ public class GlossaryTests
         Assert.Contains("闪", Pack.Chinese);
         Assert.Contains("OP", Pack.HongKongVoice);
         Assert.Contains("ジェット", Pack.JapanVoice);
-        Assert.DoesNotContain("捷风", Pack.JapanVoice);
+        Assert.Contains("捷风", Pack.JapanVoice);
+        var sheriff = Assert.Single(Pack.Data.Rows, row => row[1] == "正义");
+        Assert.Equal("Sheriff", sheriff[3]);
+        Assert.Equal("deagle", sheriff[4]);
         Assert.All(Pack.Data.Prompts.Concat(Pack.Data.Contexts),
             p => Assert.DoesNotContain("without punctuation", p, StringComparison.OrdinalIgnoreCase));
         Assert.All(Pack.Data.Rows, row =>
@@ -111,14 +158,14 @@ public class GlossaryTests
             foreach (var name in new[] { "捷风", "杰特" })
             {
                 Assert.Single(plan.Speech(true).Vocabulary!, word => word == name);
-                Assert.Equal(!japan, plan.Speech(false).Vocabulary!.Contains(name));
+                Assert.Contains(name, plan.Speech(false).Vocabulary!);
                 Assert.Equal((name, japan ? "ジェット" : "Jett"), Assert.Single(plan.Compose(name + "来了", Source.Dictation).Hits));
             }
-            Assert.Equal(("Jett", "杰特"), Assert.Single(plan.Terms.Match("Jett", false)));
+            Assert.Equal(("Jett", "杰特"), Assert.Single(plan.IncomingTerms.Match("Jett", false)));
             Assert.Contains("狙", plan.Speech(true).Vocabulary!);
             Assert.DoesNotContain("大狙", plan.Speech(true).Vocabulary!);
             Assert.DoesNotContain("捷特", plan.Speech(true).Vocabulary!);
-            Assert.Equal(("狙", japan ? "オペレーター" : "OP"), Assert.Single(plan.Terms.Match("拿狙", true)));
+            Assert.Equal(("狙", japan ? "オペレーター" : "OP"), Assert.Single(plan.OutgoingTerms.Match("拿狙", true)));
         }
     }
 
@@ -153,14 +200,14 @@ public class GlossaryTests
         var plan = new TranslationPlan(new Options { JapanMode = japan }, new LanguagePack(data));
         Assert.Equal(["路口"], plan.Speech(true).Vocabulary!);
         Assert.Equal(5, plan.Speech(true).Weights!["路口"]);
-        Assert.Equal([japan ? "右" : "left"], plan.Speech(false).Vocabulary!);
-        Assert.Equal(japan ? 3 : 2, Assert.Single(plan.Speech(false).Weights!).Value);
-        Assert.Empty(plan.Terms.Match("路口", true));
-        Assert.Equal(japan ? "ミッド" : "mid", Assert.Single(plan.Terms.Match("中路", true)).Target);
+        Assert.Equal(japan ? new[] { "右", "路口" } : ["left"], plan.Speech(false).Vocabulary!);
+        Assert.Equal(japan ? 3 : 2, plan.Speech(false).Weights![japan ? "右" : "left"]);
+        Assert.Empty(plan.OutgoingTerms.Match("路口", true));
+        Assert.Equal(japan ? "ミッド" : "mid", Assert.Single(plan.OutgoingTerms.Match("中路", true)).Target);
 
         var legacy = new TranslationPlan(new Options { JapanMode = japan }, new LanguagePack(data with { Vocabularies = null }));
         Assert.Equal(["中路"], legacy.Speech(true).Vocabulary!);
-        Assert.Equal(japan ? new[] { "ミッド", "mid" } : ["mid", "中路"], legacy.Speech(false).Vocabulary!);
+        Assert.Equal(japan ? new[] { "ミッド", "mid", "中路" } : ["mid", "中路"], legacy.Speech(false).Vocabulary!);
         Assert.Null(legacy.Speech(false).Weights);
     }
 
@@ -181,10 +228,14 @@ public class GlossaryTests
     public void LegacyGlossaryRespectsVocabularyLimit()
     {
         var rows = Enumerable.Range(0, LanguagePack.MaxSpeechWords / 2)
-            .Select(i => new[] { "测试", $"词{i}", "", $"Term{i}", "", "テスト", "" }).ToArray();
+            .Select(i => new[] { "测试", $"词{i}", "", $"Term{i}", "", "Term0", "" }).ToArray();
         var full = new LanguagePack(Pack.Data with { Phrases = null, Callouts = null, Rows = rows, Vocabularies = null });
         Assert.Equal(2000, full.HongKongVoice.Length);
         Assert.Equal(full.HongKongVoice, new TranslationPlan(resources: full).Speech(false).Vocabulary!);
+        Assert.Equal(LanguagePack.MaxSpeechWords, full.JapanVoice.Length);
+        rows[0][6] = "テスト";
+        Assert.Throws<InvalidDataException>(() => new LanguagePack(Pack.Data with { Phrases = null, Callouts = null, Rows = rows, Vocabularies = null }));
+        rows[0][6] = "";
         rows[0][2] = "额外别名";
         Assert.Throws<InvalidDataException>(() => new LanguagePack(Pack.Data with { Phrases = null, Callouts = null, Rows = rows, Vocabularies = null }));
     }

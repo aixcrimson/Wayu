@@ -15,9 +15,9 @@ public partial class WindowsTests
         var options = new Options { Services = ModelAccounts.Defaults() };
         int writes = 0;
         var w = new MainWindow(options, _ => writes++, new MemoryVault(),
-            () => [new("mic", "本人", IsDefault: capture), new("virtual", "虚拟", true, "VB-Audio", true)],
+            () => [new("mic", "本人", IsDefault: capture), new("virtual", "虚拟", "VB-Audio", true)],
             supportFiles: syntheticSupport, listPlaybackDevices: () =>
-                [new("out", "耳机", IsDefault: playback), new("fake", "虚拟", "Virtual Audio", true)], sarUi: true);
+                [new("out", "耳机", IsDefault: playback), new("fake", "虚拟", "Virtual Audio", true)]);
         try
         {
             Assert.False(w.SarRouteExpander.IsExpanded);
@@ -47,12 +47,137 @@ public partial class WindowsTests
             ClickUi(w.DictationToggle);
             w.VoiceOutputToggle.IsChecked = true;
             ClickUi(w.VoiceOutputToggle);
+            Assert.Contains("模型配置 → 英文语音输出", w.Feedback.Text);
             Assert.Equal(System.Windows.Visibility.Visible, w.VoiceOutputBody.Visibility);
             ClickUi(w.ToggleVoiceCardButton);
             Assert.Equal(System.Windows.Visibility.Collapsed, w.VoiceOutputBody.Visibility);
             ClickUi(w.NavModels);
             ClickUi(w.VoiceOutputJump);
             Assert.Equal(System.Windows.Visibility.Visible, w.VoiceOutputBody.Visibility);
+        }
+        finally { w.Close(); }
+    }, 15);
+
+    [Theory]
+    [InlineData("empty")]
+    [InlineData("physical")]
+    [InlineData("disabled")]
+    public Task VirtualRolesOnlyFillUnspecifiedDrafts(string mode) => ui.RunAsync(_ =>
+    {
+        var o = new Options { Services = ModelAccounts.Defaults() };
+        if (mode == "physical")
+        {
+            o.GameVoiceOutputPlan = new(GameDeviceKind.PhysicalPlayback, "out");
+            o.GameVoiceInputPlan = new(GameDeviceKind.PhysicalCapture, "mic");
+        }
+        if (mode == "disabled") o.AudioRouting = new() { Mode = SarRouteMode.LocalOnly };
+        var w = new MainWindow(o, _ => { }, new MemoryVault(), () => [new("mic","麦克风",IsDefault:true)],
+            supportFiles: syntheticSupport, listPlaybackDevices: () => [new("out","耳机",IsDefault:true)]);
+        try
+        {
+            Assert.Contains("耳机", w.DeviceRecommendation.Text);
+            Assert.Contains("麦克风", w.DeviceRecommendation.Text);
+            Assert.Null(w.ListenOutput.SelectedItem);
+            Assert.Null(w.Mic.SelectedItem);
+            w.TeamVoiceToggle.IsChecked = true;
+            ClickUi(w.TeamVoiceToggle);
+            w.EnglishDestination.SelectedItem = w.EnglishDestination.Items.Cast<EnglishDeviceChoice>()
+                .Single(x => x.Target == EnglishDeliveryTarget.Game);
+            var input = (w.GameVoiceInput.SelectedItem as GameDeviceChoice)?.Plan;
+            var output = (w.Device.SelectedItem as GameDeviceChoice)?.Plan;
+            Assert.Equal(mode == "empty" ? GameDeviceKind.SarRx : o.GameVoiceOutputPlan?.Kind, output?.Kind);
+            Assert.Equal(mode == "empty" ? GameDeviceKind.SarTx : o.GameVoiceInputPlan?.Kind, input?.Kind);
+            Assert.Contains(mode == "empty" ? "原声直通" : "请手动选择", w.SarPassthrough.Text);
+            Assert.Empty(o.TeamListenOutput);
+            Assert.Empty(o.Microphone);
+            Assert.False(w.ApplySarSelectionsAsync(new CancellationToken(true)).GetAwaiter().GetResult());
+            Assert.True(w.HasPendingSarChanges);
+        }
+        finally { w.Close(); }
+    }, 15);
+
+    [Fact]
+    public Task NotificationsCoalesceAndWaitForRouteDialogWithoutChangingSelections() => ui.RunAsync(_ =>
+    {
+        var o = new Options { Services = ModelAccounts.Defaults(), Microphone = "mic", TeamListenOutput = "ear" };
+        int lists = 0, writes = 0;
+        Action? onList = null;
+        var w = new MainWindow(o, _ => writes++, new MemoryVault(),
+            () => { lists++; onList?.Invoke(); return [new("mic", "旧麦"), new("new", "默认麦", IsDefault:true)]; },
+            supportFiles: syntheticSupport, listPlaybackDevices: () => [new("ear","耳机"),new("other","默认耳机",IsDefault:true)]);
+        try
+        {
+            int initial = lists;
+            ClickUi(w.NavSettings);
+            Assert.Equal(initial + 1, lists);
+            for (int i = 0; i < 8; i++) w.NotifyDeviceChange();
+            WaitFor(() => lists == initial + 2);
+            Assert.False(w.HasPendingSarChanges);
+            Assert.Equal("mic", ((AudioChoice)w.Mic.SelectedItem).Id);
+            Assert.Equal("ear", ((PlaybackChoice)w.ListenOutput.SelectedItem).Id);
+            w.GameVoiceInput.SelectedItem = w.GameVoiceInput.Items.Cast<GameDeviceChoice>().Single(x => x.Plan.Kind == GameDeviceKind.SarTx);
+            using var cancel = new CancellationTokenSource();
+            var pending = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            w.ConfirmDialogHandler = (_, _) => pending.Task;
+            // Sample during enumeration, before the confirmation layer masks the workspace.
+            (bool Navigation, bool Audio, bool Start)? beforePrompt = null;
+            onList = () => beforePrompt = (w.WorkspaceHeader.IsEnabled, w.AudioCard.IsEnabled, w.StartButton.IsEnabled);
+            var applying = w.ApplySarSelectionsAsync(cancel.Token);
+            onList = null;
+            Assert.Equal((true, false, false), beforePrompt);
+            int before = lists;
+            Assert.False(w.StartButton.IsEnabled);
+            // Only the modal confirmation temporarily disables the whole workspace.
+            Assert.False(w.Workspace.IsEnabled);
+            w.ToggleTranslation();
+            Assert.Contains("正在配置", w.Feedback.Text);
+            w.NotifyDeviceChange();
+            var delay = Task.Delay(420);
+            WaitFor(() => delay.IsCompleted);
+            Assert.Equal(before, lists);
+            cancel.Cancel();
+            Assert.True(w.WorkspaceHeader.IsEnabled);
+            Assert.False(w.AudioCard.IsEnabled);
+            WaitFor(() => applying.IsCompleted);
+            Assert.False(applying.GetAwaiter().GetResult());
+            WaitFor(() => lists == before + 1);
+            Assert.True(w.StartButton.IsEnabled);
+            Assert.True(w.AudioCard.IsEnabled);
+            Assert.True(w.HasPendingSarChanges);
+            Assert.Equal(0, writes);
+        }
+        finally { w.Close(); }
+        w.NotifyDeviceChange();
+    }, 15);
+
+    [Fact]
+    public Task HomeOffersOnlyOneRelevantAction() => ui.RunAsync(_ =>
+    {
+        var o = new Options();
+        var vault = new MemoryVault();
+        vault.Values[ModelStore.LegacyTarget] = "mock";
+        var w = new MainWindow(o, _ => { }, vault, () => [], supportFiles: syntheticSupport)
+            { driverState = SarProvisionState.Missing };
+        try
+        {
+            ClickUi(w.RefreshDevicesButton);
+            Assert.Equal(System.Windows.Visibility.Collapsed, w.HomeInstallSar.Visibility);
+            ClickUi(w.JapanMode);
+            Assert.DoesNotContain("腾讯", w.DirectionHint.Text);
+            Assert.NotEqual("切换语音模型", w.QuickSetupButton.Content);
+            ClickUi(w.HongKongMode);
+            w.SarRxName.Text = "新设备";
+            Assert.Contains("开始翻译时应用", w.DirectionHint.Text);
+            w.TeamVoiceToggle.IsChecked = true;
+            ClickUi(w.TeamVoiceToggle);
+            Assert.Equal(System.Windows.Visibility.Visible, w.HomeInstallSar.Visibility);
+            Assert.Equal(System.Windows.Visibility.Collapsed, w.QuickSetupButton.Visibility);
+            ClickUi(w.JapanMode);
+            Assert.Equal("切换语音模型", w.QuickSetupButton.Content);
+            Assert.Equal(System.Windows.Visibility.Collapsed, w.HomeInstallSar.Visibility);
+            ClickUi(w.QuickSetupButton);
+            Assert.True(w.NavModels.IsChecked);
+            Assert.Equal(System.Windows.Visibility.Visible, w.SpeechCard.Visibility);
         }
         finally { w.Close(); }
     }, 15);
@@ -65,7 +190,7 @@ public partial class WindowsTests
             TeamListenOutput = "ear", AudioRouting = route };
         var vault = new MemoryVault();
         var w = new MainWindow(o, _ => { }, vault, () => [], supportFiles: syntheticSupport,
-            listPlaybackDevices: () => [new("ear", "耳机"), new("new", "新耳机", IsDefault: true)], sarUi: true);
+            listPlaybackDevices: () => [new("ear", "耳机"), new("new", "新耳机", IsDefault: true)]);
         try
         {
             var status = System.Text.Json.JsonSerializer.Deserialize<SarHostStatus>("{}")! with
@@ -75,12 +200,18 @@ public partial class WindowsTests
             vault.Reads.Clear();
             w.ShowRouteChecklist(status, applied, 0, parts);
             Assert.Equal(System.Windows.Visibility.Visible, w.SarGameChecklistCard.Visibility);
-            Assert.Equal("已有播放流", Assert.Single(parts));
-            Assert.Equal(parts[0], w.SarRxState.Text);
+            Assert.Empty(parts);
+            Assert.Equal("已有播放流", w.SarRxState.Text);
             parts.Clear();
             w.ShowRouteChecklist(status with { RxDefaultConflict = true }, applied, 0, parts);
             Assert.Equal("系统默认输出冲突", w.SarRxState.Text);
-            Assert.Equal("请将 Windows 默认输出和通信输出改为实体耳机，队友识别将自动恢复", Assert.Single(parts));
+            Assert.Equal("请将 Windows 默认输出和通信输出改为实体耳机，队友识别将自动恢复", w.SarRxState.ToolTip);
+            Assert.Equal(System.Windows.Visibility.Visible, w.ChecklistSoundButton.Visibility);
+            w.ShowRouteChecklist(status with { ListenMuted = true }, applied, 0, []);
+            Assert.Equal(System.Windows.Visibility.Visible, w.ChecklistSoundButton.Visibility);
+            w.ShowRouteChecklist(status, applied, 1, []);
+            Assert.Equal(System.Windows.Visibility.Visible, w.ChecklistSoundButton.Visibility);
+            Assert.Empty(parts);
             Assert.Equal(System.Windows.Visibility.Collapsed, w.SarDraftHint.Visibility);
             ClickUi(w.FillDefaultDevicesButton);
             w.ShowRouteChecklist(status, applied, 0, []);
@@ -159,7 +290,7 @@ public partial class WindowsTests
             if(reject&&next.Microphone=="new")throw new IOException();
             persisted=next with{};
         },vault,()=>[new("new","测试麦",IsDefault:true)],supportFiles:syntheticSupport,
-            listPlaybackDevices:()=>[new("old","同名耳机"),new("new-head","同名耳机",IsDefault:true)],sarUi:true)
+            listPlaybackDevices:()=>[new("old","同名耳机"),new("new-head","同名耳机",IsDefault:true)])
         {
             PrepareSession=session=>{started=session;return new();},
             RunSession=(_,_,ct)=>Task.Delay(Timeout.Infinite,ct),

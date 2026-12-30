@@ -15,12 +15,20 @@ internal static class VoiceTtsBackends
     // candidates, selecting it does not enable streaming or import any key.
     // One fixed catalog, in recommendation order. The selected/default backend is separate.
     internal static readonly VoiceTtsChoice[] DisplayChoices = [
-        new(Local, "本地轻量模型（首选 · 免费离线）"),
-        new(Bailian, "阿里云百炼（云端首选）"),
+        new(Local, "本地轻量模型（免费离线）"),
+        new(Bailian, "阿里云百炼（默认）"),
         new(Silicon, "硅基流动（云端候选）"),
         new(Tencent, "腾讯云 TokenHub（云端候选）"),
         new(DeepSeek, "DeepSeek（云端候选）")
     ];
+    internal static readonly VoiceTtsChoice[] JapanDisplayChoices = [
+        new(Local, "本地轻量模型（仅英语）"),
+        new(Bailian, "阿里云百炼（默认）"),
+        new(Silicon, "硅基流动（云端候选）"),
+        new(Tencent, "腾讯云 TokenHub（云端候选）"),
+        new(DeepSeek, "DeepSeek（云端候选）")
+    ];
+    internal static VoiceTtsChoice[] DisplayChoicesFor(bool japan) => japan ? JapanDisplayChoices : DisplayChoices;
     internal static readonly string[] Choices = DisplayChoices.Select(c => c.Id).ToArray();
     internal static bool Supported(string backend)=>Choices.Contains(backend,StringComparer.Ordinal);
     internal static bool IsExternal(string backend)=>backend is Silicon or Tencent or DeepSeek;
@@ -61,18 +69,29 @@ internal static partial class VoiceTtsCatalog
     internal static readonly VoicePreset[] SiliconVoices=[
         new("alex","Alex（英文男声）","M","alex"),new("anna","Anna（英文女声）","F","anna")
     ];
+    internal static readonly VoicePreset[] SiliconJapanVoices=[
+        new("alex","Alex（多语男声）","M","alex"),new("anna","Anna（多语女声）","F","anna")
+    ];
     internal static readonly VoicePreset[] TencentVoices=[
         new("English_Trustworth_Man","English Trustworth Man（英文男声）","M","English_Trustworth_Man"),
         new("English_Upbeat_Woman","English Upbeat Woman（英文女声）","F","English_Upbeat_Woman")
     ];
+    internal static readonly VoicePreset[] TencentJapanVoices=[
+        new("English_Trustworth_Man","English Trustworth Man（多语男声）","M","English_Trustworth_Man"),
+        new("English_Upbeat_Woman","English Upbeat Woman（多语女声）","F","English_Upbeat_Woman")
+    ];
     internal static readonly VoicePreset[] DeepSeekVoices=[
         new("tide","Tide（英文男声）","M","tide"),new("stella","Stella（英文女声）","F","stella")
     ];
+    internal static readonly VoicePreset[] DeepSeekJapanVoices=[
+        new("tide","Tide（多语男声）","M","tide"),new("stella","Stella（多语女声）","F","stella")
+    ];
     internal static bool IsKnownCloudModel(string? modelId)=>IsValidCloudModel(modelId)||modelId is ExternalVoiceEndpoint.SiliconModel or ExternalVoiceEndpoint.TencentModel or ExternalVoiceEndpoint.DeepSeekModel;
-    internal static bool IsKnownVoice(string? voice)=>Audio31CloudVoices.Any(v=>v.Id==voice)||Qwen3CloudVoices.Any(v=>v.Id==voice)||
+    internal static bool IsKnownBailianVoice(string? voice)=>Audio31CloudVoices.Any(v=>v.Id==voice)||Qwen3CloudVoices.Any(v=>v.Id==voice)||Qwen3JapanCloudVoices.Any(v=>v.Id==voice);
+    internal static bool IsKnownVoice(string? voice)=>IsKnownBailianVoice(voice)||
         LocalVoices.Any(v=>v.Id==voice)||SiliconVoices.Any(v=>v.Id==voice)||TencentVoices.Any(v=>v.Id==voice)||DeepSeekVoices.Any(v=>v.Id==voice);
 
-    // qwen-audio-3.1-tts-flash 官方精品英文音色（华北2 北京地域支持）
+    // qwen-audio-3.1-tts-flash 官方精品音色（华北2 北京地域支持）
     internal static readonly VoicePreset[] Audio31CloudVoices = [
         new("Andy_v3.1",  "Andy（美式男声 · 推荐）", "M", "Andy_v3.1"),
         new("Brian_v3.1", "Brian（沉稳美式男声）",   "M", "Brian_v3.1"),
@@ -81,8 +100,16 @@ internal static partial class VoiceTtsCatalog
         new("Ava_v3.1",   "Ava（明快美式女声）",     "F", "Ava_v3.1"),
         new("Emily_v3.1", "Emily（干练英式女声）",   "F", "Emily_v3.1")
     ];
+    internal static readonly VoicePreset[] Audio31JapanCloudVoices = [
+        new("Andy_v3.1",  "Andy（男声 · 推荐）", "M", "Andy_v3.1"),
+        new("Brian_v3.1", "Brian（沉稳男声）",   "M", "Brian_v3.1"),
+        new("David_v3.1", "David（饱满男声）",   "M", "David_v3.1"),
+        new("Abby_v3.1",  "Abby（自然女声）",    "F", "Abby_v3.1"),
+        new("Ava_v3.1",   "Ava（明快女声）",     "F", "Ava_v3.1"),
+        new("Emily_v3.1", "Emily（干练女声）",   "F", "Emily_v3.1")
+    ];
 
-    // qwen3-tts-flash 兼容备选英文音色
+    // qwen3-tts-flash 兼容备选音色
     internal static readonly VoicePreset[] Qwen3CloudVoices = [
         new("Aiden",    "Aiden（美语男声 · 默认）", "M", "Aiden"),
         new("Jennifer", "Jennifer（美语女声）",     "F", "Jennifer"),
@@ -91,6 +118,15 @@ internal static partial class VoiceTtsCatalog
         new("Cherry",   "Cherry（亲切女声）",       "F", "Cherry"),
         new("Serena",   "Serena（温柔女声）",       "F", "Serena")
     ];
+    internal static readonly VoicePreset[] Qwen3JapanCloudVoices = [
+        new("Ono Anna", "Ono Anna（日语女声 · 默认）", "F", "Ono Anna"),
+        new("Cherry",   "Cherry（多语女声）",          "F", "Cherry"),
+        new("Ethan",    "Ethan（多语男声）",           "M", "Ethan"),
+        new("Jennifer", "Jennifer（多语女声）",        "F", "Jennifer"),
+        new("Ryan",     "Ryan（多语男声）",            "M", "Ryan"),
+        new("Serena",   "Serena（多语女声）",          "F", "Serena")
+    ];
+    internal static string SampleText(bool japan) => japan ? "ミッド2人、B1人" : "Two mid, one B";
 
     internal const string LocalPackId = "kitten-en-v1";
     internal const string DefaultLocalVoiceId = "Jasper";
@@ -150,12 +186,16 @@ internal static partial class VoiceTtsCatalog
 
     internal static bool SupportsCloudSpeed(string? modelId) => IsAudio31Model(modelId)||modelId==ExternalVoiceEndpoint.SiliconModel;
 
-    internal static VoicePreset[] CloudVoicesFor(string? modelId) =>
-        modelId==ExternalVoiceEndpoint.SiliconModel?SiliconVoices:modelId==ExternalVoiceEndpoint.TencentModel?TencentVoices:modelId==ExternalVoiceEndpoint.DeepSeekModel?DeepSeekVoices:IsQwen3Model(modelId)?Qwen3CloudVoices:Audio31CloudVoices;
+    internal static VoicePreset[] CloudVoicesFor(string? modelId, bool japan = false) =>
+        modelId == ExternalVoiceEndpoint.SiliconModel ? (japan ? SiliconJapanVoices : SiliconVoices) :
+        modelId == ExternalVoiceEndpoint.TencentModel ? (japan ? TencentJapanVoices : TencentVoices) :
+        modelId == ExternalVoiceEndpoint.DeepSeekModel ? (japan ? DeepSeekJapanVoices : DeepSeekVoices) :
+        IsQwen3Model(modelId) ? (japan ? Qwen3JapanCloudVoices : Qwen3CloudVoices) :
+        (japan ? Audio31JapanCloudVoices : Audio31CloudVoices);
 
-    internal static VoicePreset ResolveCloudVoice(string? id, string? modelId = null)
+    internal static VoicePreset ResolveCloudVoice(string? id, string? modelId = null, bool japan = false)
     {
-        var list = CloudVoicesFor(modelId);
+        var list = CloudVoicesFor(modelId, japan);
         return list.FirstOrDefault(v => string.Equals(v.Id, id, StringComparison.Ordinal)) ?? list[0];
     }
 

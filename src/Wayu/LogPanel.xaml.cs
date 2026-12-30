@@ -41,11 +41,43 @@ public partial class LogPanel : UserControl
         if (timer.IsEnabled) Refresh();
     }
 
+    void RowLoaded(object sender, RoutedEventArgs e)
+    {
+        var row = (ListBoxItem)sender;
+        row.DataContextChanged += RowReused;
+        Motion.RowHover(row, row.IsMouseOver, false);
+    }
+
+    void RowUnloaded(object sender, RoutedEventArgs e)
+    {
+        var row = (ListBoxItem)sender;
+        row.DataContextChanged -= RowReused;
+        Motion.RowHover(row, false, false);
+    }
+
+    void RowReused(object sender, DependencyPropertyChangedEventArgs e) =>
+        Motion.RowHover((ListBoxItem)sender, false, false);
+
+    void RowHover(object sender, System.Windows.Input.MouseEventArgs e) =>
+        Motion.RowHover((ListBoxItem)sender, ((ListBoxItem)sender).IsMouseOver, true);
+
+    internal void UpdateTimings(string text)
+    {
+        Timings.Text = text;
+        Motion.SetVisible(Timings, text.Length != 0);
+    }
+
+    internal void ShowIssues()
+    {
+        Issues.IsChecked = true;
+        if (writer != null) Filter();
+    }
+
     internal void Refresh()
     {
         if (writer == null) return;
         int skipped = writer.TotalSkipped;
-        Health.Visibility = writer.Blocked || skipped != 0 ? Visibility.Visible : Visibility.Collapsed;
+        Motion.SetVisible(Health, writer.Blocked || skipped != 0);
         Health.Text = writer.Blocked ? $"写入受阻 · 可能缺失 {skipped} 条" : $"本次启动可能缺失 {skipped} 条";
         if (revision == writer.Revision) return;
         revision = writer.Revision;
@@ -64,7 +96,7 @@ public partial class LogPanel : UserControl
         Events.ItemsSource = results.Reverse().ToArray();
         Count.Text = snapshot.Length == LogWriter.HistoryLimit
             ? $"{results.Length} / 最近 {snapshot.Length} 条" : $"{results.Length} / {snapshot.Length} 条";
-        Empty.Visibility = results.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        Motion.SetVisible(Empty, results.Length == 0);
         Copy.IsEnabled = results.Length > 0;
     }
 
@@ -97,7 +129,7 @@ public partial class LogPanel : UserControl
     void ToggleExport(object sender, RoutedEventArgs e)
     {
         bool show = RangePanel.Visibility != Visibility.Visible;
-        RangePanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        Motion.SetVisible(RangePanel, show);
         Export.Content = show ? "收起区间" : "导出区间";
         if (show) RefreshMarkers();
     }
@@ -121,14 +153,24 @@ public partial class LogPanel : UserControl
         ToMarker.SelectedIndex = 0;
     }
 
+    internal static string AvailableName(string directory, string name)
+    {
+        string candidate = name;
+        for (int n = 2; File.Exists(Path.Combine(directory, candidate)); n++)
+            candidate = $"{Path.GetFileNameWithoutExtension(name)}-{n}{Path.GetExtension(name)}";
+        return candidate;
+    }
+
     async void SaveInterval(object sender, RoutedEventArgs e)
     {
         if (writer == null || FromMarker.SelectedItem is not LogMarker first || ToMarker.SelectedItem is not LogMarker last) return;
         bool metadata = MetadataOnly.IsChecked == true;
+        var directory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
         var dialog = new SaveFileDialog
         {
             Title = metadata ? "导出日志区间（仅元数据）" : "导出日志区间（含原文和译文）",
-            FileName = $"Wayu-{writer.Run}-S{first.Entry.Session}-{first.Number}-{last.Number}.log",
+            InitialDirectory = directory,
+            FileName = AvailableName(directory, $"Wayu-{writer.Run}-S{first.Entry.Session}-{first.Number}-{last.Number}.log"),
             Filter = "日志文件 (*.log)|*.log", DefaultExt = ".log", OverwritePrompt = false
         };
         try

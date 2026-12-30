@@ -330,6 +330,7 @@ public class StreamingVoiceTests
             return new(default,14000);
         });
         StreamOutput Player(bool game)=>new(async(r,ct)=>{
+            Assert.Equal(game ? .82f : .67f, r.OutputGain);
             var stream=r.Stream!;
             var reader=stream.Reader(1,false,ct,abortOwnerOnUnderrun:false);
             Assert.True(r.IsolateReader);
@@ -356,6 +357,7 @@ public class StreamingVoiceTests
         Assert.False(StreamingVoicePlayback.ValidatedByDefault(TestKey.ModelId));
         Assert.False(delivery.CanStream(null,TestKey,synth));
         Assert.True(delivery.CanStream(true,TestKey,synth));
+        delivery.Playback = new(TestKey.SpeedPercent, 82, 67);
         var result=await delivery.PlayStreamAsync(synth,TestKey,cache,null,deadline.Token);
         Assert.Equal(1,synth.Calls);
         Assert.True(cache.TryGet(TestKey,out _));
