@@ -56,7 +56,7 @@ internal static class ConnectionTest
         }
         ct.ThrowIfCancellationRequested();
         var timer = Stopwatch.StartNew();
-        string text = voice ? await service.RecognizeAsync(wav!, ct) : await service.TranslateAsync("Two mid, one B", ct);
+        string text = voice ? await service.RecognizeAsync(wav!, ct) : await service.TranslateAsync("Two mid, one B", ct, allowFallback: false);
         if (string.IsNullOrWhiteSpace(text)) throw new HubException("语音接口未识别出测试短句。");
         return (text, timer.ElapsedMilliseconds);
     }

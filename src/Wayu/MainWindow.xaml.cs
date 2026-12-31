@@ -362,6 +362,11 @@ public partial class MainWindow : Window
     {
         var profile = models.Current.Translation;
         var provider = Providers.Find(profile.Provider, false)!;
+        if (provider.Id == "free")
+        {
+            PromptHint.Text = "免密钥机翻优先走打瓦喊话直出表（自定义提示词仅对大模型生效）。";
+            return;
+        }
         var recipient = provider.Address != "" && provider.Address == profile.Address ? provider.Name : "所选翻译服务";
         PromptHint.Text = PromptInput.IsReadOnly ? "仅用于中译英，自动附加术语和原话。" :
             $"提示词会发给{recipient}，请勿填写隐私信息。";
@@ -830,7 +835,8 @@ public partial class MainWindow : Window
             var missing = models.Current.For(voice);
             string kind = voice ? "语音识别" : "翻译";
             string key = missing.Provider == "tencent" ? "广州地域的 API 密钥" : "API 密钥";
-            Feedback.Text = $"请在「{kind}」中保存{key}，再点「{(voice ? "测试语音" : "测试翻译")}」。";
+            string extra = voice ? "" : "（也可直接切换为 Ollama 本地模型或免密钥机翻）";
+            Feedback.Text = $"请在「{kind}」中保存{key}{extra}，再点「{(voice ? "测试语音" : "测试翻译")}」。";
             if (voice) SpeechCard.BringIntoView();
             return;
         }

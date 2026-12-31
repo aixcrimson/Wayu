@@ -599,4 +599,142 @@ public class ModelTests
         Assert.Equal(2, count);
         Assert.Equal(result, Assert.Single(rows).Chinese);
     }
+
+    [Theory]
+    [InlineData("ollama", "http://localhost:11434", "http://localhost:11434/v1/chat/completions", "http://localhost:11434/v1/models")]
+    [InlineData("ollama", "http://192.168.1.25:11434/v1", "http://192.168.1.25:11434/v1/chat/completions", "http://192.168.1.25:11434/v1/models")]
+    [InlineData("lmstudio", "http://127.0.0.1:1234", "http://127.0.0.1:1234/v1/chat/completions", "http://127.0.0.1:1234/v1/models")]
+    public void LocalLlmPresetsDefaultToKeylessAllowLocalhostAndLanAndAppendV1(string id, string inputUrl, string expectedReq, string expectedList)
+    {
+        var preset = Providers.Find(id, false)!.Preset(false);
+        Assert.True(preset.LocalWithoutKey);
+        var resolved = ModelEndpoint.Resolve(preset with { Address = inputUrl }, false);
+        Assert.Equal(expectedReq, resolved.Request.AbsoluteUri);
+        Assert.Equal(expectedList, resolved.Directory!.AbsoluteUri);
+        Assert.Throws<HubException>(() => ModelEndpoint.Resolve(preset with { Address = "http://localhost.example.invalid:11434/v1" }, false));
+    }
+
+    [Fact]
+    public async Task LocalLlmStripsThinkingTagsRetriesOnUnsupportedParametersAndSupportsFreeFallback()
+    {
+        var profile = Providers.Ollama.Preset(false) with { Model = "qwen3:4b" };
+        var endpoint = ModelEndpoint.Resolve(profile, false);
+        int calls = 0;
+        using var strictServer = new HttpClient(new CustomHttp(async req =>
+        {
+            calls++;
+            using var doc = JsonDocument.Parse(await req.Content!.ReadAsByteArrayAsync());
+            if (calls == 1)
+            {
+                Assert.True(doc.RootElement.TryGetProperty("enable_thinking", out _));
+                return new(HttpStatusCode.BadRequest) { Content = new StringContent("""{"error":"unknown field"}""") };
+            }
+            Assert.Equal(2, doc.RootElement.EnumerateObject().Count());
+            return new(HttpStatusCode.OK)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(new
+                {
+                    choices = new[] { new { finish_reason = (string?)null, message = new { content = "<think>\n先分析一下中文意思\n</think>\n\"rush B\"" } } }
+                }))
+            };
+        }));
+        var client = new ModelClient(endpoint, "", strictServer);
+        Assert.Equal("rush B", await client.TranslateAsync("一波冲B吧", default, toEnglish: true));
+        Assert.Equal(2, calls);
+
+        // Also handles templates where <think> was prefilled in the prompt and only </think> appears.
+        Assert.Equal("中路两个", ModelClient.CleanModelOutput("思考过程\n</think>\n“中路两个”"));
+
+        // When FreeFallback is enabled, an offline Ollama falls back to WebTranslator during gameplay,
+        // while ConnectionTest (allowFallback: false) still reports the real connection failure.
+        WebTranslator.ResetCache();
+        var withFallback = ModelEndpoint.Resolve(profile with { FreeFallback = true }, false);
+        using var fallbackHttp = new HttpClient(new CustomHttp(req =>
+        {
+            string url = req.RequestUri!.AbsoluteUri;
+            if (url.Contains("127.0.0.1:11434"))
+                throw new HttpRequestException("Ollama not running");
+            if (url == "https://cn.bing.com/translator")
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""var params_AbusePreventionHelper = [12345,"tok"]; IG:"ig1"; data-iid="translator.5028" """)
+                });
+            Assert.Contains("ttranslatev3", url);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""[{"translations":[{"text":"他们正在推进"}]}]""")
+            });
+        }));
+        var fallbackClient = new ModelClient(withFallback, "", fallbackHttp);
+        await Assert.ThrowsAsync<HttpRequestException>(() => ConnectionTest.RunAsync(fallbackClient, default));
+        string translated = await fallbackClient.TranslateAsync("they are pushing eco", default);
+        Assert.Equal("他们正在推进（eco=经济局）", translated);
+    }
+
+    [Fact]
+    public async Task KeylessFreeTranslatorDegradesFromBingToGoogleAndAnnotatesValorantTerms()
+    {
+        WebTranslator.ResetCache();
+        var freeEndpoint = ModelEndpoint.Resolve(Providers.Free.Preset(false), false);
+        using var http = new HttpClient(new CustomHttp(req =>
+        {
+            string url = req.RequestUri!.AbsoluteUri;
+            if (url.Contains("bing.com"))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+            Assert.Contains("translate.googleapis.com", url);
+            // ExpandAbbreviations turns "nt" into "nice try" before sending to machine translation.
+            Assert.Contains("nice%20try", url);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""[[["好尝试，去安放炸弹","nice try, plant the spike",null,null,10]],null,"en"]""")
+            });
+        }));
+        var client = new ModelClient(freeEndpoint, "", http);
+        Assert.True(client.Configured);
+        string zh = await client.TranslateAsync("nt, plant the spike", default);
+        Assert.Contains("好尝试", zh);
+        Assert.Contains("plant=下包", zh);
+    }
+
+    [Fact]
+    public async Task DirectValorantCalloutsAndHeroDamageBypassCloudAndLocalLlm()
+    {
+        Assert.True(Lexicon.TryParseHeroDamage("Jett 120", out var dmg1) && dmg1 == "打了 捷风 120（残血）");
+        Assert.True(Lexicon.TryParseHeroDamage("Omen one", out var dmg2) && dmg2 == "幽影 极残（一枪）");
+        Assert.False(Lexicon.TryParseHeroDamage("wait 5", out _));
+        Assert.True(Lexicon.TryDirectEnglish("我在拆包！", out var en) && en == "defusing, cover me");
+
+        using var neverCalled = Http(_ => throw new InvalidOperationException("Should not call LLM"));
+        var speechOnly = new ModelClient(Endpoint("openai", true), "voice-key",
+            Http(_ => Task.FromResult<object>(new { text = "一波冲B" })));
+        var services = new ModelServices(new ModelClient(Endpoint("openai"), "text-key", neverCalled), speechOnly);
+        List<Message> messages = [];
+        var translator = new Translator(services, messages.Add, Assert.Fail, default);
+        await translator.ChatAsync(new("TEAM", "Mate", "Jett 120"), 1);
+        var clip = new Clip(0, 100, Clip.EncodeWave([10, 20, 30]));
+        var clipReply = new TestClipboard();
+        await translator.DictateAsync(clip, new DictationRequest(clipReply, default));
+
+        Assert.Equal(2, messages.Count);
+        Assert.Equal("打了 捷风 120（残血）", messages[0].Chinese);
+        Assert.Equal("rush B", messages[1].Translation);
+        Assert.Equal("rush B", clipReply.Written);
+    }
+
+    sealed class CustomHttp(Func<HttpRequestMessage, Task<HttpResponseMessage>> handler) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => handler(request);
+    }
+
+    sealed class TestClipboard : IReplyClipboard
+    {
+        public string? Written { get; private set; }
+        public uint Sequence => 1;
+        public CopyResult TryWrite(string text, uint expected, Action checkCurrent)
+        {
+            checkCurrent();
+            Written = text;
+            return CopyResult.Copied;
+        }
+    }
 }
