@@ -14,6 +14,7 @@ public sealed record ModelProfile
     public string ModelsPath { get; init; } = "";
     public string Workspace { get; init; } = "";
     public bool LocalWithoutKey { get; init; }
+    public bool FreeFallback { get; init; }
     public Guid Credential { get; init; }
 }
 
@@ -29,13 +30,13 @@ public sealed record ModelAccounts(ModelProfile Translation, ModelProfile Speech
 }
 
 internal sealed record Provider(string Id, string Name, string Address, string[] Text, string[]? Audio = null,
-    string TextProtocol = "chat", string AudioProtocol = "wav")
+    string TextProtocol = "chat", string AudioProtocol = "wav", bool LocalDefault = false)
 {
     public string[] Models(bool voice) => voice ? Audio ?? [] : Text;
     public ModelProfile Preset(bool voice) => new()
     {
         Provider = Id, Address = Address, Model = Models(voice).FirstOrDefault() ?? "",
-        Protocol = voice ? AudioProtocol : TextProtocol
+        Protocol = voice ? AudioProtocol : TextProtocol, LocalWithoutKey = LocalDefault
     };
 }
 
@@ -46,6 +47,12 @@ internal static class Providers
     public const string SiliconChat = "deepseek-ai/DeepSeek-V4-Flash";
     public static readonly Provider Tencent = new("tencent", "腾讯云 TokenHub（广州）", "https://tokenhub.tencentmaas.com/v1",
         ["hy-mt3-lite", "hy-mt3-plus", "hy-mt3-pro"], [HyAsr], AudioProtocol: "hy");
+    public static readonly Provider Ollama = new("ollama", "Ollama（本地）", "http://127.0.0.1:11434/v1",
+        ["qwen2.5:7b", "qwen3:4b", "qwen2.5:3b", "gemma3:4b"], LocalDefault: true);
+    public static readonly Provider LmStudio = new("lmstudio", "LM Studio（本地）", "http://127.0.0.1:1234/v1",
+        ["qwen2.5-7b-instruct", "qwen3-4b"], LocalDefault: true);
+    public static readonly Provider Free = new("free", "免密钥机翻（Bing / Google）", "https://cn.bing.com/translator",
+        ["bing-auto", "google-auto"], TextProtocol: "web", LocalDefault: true);
     public static readonly Provider[] All =
     [
         Tencent,
@@ -55,6 +62,9 @@ internal static class Providers
         new("bailian", "阿里云百炼（北京）", "", ["qwen-flash"], [QwenAsr], AudioProtocol: "qwen"),
         new("openai", "OpenAI", "https://api.openai.com/v1", ["gpt-5.4-mini"], ["gpt-transcribe"]),
         new("anthropic", "Anthropic", "https://api.anthropic.com/v1", ["claude-haiku-5-5", "claude-sonnet-5-5"], TextProtocol: "claude"),
+        Ollama,
+        LmStudio,
+        Free,
         new("compatible", "OpenAI 兼容", "", [], []),
         new("custom", "自定义接口", "", [], [])
     ];
@@ -62,8 +72,8 @@ internal static class Providers
     public static Provider? Find(string id, bool voice) => All.FirstOrDefault(p => p.Id == id && (!voice || p.Audio != null));
     public static readonly Dictionary<string, string> Protocols = new()
     {
-        ["chat"] = "Chat Completions", ["claude"] = "Claude Messages", ["wav"] = "Audio Transcriptions",
-        ["hy"] = "TokenHub 同步识别", ["qwen"] = "千问 ASR"
+        ["chat"] = "Chat Completions", ["claude"] = "Claude Messages", ["web"] = "免密钥网页翻译",
+        ["wav"] = "Audio Transcriptions", ["hy"] = "TokenHub 同步识别", ["qwen"] = "千问 ASR"
     };
     public static bool VoiceProtocol(string protocol) => protocol is "wav" or "hy" or "qwen";
     public static string BailianBase(string workspace) => workspace.Length == 0 ? "" :
@@ -111,12 +121,23 @@ internal sealed record ModelEndpoint(bool Voice, ModelProfile Profile, Uri Reque
 
     static readonly Dictionary<string, string> Routes = new()
     {
-        ["chat"] = "/chat/completions", ["claude"] = "/messages", ["wav"] = "/audio/transcriptions",
-        ["hy"] = "/tenlai/asrproxy/hy/sentence_recognition", ["qwen"] = "/chat/completions"
+        ["chat"] = "/chat/completions", ["claude"] = "/messages", ["web"] = "/ttranslatev3",
+        ["wav"] = "/audio/transcriptions", ["hy"] = "/tenlai/asrproxy/hy/sentence_recognition", ["qwen"] = "/chat/completions"
     };
 
-    public static bool IsLocal(string? address) => address != null &&
-        Regex.IsMatch(address, @"\Ahttp://(127\.0\.0\.1|\[::1\])(:[0-9]{1,5})?(/|\z)", RegexOptions.CultureInvariant);
+    public static bool IsLocal(string? address)
+    {
+        if (address == null || !address.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            address.Any(c => c <= 32 || c >= 127 || c is '\\' or '@' or '#' or '?' or '%') ||
+            !Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.UserInfo.Length > 0 || uri.Port == 0)
+            return false;
+        if (uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase)) return true;
+        if (!System.Net.IPAddress.TryParse(uri.Host.Trim('[', ']'), out var ip)) return false;
+        if (System.Net.IPAddress.IsLoopback(ip)) return true;
+        if (ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) return false;
+        byte[] b = ip.GetAddressBytes();
+        return b[0] == 10 || (b[0] == 192 && b[1] == 168) || (b[0] == 172 && b[1] is >= 16 and <= 31);
+    }
 
     static bool SafePath(string path) => path.Length <= 1024 && path.StartsWith('/') &&
         !path.Contains("//") && path.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '/' or '.' or '~' or ':') &&
@@ -141,10 +162,21 @@ internal sealed record ModelEndpoint(bool Voice, ModelProfile Profile, Uri Reque
                 _ => workspace.Length > 0
             })) throw new HubException("请检查业务空间或工作区 ID。");
 
+        string model = profile.Model?.Trim() ?? "";
+        if (provider.Id == "free")
+        {
+            if (profile.Address != Providers.Free.Address || !profile.LocalWithoutKey || !string.IsNullOrEmpty(profile.ModelsPath))
+                throw new HubException("免密钥机翻无需更改服务地址或密钥。");
+            if (requireModel && !Providers.ValidModel(model))
+                throw new HubException("请选择或填写正确的模型名称。");
+            var freeUri = new Uri(Providers.Free.Address);
+            return new(false, profile with { Address = Providers.Free.Address, Model = model }, freeUri, null);
+        }
+
         string address = profile.Address ?? "";
         if (address.Length == 0) throw new HubException("请填写 API 地址。");
         bool local = IsLocal(address);
-        if (local != profile.LocalWithoutKey || local && provider.Id is not ("compatible" or "custom"))
+        if (local != profile.LocalWithoutKey || local && provider.Id is not ("ollama" or "lmstudio" or "compatible" or "custom"))
             throw new HubException("仅可显式启用本机免密接口，远程服务请使用 HTTPS。");
         int scheme = address.IndexOf("://", StringComparison.Ordinal);
         int slash = scheme < 0 ? -1 : address.IndexOf('/', scheme + 3);
@@ -158,7 +190,6 @@ internal sealed record ModelEndpoint(bool Voice, ModelProfile Profile, Uri Reque
 
         if (profile.ModelsPath == null || profile.ModelsPath.Length > 0 && (!custom || !SafePath(profile.ModelsPath)))
             throw new HubException("模型列表路径须从 / 开始，且与请求地址同源。");
-        string model = profile.Model?.Trim() ?? "";
         if (requireModel)
         {
             if (!Providers.ValidModel(model)) throw new HubException("请选择或填写正确的模型名称。");
@@ -170,6 +201,7 @@ internal sealed record ModelEndpoint(bool Voice, ModelProfile Profile, Uri Reque
         string root = uri.AbsoluteUri.TrimEnd('/');
         if (!custom)
         {
+            if (provider.Id is "ollama" or "lmstudio" && uri.AbsolutePath == "/") root += "/v1";
             if (root.EndsWith(route, StringComparison.Ordinal)) root = root[..^route.Length];
             else if (Routes.Values.Any(r => root.EndsWith(r, StringComparison.OrdinalIgnoreCase)))
                 throw new HubException("API 地址与当前协议不匹配，请填写基址。");

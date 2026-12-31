@@ -85,6 +85,16 @@ public sealed class Translator(ModelServices services, Action<Message> display, 
             {
                 route = "lexicon";
             }
+            else if (dictation == null && Lexicon.TryParseHeroDamage(body, out var damage))
+            {
+                route = "lexicon";
+                translation = damage;
+            }
+            else if (dictation != null && EnglishPrompt == null && Lexicon.TryDirectEnglish(body, out var directEnglish))
+            {
+                route = "lexicon";
+                translation = directEnglish;
+            }
             else if (source == Source.Voice && VoiceCallouts.Restore(body) is { } clauses)
             {
                 route = "callout";

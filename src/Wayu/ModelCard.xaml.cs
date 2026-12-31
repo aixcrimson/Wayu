@@ -59,7 +59,8 @@ public partial class ModelCard : UserControl
     {
         Provider = Selected.Id, Address = Address.Text.Trim(), Model = Model.Text.Trim(),
         Protocol = protocols[Protocol.SelectedIndex], Workspace = Workspace.Text.Trim(),
-        ModelsPath = ModelsPath.Text.Trim(), LocalWithoutKey = Local.IsChecked == true
+        ModelsPath = ModelsPath.Text.Trim(), LocalWithoutKey = Local.IsChecked == true,
+        FreeFallback = !voice && Selected.Id is "ollama" or "lmstudio" && Fallback.IsChecked == true
     };
     internal bool Changed => !loading && store != null && (replacing || clearing || copyFrom != null ||
         HasInput || Draft != (Current with { Credential = Guid.Empty }));
@@ -87,15 +88,17 @@ public partial class ModelCard : UserControl
         Protocol.SelectedIndex = Array.IndexOf(protocols, profile.Protocol);
         ModelsPath.Text = profile.ModelsPath;
         Local.IsChecked = profile.LocalWithoutKey;
+        Fallback.IsChecked = profile.FreeFallback;
         bool custom = Selected.Id == "custom";
+        bool isFree = Selected.Id == "free";
         Protocol.IsEnabled = custom;
-        Address.IsReadOnly = Selected.Id == "bailian";
+        Address.IsReadOnly = Selected.Id is "bailian" or "free";
         AddressLabel.Text = custom ? "API 地址（完整请求地址）" : "API 地址";
-        Address.ToolTip = custom ? "填写完整的请求地址，包含接口路径。" : "填写含版本路径的基址，如 https://example.com/v1";
+        Address.ToolTip = custom ? "填写完整的请求地址，包含接口路径。" : "填写含版本路径的基址，如 https://example.com/v1 或 http://127.0.0.1:11434/v1";
         Catalog.Visibility = Show(custom);
         Tenant.Visibility = Show(Selected.Id is "bailian" or "anthropic");
         TenantLabel.Text = Selected.Id == "bailian" ? "业务空间 ID" : "工作区 ID（仅组织级密钥需要）";
-        Advanced.Visibility = Show(Selected.Id is "compatible" or "custom" or "bailian" || profile.Address != Selected.Address);
+        Advanced.Visibility = Show(Selected.Id is "compatible" or "custom" or "bailian" || (!isFree && profile.Address != Selected.Address));
         ClearDraftKey();
         SetModels(Selected.Models(voice), profile.Model);
         loading = false;
@@ -136,7 +139,13 @@ public partial class ModelCard : UserControl
         Cancel();
         ClearDraftKey();
         if (sender == Workspace && Selected.Id == "bailian") Address.Text = Providers.BailianBase(Workspace.Text.Trim());
-        if (sender != Local) Local.IsChecked = false;
+        if (Selected.Id == "free") Local.IsChecked = true;
+        else if (sender != Local)
+        {
+            bool isLocalAddr = ModelEndpoint.IsLocal(Address.Text.Trim());
+            if (Selected.LocalDefault) Local.IsChecked = isLocalAddr;
+            else if (!isLocalAddr) Local.IsChecked = false;
+        }
         SetModels(Selected.Models(voice), Model.Text);
         loading = false;
         Refresh();
@@ -177,19 +186,26 @@ public partial class ModelCard : UserControl
         bool expanded = Advanced.Visibility == Visibility.Visible;
         More.Tag = expanded ? "\uE70E" : "\uE70D";
         var endpoint = Preview(out var issue);
+        bool isFree = Selected.Id == "free";
+        bool isLocalPreset = Selected.Id is "ollama" or "lmstudio";
         bool custom = Selected.Id is "custom" or "compatible" ||
-            Selected.Id != "bailian" && Address.Text.Trim() != Selected.Address;
+            Selected.Id != "bailian" && !isFree && Address.Text.Trim() != Selected.Address;
         bool local = Local.IsChecked == true;
-        Local.Visibility = Show(Selected.Id is "compatible" or "custom" && ModelEndpoint.IsLocal(Address.Text.Trim()));
-        Destination.Visibility = Show(expanded || custom || Selected.Id == "bailian");
-        Target.Text = endpoint == null ? issue :
-            (custom ? "自定义地址  ·  " : "请求地址  ·  ") + endpoint.Request.AbsoluteUri;
+        Local.Visibility = Show(!isFree && Selected.Id is "ollama" or "lmstudio" or "compatible" or "custom" &&
+            ModelEndpoint.IsLocal(Address.Text.Trim()));
+        Fallback.Visibility = Show(!voice && isLocalPreset);
+        Destination.Visibility = Show(expanded || custom || isFree || isLocalPreset || Selected.Id == "bailian");
+        Target.Text = isFree && endpoint != null
+            ? "免密钥通道  ·  打瓦词库直出 + Bing / Google 自动降级 + 术语追注"
+            : endpoint == null ? issue
+            : (custom ? "自定义地址  ·  " : isLocalPreset ? "本地地址  ·  " : "请求地址  ·  ") + endpoint.Request.AbsoluteUri;
         Target.Foreground = endpoint == null || custom ? Brushes.SaddleBrown : (Brush)FindResource("Muted");
         bool reuse = CanReuse(endpoint);
         bool stored = local || copyFrom != null || clearing || reuse && !replacing;
         Stored.Visibility = Show(stored);
         KeyInput.Visibility = Show(!stored);
-        KeyStatus.Text = local ? "仅本机 · 无密钥" : clearing ? "保存后清除" :
+        KeyStatus.Text = isFree ? "免密钥 · 自动降级（Bing / Google）" :
+            local ? "本机 / 内网直连 · 无密钥" : clearing ? "保存后清除" :
             copyFrom != null ? "翻译密钥副本 · 未保存" : "已保存";
         Replace.Visibility = Show(reuse && !local && !clearing && copyFrom == null);
         Clear.Visibility = Show(expanded && reuse && !clearing);
@@ -198,8 +214,9 @@ public partial class ModelCard : UserControl
             ModelEndpoint.Resolve(store.Current.Translation, false).OfficialTencent);
         Undo.Visibility = Show(Changed);
         Save.IsEnabled = Changed;
-        Fetch.IsEnabled = Selected.Id != "custom" || ModelsPath.Text.Trim().Length != 0;
-        Fetch.ToolTip = Fetch.IsEnabled ? "向当前地址获取候选模型，也可以直接填写名称。" : "可手动填写，也可在高级设置中填写模型列表路径。";
+        Fetch.IsEnabled = !isFree && (Selected.Id != "custom" || ModelsPath.Text.Trim().Length != 0);
+        Fetch.ToolTip = isFree ? "已预置 bing-auto（国内优先 Bing）与 google-auto（优先 Google）通道。" :
+            Fetch.IsEnabled ? "向当前地址获取候选模型，也可以直接填写名称。" : "可手动填写，也可在高级设置中填写模型列表路径。";
     }
 
     void ReplaceKey(object sender, RoutedEventArgs e)
@@ -282,7 +299,8 @@ public partial class ModelCard : UserControl
         bool cancel = request != null && Equals(((Button)sender).Content, "取消");
         Cancel();
         if (cancel) return;
-        using var current = request = new CancellationTokenSource(TimeSpan.FromSeconds(list ? 25 : 21));
+        int timeoutSec = Draft.LocalWithoutKey ? 45 : (list ? 25 : 21);
+        using var current = request = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSec));
         string stage = voice ? "stage=asr" : "stage=translation";
         try
         {

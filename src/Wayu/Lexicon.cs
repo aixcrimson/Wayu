@@ -86,7 +86,183 @@ public static class Lexicon
             foreach (string site in new[] { "A", "B" }) p[prefix + " " + site] = Render(prefix, site);
         foreach (string prefix in new[] { "one", "two", "last" }) p[prefix + " mid"] = Render(prefix, "mid");
         p["two mid one b"] = p["two mid"] + "，" + p["one b"];
+        (string Key, string Value)[] extra =
+        [
+            ("asite", "A 包点"), ("a site", "A 包点"), ("bsite", "B 包点"), ("b site", "B 包点"),
+            ("csite", "C 包点"), ("c site", "C 包点"), ("ona", "在 A 点"), ("onb", "在 B 点"),
+            ("onc", "在 C 点"), ("ata", "在 A 点"), ("atb", "在 B 点"), ("atc", "在 C 点"),
+            ("gg", "打得好"), ("wp", "打得好"), ("ggwp", "打得漂亮"), ("ns", "好枪"),
+            ("gj", "干得漂亮"), ("glhf", "祝好运，玩得开心"), ("ty", "谢谢"), ("thx", "谢谢"),
+            ("np", "没事"), ("mb", "我的锅"), ("afk", "挂机不在"), ("dc", "掉线了"),
+            ("ez", "轻松拿下"), ("ggez", "轻松拿下"), ("+4", "在家挂机"), ("brb", "马上回来"),
+            ("omw", "我在路上"), ("eco", "经济局"), ("rush b", "一波冲 B"), ("rush a", "一波冲 A"),
+            ("stick", "强拆"), ("stick it", "别松手继续拆"), ("tap", "假拆"), ("half", "拆到一半"),
+            ("cover me", "掩护我")
+        ];
+        foreach (var (abbr, zh) in extra) p.TryAdd(abbr, zh);
         return p;
+    }
+
+    static readonly Dictionary<string, string> AbbrExpand = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["nt"] = "nice try", ["gg"] = "good game", ["wp"] = "well played",
+        ["ggwp"] = "good game well played", ["mb"] = "my bad", ["ns"] = "nice shot",
+        ["gj"] = "good job", ["ty"] = "thank you", ["thx"] = "thanks",
+        ["np"] = "no problem", ["glhf"] = "good luck have fun", ["ez"] = "easy",
+        ["dc"] = "disconnected", ["omw"] = "on my way", ["brb"] = "be right back"
+    };
+
+    static readonly Dictionary<string, string> Agents = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["astra"] = "亚星卓", ["breach"] = "铁臂", ["brimstone"] = "炼狱", ["chamber"] = "尚勃勒",
+        ["clove"] = "暮蝶", ["cypher"] = "零", ["deadlock"] = "钢锁", ["fade"] = "黑梦",
+        ["gekko"] = "盖可", ["harbor"] = "海神", ["iso"] = "壹决", ["jett"] = "捷风",
+        ["kay/o"] = "K/O", ["kayo"] = "K/O", ["killjoy"] = "奇乐", ["kj"] = "奇乐",
+        ["neon"] = "霓虹", ["omen"] = "幽影", ["phoenix"] = "不死鸟", ["raze"] = "雷兹",
+        ["reyna"] = "芮娜", ["sage"] = "贤者", ["skye"] = "斯凯", ["sova"] = "猎枭",
+        ["tejo"] = "钛狐", ["viper"] = "蝰蛇", ["vyse"] = "维斯", ["waylay"] = "幻棱",
+        ["yoru"] = "夜露"
+    };
+
+    static readonly Dictionary<string, string> GlossaryTerms = BuildGlossary();
+    static Dictionary<string, string> BuildGlossary()
+    {
+        var g = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["eco"] = "经济局", ["half buy"] = "半起", ["full buy"] = "全起", ["force buy"] = "强起",
+            ["save"] = "保枪", ["plant"] = "下包", ["spike"] = "爆能器", ["spike down"] = "掉包",
+            ["defuse"] = "拆包", ["ninja defuse"] = "偷包", ["stick"] = "强拆", ["stick it"] = "别松手继续拆",
+            ["tap"] = "假拆", ["half"] = "拆了一半", ["cover me"] = "掩护我", ["peek"] = "露头",
+            ["wide peek"] = "大拉", ["jiggle peek"] = "小身位晃", ["trade"] = "补枪", ["entry"] = "突破进点",
+            ["lurk"] = "单摸", ["stack"] = "赌点", ["rotate"] = "转点", ["retake"] = "回防",
+            ["rush"] = "突点", ["rush b"] = "一波冲B", ["rush a"] = "一波冲A", ["execute"] = "爆点",
+            ["fake"] = "假打", ["split"] = "夹击", ["default"] = "默认控图", ["flank"] = "绕后",
+            ["watch flank"] = "防绕后", ["heaven"] = "高台/二楼", ["hell"] = "高台下", ["rafters"] = "高台",
+            ["cubby"] = "凹槽", ["elbow"] = "弯道", ["catwalk"] = "小道", ["lit"] = "打残",
+            ["tagged"] = "打中", ["low"] = "残血", ["one tap"] = "一枪头", ["one shot"] = "一枪死",
+            ["one hp"] = "一滴血", ["clutch"] = "残局", ["wallbang"] = "穿点", ["crossfire"] = "交叉枪线",
+            ["smoke"] = "封烟", ["one way smoke"] = "单向烟", ["flash"] = "闪光", ["ult"] = "大招",
+            ["ultimate"] = "大招", ["orb"] = "能量球", ["drop me"] = "发把枪", ["vandal"] = "狂徒",
+            ["phantom"] = "幻影", ["operator"] = "冥驹/大狙", ["op"] = "大狙", ["sheriff"] = "正义",
+            ["spectre"] = "骇灵", ["guardian"] = "戍卫", ["marshal"] = "飞将", ["judge"] = "判官",
+            ["bucky"] = "雄鹿", ["ghost"] = "鬼魅", ["classic"] = "标配", ["frenzy"] = "狂怒",
+            ["stinger"] = "蜂刺", ["bulldog"] = "獠犬", ["odin"] = "奥丁", ["ares"] = "战神"
+        };
+        foreach (var (agent, zh) in Agents) g.TryAdd(agent, zh);
+        return g;
+    }
+
+    static readonly Dictionary<string, string> ChineseVoiceLines = BuildChineseVoiceLines();
+    static Dictionary<string, string> BuildChineseVoiceLines()
+    {
+        (string Zh, string En)[] items =
+        [
+            ("A包", "A site"), ("B包", "B site"), ("C包", "C site"),
+            ("A包点", "A site"), ("B包点", "B site"), ("C包点", "C site"),
+            ("A点", "A site"), ("B点", "B site"), ("C点", "C site"),
+            ("去A", "go A"), ("去B", "go B"), ("去C", "go C"),
+            ("在A", "on A"), ("在B", "on B"), ("在C", "on C"),
+            ("打A", "hit A"), ("打B", "hit B"), ("打C", "hit C"),
+            ("A大有人", "1 A main"), ("B大有人", "1 B main"), ("中路有人", "1 mid"),
+            ("中路两个", "2 mid"), ("A点没人", "A clear"), ("B点没人", "B clear"), ("C点没人", "C clear"),
+            ("高处有一个", "1 heaven"), ("二楼有一个", "1 heaven"), ("高台有人", "1 heaven"),
+            ("低处有一个", "1 hell"), ("包点有人", "1 on site"), ("连接有人", "1 link"),
+            ("大厅有人", "1 lobby"), ("楼梯有人", "1 stairs"), ("箱后有人", "1 behind box"),
+            ("拐角有人", "1 corner"), ("他们在压中", "pushing mid"), ("有个绕后的", "1 flanking"),
+            ("小心屁股", "watch flank"), ("小心绕后", "watch flank"), ("注意绕后", "watch flank"),
+            ("架后面", "hold flank"), ("防守家方向有一个", "1 CT"),
+            ("打得好", "nice"), ("打得漂亮", "wp"), ("可惜", "nt"), ("好枪", "ns"),
+            ("干得漂亮", "gj"), ("谢谢", "ty"), ("没事", "np"), ("我的锅", "my bad"),
+            ("我掉线了", "sorry dc"), ("我要挂机一会", "afk a bit"), ("轻松拿下", "ez"),
+            ("能给我个皮肤吗", "can I get skin?"), ("能给我把枪吗", "can you drop me?"),
+            ("发把枪", "drop me pls"), ("能丢个包给我吗", "drop spike pls"),
+            ("给我个闪", "flash for me"), ("给个闪", "flash for me"), ("这里封烟", "smoke here"),
+            ("给个单向烟", "one way smoke here"), ("掩护我", "cover me"), ("给我掩护", "cover me"),
+            ("卖我", "bait me"), ("我接敌你补枪", "swing off my contact"), ("补掉他", "trade him"),
+            ("我死了你补枪", "trade me"), ("我开大了", "ulting"), ("开大了", "ulting"),
+            ("我要开大", "using ult"), ("别开大", "save ult"), ("大招好了", "ult ready"),
+            ("留大招", "save ult"), ("给我治疗", "heal me"), ("抱团", "group up"),
+            ("散开", "spread out"), ("撤", "fall back"), ("往后拉", "fall back"),
+            ("搜角落", "check corners"), ("搜一下近点", "clear close"), ("静步", "walk"),
+            ("慢慢走", "walk"), ("换弹", "reloading"), ("别动", "hold"), ("架住", "holding"),
+            ("别露头", "don't peek"), ("别转点", "don't rotate"),
+            ("经济局", "eco round"), ("这局省着点", "full save"), ("半起", "half buy"),
+            ("全起", "full buy"), ("强起", "force buy"), ("对面经济局", "they're eco"),
+            ("保枪", "save"), ("别强起", "don't force"), ("转点", "rotate"), ("换点", "rotate"),
+            ("回防", "retake"), ("一波冲B", "rush B"), ("冲B", "rush B"), ("冲A", "rush A"),
+            ("一波冲A", "rush A"), ("默认", "play default"), ("爆点", "execute"),
+            ("我单摸", "I'm lurking"), ("搜点", "clearing"), ("下包", "plant"),
+            ("我在下包", "planting"), ("拆包", "defuse"), ("我在拆包", "defusing, cover me"),
+            ("强拆", "sticking"), ("别松手", "stick it"), ("松手别拆了", "get off spike"),
+            ("他假拆", "fake defuse"), ("他摸包了", "he tapped"), ("他在蹲人", "camping"),
+            ("穿点", "wallbang"), ("赌点", "they're stacked"), ("打交叉火力", "crossfire"),
+            ("打残了", "he's lit"), ("他残血", "he's low"), ("打到一百二", "hit 120"),
+            ("极残", "one tap"), ("一枪", "one shot"), ("打头了", "dinked, low"),
+            ("还剩一个", "1 left"), ("最后一个", "last one"), ("最后一个在A", "last A"),
+            ("最后一个在B", "last B"), ("最后一个在C", "last C"), ("我准备好了", "ready"),
+            ("别急", "play slow"), ("小心狙", "watch OP"), ("有狙", "they have OP"),
+            ("他们没枪", "they're eco"), ("我卡了", "lagging"), ("掉包了", "spike down")
+        ];
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (zh, en) in items) map[NormalizeChinese(zh)] = en;
+        return map;
+    }
+
+    static string NormalizeChinese(string text) =>
+        Regex.Replace(text.Trim(), @"[\s，。,.!！?？~～、]+", "");
+
+    public static bool TryDirectEnglish(string chinese, out string english) =>
+        ChineseVoiceLines.TryGetValue(NormalizeChinese(chinese), out english!);
+
+    public static string ExpandAbbreviations(string text) =>
+        Regex.Replace(text, @"\b[A-Za-z]{2,5}\b", m => AbbrExpand.TryGetValue(m.Value, out var full) ? full : m.Value);
+
+    public static bool TryParseHeroDamage(string text, out string chinese)
+    {
+        chinese = "";
+        string s = text.Trim();
+        var numMatch = Regex.Match(s, @"^([A-Za-z][A-Za-z0-9/\-]{1,14})\s+(\d{1,3})[\.!?\s]*$");
+        if (numMatch.Success && Agents.TryGetValue(numMatch.Groups[1].Value, out var zhHero) &&
+            int.TryParse(numMatch.Groups[2].Value, out int dmg))
+        {
+            if (dmg is >= 80 and <= 150) { chinese = $"打了 {zhHero} {dmg}（残血）"; return true; }
+            if (dmg is >= 1 and <= 10) { chinese = $"{zhHero} 极残（一枪）"; return true; }
+        }
+        var oneMatch = Regex.Match(s, @"^([A-Za-z][A-Za-z0-9/\-]{1,14})\s+(?:one|1hp|low|lit)[\.!?\s]*$", RegexOptions.IgnoreCase);
+        if (oneMatch.Success && Agents.TryGetValue(oneMatch.Groups[1].Value, out var zhAgent))
+        {
+            bool oneShot = s.EndsWith("one", StringComparison.OrdinalIgnoreCase) || s.Contains("1hp", StringComparison.OrdinalIgnoreCase);
+            chinese = oneShot ? $"{zhAgent} 极残（一枪）" : $"{zhAgent} 残血";
+            return true;
+        }
+        return false;
+    }
+
+    public static string AnnotateGlossary(string sourceEnglish, string chineseTranslation)
+    {
+        string low = sourceEnglish.ToLowerInvariant();
+        var hits = new List<(int Len, string Base, string Tag)>();
+        foreach (var (term, zhTerm) in GlossaryTerms)
+        {
+            if (chineseTranslation.Contains(zhTerm, StringComparison.Ordinal)) continue;
+            string pattern = $@"(?<![a-z]){Regex.Escape(term.ToLowerInvariant())}(?![a-z])";
+            if (Regex.IsMatch(low, pattern))
+                hits.Add((term.Length, term.ToLowerInvariant(), $"{term.ToLowerInvariant()}={zhTerm}"));
+        }
+        if (hits.Count == 0) return chineseTranslation;
+
+        hits.Sort((a, b) => b.Len.CompareTo(a.Len));
+        var picked = new List<string>(2);
+        var used = new List<string>(2);
+        foreach (var (_, baseTerm, tag) in hits)
+        {
+            if (used.Any(u => baseTerm.Contains(u, StringComparison.Ordinal) || u.Contains(baseTerm, StringComparison.Ordinal)))
+                continue;
+            used.Add(baseTerm);
+            picked.Add(tag);
+            if (picked.Count == 2) break;
+        }
+        return picked.Count > 0 ? $"{chineseTranslation}（{string.Join("，", picked)}）" : chineseTranslation;
     }
 
     internal static string Translate(Callout clause) =>
