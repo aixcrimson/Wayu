@@ -6,12 +6,68 @@ namespace Wayu.Tests;
 public class GlobalTests
 {
     [Fact]
+    public void FirstRunMatchesRecommendedDefaultsWithoutSharingLocalSettings()
+    {
+        var options = Options.Load(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid().ToString("N"), "settings.json"));
+        Assert.Equal(ModelAccounts.Defaults(), options.Services);
+        Assert.Equal("deepseek-flash", options.Services!.Translation.Model);
+        Assert.Equal("qwen-audio-3.1-asr-flash", options.Services.Speech.Model);
+        Assert.True(options.ReadsChat && !options.TeamVoiceEnabled && !options.DictationEnabled);
+        Assert.False(options.CanVoiceOutput);
+        Assert.True(options.Locked && options.HistoryEnabled);
+        Assert.Equal(18, options.Font);
+        Assert.Equal("#808080", options.CaptionBackground);
+        Assert.Equal(15, options.BackgroundOpacity);
+        Assert.Null(options.Chat);
+        Assert.Empty(options.ChatDisplay);
+        Assert.Empty(options.ChatNickname);
+        Assert.Empty(options.TeamInput);
+        Assert.Empty(options.Microphone);
+        Assert.Equal(new Region(54, 1063, 556, 310), options.ChatArea(2560, 1440));
+        Assert.True((options with { JapanMode = true }).ReadsChat);
+        Assert.False((options with { JapanMode = true, TextEnabled = false }).ReadsChat);
+    }
+
+    [Fact]
+    public void ChineseFiltersDefaultOnForBothNewAndExistingProfilesAndRoundTripIndependently()
+    {
+        foreach (var options in new[] { new Options(), Options.Decode("""{"TextEnabled":false,"CableVoiceEnabled":true}""") })
+        {
+            Assert.True(options.ChatChineseFilter);
+            Assert.True(options.TeamVoiceChineseFilter);
+            var chatOnly = Options.Decode(JsonSerializer.Serialize(options with { TeamVoiceChineseFilter = false }));
+            Assert.True(chatOnly.ChatChineseFilter);
+            Assert.False(chatOnly.TeamVoiceChineseFilter);
+            var voiceOnly = Options.Decode(JsonSerializer.Serialize(options with { ChatChineseFilter = false }));
+            Assert.False(voiceOnly.ChatChineseFilter);
+            Assert.True(voiceOnly.TeamVoiceChineseFilter);
+            Assert.Equal(options.TextEnabled, voiceOnly.TextEnabled);
+            Assert.Equal(options.TeamVoiceEnabled, voiceOnly.TeamVoiceEnabled);
+        }
+    }
+
+    [Theory]
+    [InlineData(82)]
+    [InlineData(71)]
+    [InlineData(6)]
+    public void LegacyDirectKeyIsIgnoredAndCannotConflict(int oldKey)
+    {
+        var o=Options.Decode(System.Text.Json.JsonSerializer.Serialize(new {DictationEnabled=true,DictationKey=71,DirectSendEnabled=true,DirectSendKey=oldKey}));
+        var saved=JsonSerializer.Serialize(o);
+        Assert.DoesNotContain("DirectSend",saved);
+        Assert.Empty(PauseShortcut.Conflict(o with {PauseKey=0x100|'R'}));
+        Assert.Empty(PauseShortcut.AreaConflict(o with {AreaKey=0x100|'R'}));
+        Assert.Equal('G',o.DictationKey);
+        Assert.Null(SideButtonListener.Slots(o).Mouse5);
+    }
+    [Fact]
     public void ManualSelectionStaysOnItsDisplayAndResetRestoresPrimaryPreset()
     {
         var options = JsonSerializer.Deserialize<Options>("{}")!;
         Assert.Equal(0x72, options.PauseKey);
+        Assert.Equal(0x73, options.AreaKey);
         var screen = new CaptureScreen("two", -2560, -400, 2560, 1440);
-        Assert.Equal(new Region(16, 1104, 633, 324), screen.Resolve(options));
+        Assert.Equal(new Region(54, 1063, 556, 310), screen.Resolve(options));
         var box = new Region(120, 120, 420, 220);
         options.Apply(box, screen.Width, screen.Height, screen.Device);
         options.PauseKey = 0;
@@ -32,11 +88,13 @@ public class GlobalTests
         const int chord = 0x100 | 'P';
         var options = new Options { PauseKey = chord };
         Assert.Empty(PauseShortcut.Conflict(options));
-        Assert.Contains("开麦", PauseShortcut.Conflict(options with { PushToTalk = 0xA3 }));
         Assert.Contains("中译英", PauseShortcut.Conflict(options with { DictationKey = 'P' }));
         Assert.Contains("回看", PauseShortcut.Conflict(options with { HistoryKey = 0xA2 }));
         Assert.Empty(PauseShortcut.Conflict(options with { HistoryKey = 0xA2, HistoryEnabled = false }));
         Assert.Contains("锁定", PauseShortcut.Conflict(options with { LockKey = 'P' }));
+        Assert.Contains("框选", PauseShortcut.Conflict(options with { AreaKey = chord }));
+        Assert.Contains("启停", PauseShortcut.AreaConflict(options with { AreaKey = chord }));
+        Assert.Empty(PauseShortcut.AreaConflict(new Options { AreaKey = 0x100 | 'R' }));
         Assert.Distinct(PauseShortcut.Choices.Select(k => k.Code));
         List<(int, int, int)> binds = [];
         List<int> released = [];
@@ -51,6 +109,14 @@ public class GlobalTests
             Assert.True(binding.Bind(Options.DefaultPauseKey));
         }
         Assert.Equal(new[] { 1, 2 }, released);
+        List<int> areaIds = [];
+        using (var areaBinding = new PauseShortcut((id, _, _) => { areaIds.Add(id); return true; },
+            _ => { }, () => Assert.Fail(), PauseShortcut.AreaIdBase))
+        {
+            Assert.True(areaBinding.Bind(Options.DefaultAreaKey));
+            Assert.True(areaBinding.Bind(0x74));
+        }
+        Assert.Equal(new[] { PauseShortcut.AreaIdBase + 1, PauseShortcut.AreaIdBase + 2 }, areaIds);
     }
 
     [Fact]
@@ -64,8 +130,8 @@ public class GlobalTests
         var seen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var states = new List<string>();
         var frames = new List<(CaptureScreen, Region)>();
-        int queries = 0, lanes = 0;
-        var session = new LiveSession(options, new(""), _ => Assert.Fail(), states.Add, Assert.Fail, stop.Token)
+        int queries = 0, lanes = 0, opened = 0, disposed = 0;
+        var session = new LiveSession(options, new(""), _ => Assert.Fail(), states.Add, Assert.Fail, stop.Token, PhraseFixtures.CloudOnlyPack)
         {
             FindScreen = device => device != screen.Device ? null : ++queries switch
             {
@@ -74,13 +140,23 @@ public class GlobalTests
                 4 => null, // The display changed during OCR. Discard the stale result and rescan.
                 _ => screen
             },
-            Capture = (display, area) =>
+            OpenCapture = (display, area) =>
             {
-                frames.Add((display, area));
-                if (frames.Count == 3) seen.TrySetResult();
-                var frame = new SKBitmap(area.Width, area.Height, SKColorType.Bgra8888, SKAlphaType.Opaque);
-                frame.Erase(SKColors.Black);
-                return frame;
+                var instance = ++opened;
+                if (instance == 2) throw new CaptureUnavailableException("initialize_failed");
+                var reads = 0;
+                return new SyntheticCaptureFeed(() =>
+                {
+                    // First session is closed after the in-flight frame's display vanishes.
+                    // The third simulates device loss after an empty poll.
+                    if (instance == 3 && ++reads == 1) return null;
+                    if (instance == 3) throw new CaptureUnavailableException("frame_failed");
+                    frames.Add((display, area));
+                    if (frames.Count == 3) seen.TrySetResult();
+                    var frame = new SKBitmap(area.Width, area.Height, SKColorType.Bgra8888, SKAlphaType.Opaque);
+                    frame.Erase(SKColors.Black);
+                    return frame;
+                }, () => disposed++);
             },
             RunAudio = (_, ct) => { lanes++; return Task.Delay(Timeout.Infinite, ct); }
         };
@@ -92,6 +168,7 @@ public class GlobalTests
             try { await worker; } catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         }
         Assert.Equal(2, lanes);
+        Assert.Equal((4, 3), (opened, disposed));
         Assert.Contains(states, state => state.Contains("断开") && state.Contains("语音运行中"));
         Assert.Contains(states, state => state.Contains("重新框选"));
         Assert.Equal("文字与语音翻译中", states.Last());

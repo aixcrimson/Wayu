@@ -8,17 +8,17 @@
             <Setter Property="Width" Value="10"/>
             <Setter Property="Height" Value="10"/>
             <Setter Property="CornerRadius" Value="3"/>
-            <Setter Property="Background" Value="White"/>
-            <Setter Property="BorderBrush" Value="#116F7B"/>
+            <Setter Property="Background" Value="{DynamicResource Ink}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource OnAccent}"/>
             <Setter Property="BorderThickness" Value="1.5"/>
             <Setter Property="Margin" Value="-4"/>
         </Style>
     </Window.Resources>
     <Grid ClipToBounds="True">
         <!-- Keep the selection hit-testable on a layered window without capturing the desktop. -->
-        <Canvas Name="Surface" Background="#01000000" Cursor="Cross" SizeChanged="SurfaceResized"
+        <Canvas Name="Surface" Background="#01000000" Cursor="Cross" Focusable="True" SizeChanged="SurfaceResized"
                 MouseLeftButtonDown="Start" MouseMove="Move" MouseLeftButtonUp="End" LostMouseCapture="CaptureLost">
-            <Path Fill="#82112533" IsHitTestVisible="False">
+            <Path Name="Scrim" Fill="#8A0E1B26" IsHitTestVisible="False">
                 <Path.Data>
                     <GeometryGroup FillRule="EvenOdd">
                         <RectangleGeometry x:Name="ScreenMask"/>
@@ -27,7 +27,7 @@
                 </Path.Data>
             </Path>
             <Grid Name="Frame" IsHitTestVisible="False">
-                <Border BorderThickness="2" BorderBrush="#56F1DD"/>
+                <Border BorderThickness="2" BorderBrush="{DynamicResource Accent}"/>
                 <Border Style="{StaticResource Grip}" HorizontalAlignment="Left" VerticalAlignment="Top"/>
                 <Border Style="{StaticResource Grip}" HorizontalAlignment="Center" VerticalAlignment="Top"/>
                 <Border Style="{StaticResource Grip}" HorizontalAlignment="Right" VerticalAlignment="Top"/>
@@ -37,21 +37,36 @@
                 <Border Style="{StaticResource Grip}" HorizontalAlignment="Center" VerticalAlignment="Bottom"/>
                 <Border Style="{StaticResource Grip}" HorizontalAlignment="Right" VerticalAlignment="Bottom"/>
             </Grid>
+            <Border Name="DiagramCard" IsHitTestVisible="False" Visibility="Collapsed"
+                    Background="{DynamicResource SurfaceSubtle}" BorderBrush="{DynamicResource AccentSoftBorder}"
+                    BorderThickness="1" CornerRadius="8" Padding="16,12">
+                <StackPanel>
+                    <TextBlock Text="框选示意" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" Margin="0,0,0,8"/>
+                    <TextBlock Name="DiagramText" FontFamily="NSimSun, SimSun, Consolas" FontSize="13" LineHeight="19"
+                               TextOptions.TextFormattingMode="Ideal" Foreground="{DynamicResource Ink}" xml:space="preserve"><Run Foreground="{DynamicResource Accent}">┌─────────────┐</Run><LineBreak/><Run Foreground="{DynamicResource Accent}">│</Run><Run> [队伍] Jett：go A        </Run><Run Foreground="{DynamicResource Accent}">│</Run><Run Foreground="{DynamicResource WarningInk}">  ┃</Run><LineBreak/><Run Foreground="{DynamicResource Accent}">│</Run><Run> [队伍] Sage：wait        </Run><Run Foreground="{DynamicResource Accent}">│</Run><Run Foreground="{DynamicResource WarningInk}">  ┃</Run><LineBreak/><Run Foreground="{DynamicResource Accent}">│</Run><Run> [全体] Omen：nice        </Run><Run Foreground="{DynamicResource Accent}">│</Run><Run Foreground="{DynamicResource WarningInk}">  ┃</Run><LineBreak/><Run Foreground="{DynamicResource Accent}">│</Run><Run> [队伍] Reyna：one mid    </Run><Run Foreground="{DynamicResource Accent}">│</Run><Run Foreground="{DynamicResource WarningInk}">  ┃</Run><LineBreak/><Run Foreground="{DynamicResource Accent}">└─────────────┘</Run><LineBreak/><Run Foreground="{DynamicResource WarningInk}">                                ↑</Run><LineBreak/><Run Foreground="{DynamicResource WarningInk}">                           排除滚动条</Run><LineBreak/><Run Foreground="{DynamicResource Muted}">  [队伍] 输入消息... │</Run><Run Foreground="{DynamicResource WarningInk}">       ← 排除输入框</Run></TextBlock>
+                </StackPanel>
+            </Border>
         </Canvas>
         <Border Name="Tools" Style="{StaticResource Card}" HorizontalAlignment="Center" VerticalAlignment="Top"
-                Margin="10,16" Padding="18,12" UseLayoutRounding="True">
-            <Border.Effect><DropShadowEffect Color="#091E28" BlurRadius="15" ShadowDepth="3" Opacity=".3"/></Border.Effect>
+                Margin="12,16" Padding="16,12" UseLayoutRounding="True" SizeChanged="SurfaceResized">
             <DockPanel>
+                <Button DockPanel.Dock="Right" Name="SwitchScreenButton" Visibility="Collapsed" Click="SwitchScreen" Margin="8,0" VerticalAlignment="Center"/>
                 <Button DockPanel.Dock="Right" Name="ApplyButton" Content="保存选区" Style="{StaticResource Primary}"
                         IsDefault="True" Click="Apply" ToolTip="Enter 保存" Margin="8,0,0,0" VerticalAlignment="Center"/>
                 <Button DockPanel.Dock="Right" Content="取消" IsCancel="True" ToolTip="Esc 取消" Margin="16,0,0,0" VerticalAlignment="Center"/>
                 <StackPanel VerticalAlignment="Center">
-                    <WrapPanel>
-                        <TextBlock Style="{StaticResource Symbol}" Text="&#xE9A6;"/>
+                    <WrapPanel VerticalAlignment="Center">
+                        <TextBlock Text="&#xE9A6;" Style="{StaticResource Symbol}" FontSize="18"/>
                         <TextBlock Style="{StaticResource Label}" Text="聊天区域"/>
-                        <TextBlock Name="Dimensions" Margin="12,0,0,0" FontWeight="SemiBold" Foreground="{StaticResource Accent}"/>
+                        <Border Background="{DynamicResource AccentSoft}" BorderBrush="{DynamicResource AccentSoftBorder}" BorderThickness="1"
+                                CornerRadius="4" Padding="8,4" Margin="12,0,0,0" VerticalAlignment="Center">
+                            <TextBlock Name="Dimensions" FontFamily="Consolas" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource AccentInk}"/>
+                        </Border>
                     </WrapPanel>
-                    <TextBlock Style="{StaticResource Note}" FontSize="12" Margin="0,3,0,0" Name="Hint"/>
+                    <TextBlock Name="Guide" FontSize="13" Foreground="{DynamicResource InkSecondary}"
+                               TextWrapping="Wrap" Margin="0,8,0,0"
+                               Text="框住频道、昵称和聊天正文 · 避开右侧滚动条 · 避开底部待输入行"/>
+                    <TextBlock Style="{StaticResource Note}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0" Name="Hint"/>
                 </StackPanel>
             </DockPanel>
         </Border>

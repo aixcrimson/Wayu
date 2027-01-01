@@ -3,7 +3,9 @@ using System.Text;
 
 namespace Wayu;
 
-internal enum CopyResult { Copied, Changed, Busy, Failed }
+internal enum ReplyPhase { Idle, Preparing, Recording, Translating, Speaking }
+internal enum VoiceOutputResult { Played, Canceled, Failed, SkippedEmpty, SkippedCommand, BothPlayed, GamePlayed, LocalPlayedGameUnavailable, GamePlayedLocalUnavailable, GameUnavailable, GameWaiting, GameNotForeground, LocalUnavailable, OutputUnavailable, UnsupportedBackend }
+internal enum CopyResult { Copied, Changed, Busy, Failed, Command }
 
 internal interface IReplyClipboard
 {
@@ -14,12 +16,17 @@ internal interface IReplyClipboard
 internal sealed class DictationPresses(IReplyClipboard clipboard, CancellationToken session) : IDisposable
 {
     CancellationTokenSource? pending;
+    DictationRequest? current;
+    int number;
 
-    public DictationRequest Begin()
+    public DictationRequest Begin(int press = 0,
+        bool voiceOutput = false, CancellationToken voiceOutputToken = default)
     {
+        if (current is { Current: true }) current.Supersede();
         CancelPending();
         pending = CancellationTokenSource.CreateLinkedTokenSource(session);
-        return new(clipboard, pending.Token);
+        number = press > 0 ? press : number + 1;
+        return current = new(clipboard, pending.Token, number, voiceOutput, voiceOutputToken);
     }
 
     void CancelPending()
@@ -27,15 +34,25 @@ internal sealed class DictationPresses(IReplyClipboard clipboard, CancellationTo
         pending?.Cancel();
         pending?.Dispose();
         pending = null;
+        current = null;
     }
 
     public void Dispose() => CancelPending();
 }
 
 // A new key-down or pausing the session cancels even a request already in flight.
-internal sealed class DictationRequest(IReplyClipboard clipboard, CancellationToken token)
+internal sealed class DictationRequest(IReplyClipboard clipboard, CancellationToken token, int press = 0,
+        bool voiceOutput = false, CancellationToken voiceOutputToken = default)
 {
     readonly uint sequence = clipboard.Sequence;
+    volatile bool superseded;
+    internal int Press => press;
+    internal bool VoiceOutput => voiceOutput;
+    internal CancellationToken VoiceOutputToken => voiceOutputToken;
+    internal string VoiceCancelReason => Current && voiceOutputToken.IsCancellationRequested ? "disabled" : CancelReason;
+    internal string CancelReason => superseded ? "new_press" : "pause";
+    internal void Supersede() => superseded = true;
+    internal int CopyAttempts { get; private set; }
     public CancellationToken Token => token;
     public bool Current => !token.IsCancellationRequested;
     public void CheckCurrent()
@@ -43,12 +60,13 @@ internal sealed class DictationRequest(IReplyClipboard clipboard, CancellationTo
         if (!Current) throw new OperationCanceledException(token);
     }
 
-    public async Task<CopyResult> CopyAsync(string english)
+    public async Task<CopyResult> CopyAsync(string text)
     {
         for (int attempt = 0; ; attempt++)
         {
             CheckCurrent();
-            var result = clipboard.TryWrite(english, sequence, CheckCurrent);
+            CopyAttempts++;
+            var result = clipboard.TryWrite(text, sequence, CheckCurrent);
             if (result != CopyResult.Busy || attempt == 4) return result;
             await Task.Delay(40, token);
         }

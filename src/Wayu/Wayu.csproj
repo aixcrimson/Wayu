@@ -2,15 +2,22 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <UseWPF>true</UseWPF>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationIcon>Assets/Wayu.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <WayuLanguagePack Condition="'$(WayuLanguagePack)' == '' and Exists('Assets/Wayu.lang')">Assets/Wayu.lang</WayuLanguagePack>
     <GuideRoot>../../</GuideRoot>
     <GuideRoot Condition="Exists('../../public/support/README.md')">../../public/</GuideRoot>
   </PropertyGroup>
   <ItemGroup>
     <Using Remove="System.Drawing;System.Windows.Forms" />
     <InternalsVisibleTo Include="Wayu.Tests" />
+    <ProjectReference Include="../Wayu.AudioHost/Wayu.AudioHost.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <EmbeddedResource Include="$(WayuLanguagePack)" LogicalName="Wayu.Language" Condition="'$(WayuLanguagePack)' != ''" />
+    <EmbeddedResource Include="Assets/Glossary.tsv" LogicalName="Wayu.Glossary" Condition="'$(WayuLanguagePack)' == ''" />
+    <EmbeddedResource Include="Assets/TestEn.wav" LogicalName="Wayu.TestEn.wav" />
+    <EmbeddedResource Include="Assets/TestJa.wav" LogicalName="Wayu.TestJa.wav" />
     <Resource Include="Assets/Wayu.ico" />
     <Content Include="$(GuideRoot)support/qq-group.txt"
              Link="support/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
@@ -18,8 +25,10 @@
              Link="support/codes/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.29.0" />
     <PackageReference Include="NAudio.Wasapi" Version="3.0.1" />
-    <PackageReference Include="RapidOcrNet" Version="4.2.0" GeneratePathProperty="true" ExcludeAssets="build" />
-    <Content Include="../../third_party/RapidOcrNet/LICENSE" Link="licenses/RapidOcrNet.txt" CopyToOutputDirectory="PreserveNewest" />
+    <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
+    <PackageReference Include="SkiaSharp" Version="3.119.1" />
+    <PackageReference Include="Whisper.net" Version="1.9.6" />
+    <PackageReference Include="Whisper.net.Runtime" Version="1.9.6" />
     <Content Include="../../third_party/Silero/LICENSE" Link="licenses/Silero.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../third_party/PaddleOCR/LICENSE" Link="licenses/PaddleOCR.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../third_party/PaddleOCR/NOTICE" Link="licenses/PaddleOCR-Notice.txt" CopyToOutputDirectory="PreserveNewest" />
@@ -35,6 +44,21 @@
              Value="$(AssemblyVersion)" />
     <ItemGroup>
       <FileWrites Include="$(ApplicationManifest)" />
+    </ItemGroup>
+  </Target>
+  <Target Name="CopyAudioHost" AfterTargets="Build">
+    <ItemGroup>
+      <AudioHostFiles Include="../Wayu.AudioHost/bin/$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)/Wayu.AudioHost.exe;../Wayu.AudioHost/bin/$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)/Wayu.AudioHost.dll;../Wayu.AudioHost/bin/$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)/Wayu.AudioHost.deps.json;../Wayu.AudioHost/bin/$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)/Wayu.AudioHost.runtimeconfig.json;../Wayu.AudioHost/bin/$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)/NAudio.Core.dll;../Wayu.AudioHost/bin/$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)/NAudio.Wasapi.dll;../Wayu.AudioHost/bin/$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)/System.Numerics.Tensors.dll"/>
+    </ItemGroup>
+    <Copy SourceFiles="@(AudioHostFiles)" DestinationFolder="$(OutDir)audio-host" SkipUnchangedFiles="true"/>
+  </Target>
+  <Target Name="PublishAudioHost" BeforeTargets="ComputeFilesToPublish">
+    <ItemGroup>
+      <_HostPublish Include="$(OutDir)audio-host/*"/>
+      <ResolvedFileToPublish Include="@(_HostPublish)">
+        <RelativePath>audio-host/%(Filename)%(Extension)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
     </ItemGroup>
   </Target>
 </Project>

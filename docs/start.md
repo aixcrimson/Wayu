@@ -1,77 +1,84 @@
 # 安装瓦语和配置 API
 
-[首页](../README.md) · [文字聊天](chat.md) · [队友语音](voice.md) · [中译英](dictation.md)
+[首页](../README.md) · [文字聊天](chat.md) · [队友语音](voice.md) · [按键翻译](dictation.md)
 
 ## 下载和打开
 
-瓦语适用于 **Windows 11 x64**。在[下载页](https://github.com/wxt328345174/Wayu/releases/latest)的 **Assets** 下选一个文件即可。第一次用，推荐安装版。
+瓦语适用于 **Windows 10（2004 及以上）/ Windows 11 x64**。在[下载页](https://github.com/wxt328345174/Wayu/releases/latest)的 **Assets** 下选一个文件即可。第一次用，推荐安装版。
 
-1. 如果开着旧版，先右击托盘里的瓦语图标，选「退出瓦语」。运行 [Wayu-0.2.0-Setup.exe](https://github.com/wxt328345174/Wayu/releases/download/v0.2.0/Wayu-0.2.0-Setup.exe)。请确认文件来自本项目的发布页。当前版本没有代码签名，Windows 可能显示「未知发布者」，可先[核对文件校验值](faq.md#怎么核对下载的文件)。
-2. 按提示授予管理员权限。安装程序会列出缺少的运行库，点「安装」后从微软下载并校验，再安装。已满足要求的组件会跳过。如果提示需要重启，先保存工作再重启电脑。
-3. 从开始菜单打开「瓦语」。运行时也需要管理员权限。每次启动时，翻译都会先暂停。
+运行 [Wayu-0.7.5-Setup.exe](https://github.com/wxt328345174/Wayu/releases/download/v0.7.5/Wayu-0.7.5-Setup.exe)。程序未签名，若显示「未知发布者」，请先[核对文件](faq.md#怎么核对下载的文件)。确认后按提示授予管理员权限，安装完成后从开始菜单打开「瓦语」。
 
-同一时间只能打开一个版本。安装版和 ZIP 版共用本机设置，换版本后请看一下左下角的版本号。
+安装版只在缺少运行库时从微软官方下载，校验 SHA-256 后安装。已满足要求的电脑会跳过下载。ZIP 不含运行库。无法联网时，可先用飞书教程中的离线运行库包 `Wayu-Runtime-Setup.exe` 或微软官方安装程序补齐。安装版和 ZIP 均自带可选的 SAR 驱动。只看文字可跳过 SAR，首次使用不会弹出安装引导。每次打开瓦语时翻译都处于暂停状态。
+
+<details>
+<summary>自行解压运行 ZIP</summary>
 
 ### 用 ZIP 解压运行
 
-已经装好运行库，或者想把程序放在自己的文件夹里，可以选 [Wayu-0.2.0-win-x64.zip](https://github.com/wxt328345174/Wayu/releases/download/v0.2.0/Wayu-0.2.0-win-x64.zip)。
+想把程序放在自己的文件夹里，可以选 [Wayu-0.7.5-win-x64.zip](https://github.com/wxt328345174/Wayu/releases/download/v0.7.5/Wayu-0.7.5-win-x64.zip)。
 
-- 先安装 [.NET 10 桌面运行时 x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0) 和 [Visual C++ v14 x64 运行库](https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist?view=msvc-170)。.NET 下载页请找 **Desktop Runtime**，选 **Windows x64**。如果安装版下载运行库时网络中断，也可以用这两个链接手动安装后再试。
-- 右击 ZIP，选「全部解压」，运行文件夹里的 `Wayu.exe`。保留旁边的 DLL、`models` 和 `support` 文件夹。想从桌面打开，可以给程序建个快捷方式。
+1. 右击 ZIP，选「全部解压」。压缩包里没有 `runtimes/` 文件夹。
+2. 确认已安装 .NET 10 桌面运行时 x64 和 Visual C++ v14 x64 运行库。缺少时，先用微软官方安装程序或飞书教程中的 `Wayu-Runtime-Setup.exe` 补装。
+3. 运行解压目录里的 `Wayu.exe`。保留旁边的 DLL、`models`、`drivers` 和 `support` 文件夹。需要虚拟声卡时按应用内提示安装，不需再下载。想从桌面打开，可以给程序建个快捷方式。
+
+</details>
 
 ## 模型配置
 
-先暂停翻译，打开左侧「模型配置」。**只看文字，配好「翻译」就够了。用队友语音、本人语音或中译英，两项都要配。**
+打开「模型配置」。只看文字时，语音识别显示「未启用（可跳过）」。要听队友或说中文，再按默认组合配置[百炼语音识别](#连接阿里云百炼)。
 
-从旧版升级时，瓦语会沿用原来的腾讯云模型，把原密钥分别保存到两项服务。两处都显示「已保存」就不用再填。若看到迁移提示，先检查 Windows 凭据管理器和设置目录是否可用，再重新打开瓦语。
+## 连接 DeepSeek
 
-1. 在「翻译」里选厂商，保留预设模型，填入该厂商的 API 密钥。点「测试翻译」，看看能不能返回中文，再点这张卡片上的「保存」。
-2. 要用语音，在「语音识别」里选厂商，填密钥，点「测试语音」，确认能识别出英文，再点「保存」。测试用的是 Windows 合成的短句，不会打开麦克风，也不会检查队友声道。
-3. 两项可以选不同厂商。比如用腾讯云识别语音、DeepSeek 翻译，音频只发给腾讯云，需要翻译的文字才发给 DeepSeek。测试和实际使用都[可能产生费用](privacy.md#费用怎么看)。
+在「翻译」保留 DeepSeek 和 `deepseek-flash`，点「获取密钥」进入 [DeepSeek 开放平台](https://platform.deepseek.com/api_keys)。复制完整 API Key，填回卡片，点「保存」。可点「测试翻译」检查连接，测试本身不会自动保存，测通后可点「保存此配置」直接保存。
 
-测试只检查当前填写的内容，不会替你保存。想放弃未保存的修改，点对应的「撤销改动」。要换模型，可以直接填模型名称，也可以填好密钥后点「获取模型」。列表只供选择，具体能否使用请点对应的测试按钮。
+想换组合，在顶部「快速方案」选择默认组合、全百炼、全硅基流动或全 DeepSeek。切换只改草稿。检查翻译、语音识别和语音输出的配置，在离开页面时点「保存并继续」。收起到托盘会保留未保存的草稿。
 
-换模型后，已保存的[中译英提示词](dictation.md#想换个说法)会继续使用。「测试翻译」只测英译中，想看中译英的效果，请用中译英快捷键试一句。
+两项使用同一厂商和相同地址时，先保存有密钥的卡片，再在另一张空卡点「使用翻译密钥」或「使用语音识别密钥」并保存。以后更换密钥需分别修改。DeepSeek ASR 自动判断语种，不接收语种提示或游戏热词。
+
+## 连接阿里云百炼
+
+只看文字聊天可跳过。在「语音识别」选择阿里云百炼（北京），保留 `qwen-audio-3.1-asr-flash`。点「获取密钥」，将北京地域的「业务空间 ID」和 API 密钥直接填在卡片上，无需展开高级设置。点「测试语音」，通过后保存。
+
+两项都用同一百炼空间时，若目标卡片的业务空间为空，点「使用翻译的百炼配置」或「使用语音的百炼配置」一并复用空间和密钥，再保存。
+
+<details>
+<summary>配置腾讯云广州密钥</summary>
 
 ## 连接腾讯云 TokenHub
 
-第一次用可以保留两张卡片上的默认厂商和模型。
-
 1. 按[快速入门](https://cloud.tencent.com/document/product/1823/130058)开通 TokenHub。打开 [API Key 管理](https://console.cloud.tencent.com/tokenhub/apikey?regionId=1)，地域选 **广州**，点「创建 API Key」。[广州接口](https://cloud.tencent.com/document/product/1823/130078)需要同一地域的密钥。
-2. 给瓦语单独建一个 Key。限制访问范围时，勾选翻译模型 `hy-mt3-lite`。用语音或中译英还要勾选 `hy-asr-3.0`。选其他模型时，记得给对应模型开权限。[查看创建步骤](https://cloud.tencent.com/document/product/1823/130090)
-3. 在「翻译」里粘贴完整的 **API Key**，测试并保存。别填 Key ID 或云账号密码。
-4. 如果两项都用广州官方地址，语音还没填密钥时，可以点「使用翻译密钥」，再测试并保存。这样会给语音识别单独存一份，以后换密钥要分别改。
 
-## 其他厂商和自定义接口
+为所用模型授权，填完整 API Key 并保存，别填 Key ID。开启「同时识别日语」并使用队友语音时，腾讯云语音识别不可用，可改用百炼。
 
-| 服务厂商 | 预设翻译模型 | 预设语音识别模型 |
+</details>
+
+<details>
+<summary>配置硅基流动中国站</summary>
+
+## 连接硅基流动
+
+在[硅基流动中国站](https://cloud.siliconflow.cn/account/ak)创建 API Key，选择列表中的模型，填入密钥后保存。两款语音模型自动判断语种，不接收热词。
+
+</details>
+
+<details>
+<summary>查看全部候选和推荐标记</summary>
+
+## 推荐模型列表
+
+| 服务厂商 | 翻译模型 | 语音识别模型 |
 | --- | --- | --- |
-| 腾讯云 TokenHub（广州） | `hy-mt3-lite` | `hy-asr-3.0` |
-| DeepSeek | `deepseek-flash` | — |
-| 硅基流动 | `deepseek-ai/DeepSeek-V4-Flash` | `FunAudioLLM/SenseVoiceSmall` |
-| 阿里云百炼（北京） | `qwen-flash` | `qwen3-asr-flash` |
-| OpenAI | `gpt-5.4-mini` | `gpt-transcribe` |
-| Anthropic | `claude-haiku-5-5` | — |
+| 阿里云百炼（北京） | `qwen-flash`（推荐）、`qwen3.7-flash`（推荐）、`qwen3.8-flash`（推荐）、`qwen-mt-flash` | `qwen-audio-3.1-asr-flash`（推荐）、`qwen3-asr-flash`（推荐） |
+| DeepSeek | `deepseek-flash`（推荐）、`deepseek-v4-pro`（推荐） | DeepSeek ASR |
+| 腾讯云 TokenHub（广州） | `hy-mt3-pro`、`hy4-flash`（推荐）、`hy-mt3-lite` | `hy-asr-3.0` |
+| 硅基流动 | `deepseek-ai/DeepSeek-V4.1-Flash`（推荐）、`tencent/Hunyuan-MT-7B`（免费） | `Qwen/Qwen3-ASR-1.7B`、`FunAudioLLM/SenseVoiceSmall`（免费） |
 
-点卡片右上角的「高级设置」查看请求地址。百炼需要先填北京地域的业务空间 ID。使用 Anthropic 组织级开发者密钥时，还要填工作区 ID。翻译使用文字对话模型，语音识别使用同步短句模型。
-
-- **OpenAI 兼容**　填服务商提供的基址，保留版本和代理路径，例如 `https://example.com/v1`。瓦语会为翻译追加 `/chat/completions`，为语音识别追加 `/audio/transcriptions`。
-- **自定义接口**　填完整请求地址，再选匹配的协议。翻译可选 Chat Completions 或 Claude Messages。语音可选 Audio Transcriptions、TokenHub 同步识别或千问 ASR。需要获取模型时，填写同一站点的模型列表路径，例如 `/v1/models`。留空就手动填写模型名称。
-- **仅在本机运行**　免密的本机服务可填 `http://127.0.0.1:端口/v1`，把端口换成实际数字，勾选「仅连接本机，不发送密钥」。远程接口请使用 HTTPS。
-
-先核对请求地址，再填密钥。更改厂商、地址、协议、工作区或模型列表路径后，原密钥不会发给新接口。不要把密钥写进网址、模型名或提示词。
+</details>
 
 ## 开始翻译
 
-第一次打开时四项功能都已勾选。**先在主页关掉不用的功能**，否则可能会提示缺少麦克风或 VB-CABLE。
+回主页，按底部提示点「去填写」「去配置」「去选择」或「去应用」。只开文字时可直接用主屏左下角的[聊天选区](chat.md)。用语音时先选好[队友声道](voice.md)或[本人麦克风](dictation.md)。
 
-- **看英文聊天**　只保留「文字聊天」就可以先试。默认读主屏左下角，让完整的聊天记录露出来。位置不对时[手动框选](chat.md#手动框选)。
-- **听队友**　先[设置 VB-CABLE 和耳机](voice.md#接好队友声道)，确保瓦语暂停时也能听见队友。
-- **说中文发英文**　勾选「中译英」，在「翻译设置 → 语音」选好麦克风。只想用这个功能时，请关掉「本人语音」。[查看按键用法](dictation.md)
-- **给自己的英文加字幕**　勾选「本人语音」，[设置麦克风和开麦键](voice.md#本人语音)。
+在主页点翻译模型或语音模型一行，可直接打开对应配置。点「开始翻译」或按[启停快捷键](../README.md#默认快捷键)。检测时再按一次可取消。按钮变成「暂停翻译」表示已开始，若仍暂停，请按[检测提示](faq.md#为什么没有开始翻译)修复后重试。
 
-点右上角「开始翻译」或按启停快捷键。第一条译文出现前，字幕框会留空。切换窗口和关掉游戏都不会停止采集。要暂停，点「暂停翻译」或按启停快捷键。
-
-忘了按哪个键，可以到「翻译设置 → 快捷键」查看当前设置。[查看默认快捷键](../README.md#默认快捷键)
-
-请保管好密钥，别把它贴到群聊或问题反馈里。[查看上传范围和费用](privacy.md)
+**测试和使用云服务前，请查看[隐私与费用](privacy.md)。**

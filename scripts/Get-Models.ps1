@@ -1,25 +1,27 @@
+param([switch] $IncludeTts)
+
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $folder = New-Item -Path (Join-Path $root 'models') -ItemType Directory -Force
 $file = Join-Path $folder.FullName 'zh.onnx'
-$expected = '5825fc7ebf84ae7a412be049820b4d86d77620f204a041697b0494669b1742c5'
+$expected = '6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884'
 if (-not (Test-Path -LiteralPath $file) -or (Get-FileHash -LiteralPath $file).Hash -ne $expected) {
     $tmp = "$file.part"
-    Invoke-WebRequest -UseBasicParsing -Uri 'https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/ch_PP-OCRv5_rec_mobile.onnx' -OutFile $tmp
+    Invoke-WebRequest -UseBasicParsing -Uri 'https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/rec/PP-OCRv6_rec_small.onnx' -OutFile $tmp
     if ((Get-FileHash -LiteralPath $tmp).Hash -ne $expected) { throw 'Unexpected OCR model SHA-256.' }
     Move-Item -LiteralPath $tmp -Destination $file -Force
 }
 # The pinned model's last metadata field is a UTF-8, newline-delimited CTC alphabet.
 $bytes = [IO.File]::ReadAllBytes($file)
 $start = [Text.Encoding]::ASCII.GetString($bytes).LastIndexOf('character', [StringComparison]::Ordinal) + 13
-if ($start -ne 16557295 -or $bytes.Length -ne 16631306) { throw 'Unexpected ONNX metadata.' }
+if ($start -ne 21159437 -or $bytes.Length -ne 21234383) { throw 'Unexpected ONNX metadata.' }
 $dict = [Text.Encoding]::UTF8.GetString($bytes, $start, $bytes.Length - $start)
-if ($dict.Split([char]10).Count -ne 18383) { throw 'Unexpected vocabulary.' }
+if ($dict.Split([char]10).Count -ne 18708) { throw 'Unexpected vocabulary.' }
 [IO.File]::WriteAllText((Join-Path $folder.FullName 'zh.txt'), $dict, [Text.UTF8Encoding]::new($false))
-if ((Get-FileHash -LiteralPath (Join-Path $folder.FullName 'zh.txt')).Hash -ne '17665d27ed39f0deb82007859992d626d3105d0ee4578c120b7c72138dc04d05') {
+if ((Get-FileHash -LiteralPath (Join-Path $folder.FullName 'zh.txt')).Hash -ne 'f7aa897ca828a4c7c9e2739c30f9161a33306d532f020bcdb91dcfb664a5507e') {
     throw 'Unexpected embedded character table SHA-256.'
 }
-Write-Output 'PP-OCRv5 Chinese mobile model ready.'
+Write-Output 'PP-OCRv6 multilingual small model ready.'
 
 # Use only the 16 kHz-capable ONNX model from the pinned Silero wheel. No Python runtime required.
 $vad = Join-Path $folder.FullName 'silero_vad.onnx'
@@ -44,3 +46,96 @@ if (-not (Test-Path -LiteralPath $vad) -or (Get-FileHash -LiteralPath $vad).Hash
     }
 }
 Write-Output 'Silero VAD 6.3 ready.'
+
+if (!$IncludeTts) { return }
+
+# Mirrors and hashes match VoiceTtsCatalog.LocalFiles.
+$tts = Join-Path $folder.FullName 'tts/kitten-en-v1'
+$kitten = @(
+    'https://www.modelscope.cn/models/KittenML/kitten-tts-nano-0.8-fp32/resolve/master/',
+    'https://huggingface.co/KittenML/kitten-tts-nano-0.8-fp32/resolve/main/'
+)
+$commit = '0f8072f814306c5ee4fbf992ed853601b12c01f9'
+$cmu = @("https://cdn.jsdelivr.net/gh/cmusphinx/cmudict@$commit/", "https://raw.githubusercontent.com/cmusphinx/cmudict/$commit/")
+$ttsFiles = @(
+    @('kitten_tts_nano_v0_8.onnx', 56767095, '320564D2615F235DE972CA27A7F39551C94185CFA24CA85B07A29084135F1E5E'),
+    @('voices.npz', 3278902, '8AA7CEE235ABB0739CB51E6559685F65A4DACD95568833D05699B1633F519B3F'),
+    @('config.json', 688, 'B66006CCBECCD4DE5FC3C9272059C47F5725DF7215FD889785C03602652FAB64'),
+    @('cmudict.dict', 3618488, '81917843C7F44CE2B094AC63873C2C7A4CF802040792C455BA3CA406891C3D22')
+)
+function Assert-WayuTtsPath([string] $Path) {
+    if ([IO.FileInfo]::new($Path).LinkTarget -or [IO.DirectoryInfo]::new($Path).LinkTarget) {
+        throw 'Unexpected link in TTS model path.'
+    }
+}
+foreach ($dir in $folder.FullName, (Join-Path $folder.FullName 'tts'), $tts) {
+    Assert-WayuTtsPath $dir
+    [void][IO.Directory]::CreateDirectory($dir)
+}
+
+function Receive-WayuTtsFile([uri] $Uri, [string] $Destination, [long] $Length, [string] $Sha256) {
+    for ($hop = 0; $hop -le 3; $hop++) {
+        if ($Uri.Scheme -ne 'https' -or !$Uri.IsDefaultPort -or $Uri.UserInfo -or
+            $Uri.Host -notmatch '(^|\.)(modelscope\.cn|aliyuncs\.com|huggingface\.co|hf\.co|cloudfront\.net|amazonaws\.com|cdn\.jsdelivr\.net|raw\.githubusercontent\.com)$') {
+            throw 'Unexpected TTS model host.'
+        }
+        $response = $ttsClient.GetAsync($Uri, [Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+        try {
+            if ([int]$response.StatusCode -in 301, 302, 303, 307, 308) {
+                $Uri = [uri]::new($Uri, $response.Headers.Location)
+                continue
+            }
+            [void]$response.EnsureSuccessStatusCode()
+            $stream = $response.Content.ReadAsStream()
+            $out = [IO.File]::Open($Destination, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            try {
+                $buffer = [byte[]]::new(65536)
+                $count = 0L
+                while ($true) {
+                    $deadline = [Threading.CancellationTokenSource]::new(20000)
+                    try { $n = $stream.ReadAsync($buffer, 0, $buffer.Length, $deadline.Token).GetAwaiter().GetResult() }
+                    finally { $deadline.Dispose() }
+                    if (!$n) { break }
+                    $count += $n
+                    if ($count -gt $Length) { throw 'TTS model exceeds its declared size.' }
+                    $out.Write($buffer, 0, $n)
+                }
+            } finally { $out.Dispose() }
+            if ($count -ne $Length -or (Get-FileHash -LiteralPath $Destination).Hash -cne $Sha256) {
+                throw 'TTS model integrity check failed.'
+            }
+            return
+        } finally { $response.Dispose() }
+    }
+    throw 'Too many redirects.'
+}
+
+$handler = [Net.Http.HttpClientHandler]::new()
+$handler.AllowAutoRedirect = $false
+$handler.UseCookies = $false
+$handler.UseDefaultCredentials = $false
+$ttsClient = [Net.Http.HttpClient]::new($handler)
+$ttsClient.DefaultRequestHeaders.UserAgent.ParseAdd('Wayu/1.0')
+$ttsClient.Timeout = [TimeSpan]::FromSeconds(20)
+try {
+    foreach ($spec in $ttsFiles) {
+        $leaf, $size, $hash = $spec
+        $ttsSources = if ($leaf -eq 'cmudict.dict') { $cmu } else { $kitten }
+        $path = Join-Path $tts $leaf
+        Assert-WayuTtsPath $path
+        if ([IO.File]::Exists($path) -and [IO.FileInfo]::new($path).Length -eq $size -and
+            (Get-FileHash -LiteralPath $path).Hash -ceq $hash) { continue }
+        $temp = "$path.$([Guid]::NewGuid().ToString('N')).part"
+        foreach ($mirror in $ttsSources) {
+            try {
+                Receive-WayuTtsFile "$mirror$leaf" $temp $size $hash
+                Assert-WayuTtsPath $path
+                [IO.File]::Move($temp, $path, $true)
+                break
+            } catch {
+                if ($mirror -eq $ttsSources[-1]) { throw "Unable to fetch and verify $leaf." }
+            } finally { [IO.File]::Delete($temp) }
+        }
+    }
+} finally { $ttsClient.Dispose() }
+Write-Output 'KittenTTS Nano and CMUdict ready.'

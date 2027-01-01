@@ -1,163 +1,581 @@
 using System.Diagnostics;
+using Choice = Wayu.TranslationJobs.Choice;
+using Entry = Wayu.TranslationMemory.Entry;
 
 namespace Wayu;
 
 public record Metrics(int Calls, int AudioMs, int Dropped, long LastAsrMs, long LastMtMs, long LastQueueMs);
 
-public sealed class Translator(ModelServices services, Action<Message> display, Action<string> error, CancellationToken session)
+public sealed partial class Translator
 {
-    internal LogScope Log { get; set; }
-    internal string? EnglishPrompt { get; init; }
-    readonly SemaphoreSlim parallel = new(4);
-    readonly Dictionary<string, string> cache = new(StringComparer.OrdinalIgnoreCase);
-    readonly Dictionary<string, string> englishCache = new(StringComparer.Ordinal);
+    readonly ModelServices services;
+    readonly Action<Message> display;
+    readonly Action<string> error;
+    readonly CancellationToken session;
+
+    public Translator(ModelServices services, Action<Message> display, Action<string> error, CancellationToken session)
+    {
+        this.services = services;
+        this.display = display;
+        this.error = error;
+        this.session = session;
+        jobs = new(Memory.Incoming, session, traffic, FetchIncomingAsync);
+    }
+
+    internal Action<string>? TransientWarning { get; set; }
+    internal Action<Message>? ShowPending { get; set; }
+    internal SessionDiagnostics? Diagnostics { get; private set; }
+    internal LogScope Log
+    {
+        get;
+        set
+        {
+            field = value;
+            Diagnostics = value.Writer == null ? null : new();
+        }
+    }
+    TranslationPlan? plan;
+    internal TranslationPlan Plan { get => LazyInitializer.EnsureInitialized(ref plan, () => new TranslationPlan()); init => plan = value; }
+    // Both lists are fixed for the session. Build only the ones the client sends.
+    SpeechHints? teamHints, dictationHints;
+    SpeechHints? HintsFor(ModelClient speech, bool dictate)
+    {
+        if (!speech.UsesSpeechHints) return null;
+        ref var hints = ref (dictate ? ref dictationHints : ref teamHints);
+        return LazyInitializer.EnsureInitialized(ref hints, () => Plan.Speech(dictate));
+    }
+
+    const int TeamAsrWaitMs = 2000;
+    int replyDropped;
     long id, asrMs, mtMs, queueMs;
     int asrCalls, mtCalls, audioMs, failed, overflow, pending, ignored, canceled, ready;
-    public Metrics Stats => new(asrCalls + mtCalls, audioMs, failed + overflow, asrMs, mtMs, queueMs);
-    internal string Summary => $"asr={asrCalls} mt={mtCalls} ready={ready} ignored={ignored} failed={failed} overflow={overflow} canceled={canceled} pending={Volatile.Read(ref pending)}";
-    public Task ChatAsync(ChatLine line, long at, int scan = 0) => !line.Eligible ? Task.CompletedTask :
-        RunAsync(Source.Chat, line.Speaker, line.Body, null, at, scan);
-    public Task VoiceAsync(Clip clip, bool own = false) =>
-        RunAsync(Source.Voice, own ? "我" : "队友", "", clip, clip.Start, own: own);
-    internal Task DictateAsync(Clip clip, DictationRequest request) =>
-        RunAsync(Source.Dictation, "我", "", clip, clip.Start, own: true, dictation: request);
+    int Pending => Volatile.Read(ref pending);
+    internal int CloudRequests;
+    public Metrics Stats => new(asrCalls + mtCalls + Volatile.Read(ref CloudRequests), audioMs, failed + overflow, asrMs, mtMs, queueMs);
+    int localHits;
+    internal string Summary => $"asr={asrCalls} mt={mtCalls} ready={ready} ignored={ignored} failed={failed} overflow={overflow} canceled={canceled} pending={Pending} {IncomingSummary} local={Volatile.Read(ref localHits)}";
 
-    async Task RunAsync(Source source, string speaker, string body, Clip? clip, long at, int scan = 0, bool own = false,
-        DictationRequest? dictation = null)
+    // Measure cancellation to actual slot release, including transports that
+    // finish late. No registration for cache hits or followers of another call.
+    sealed class CancellationWatch : IDisposable
     {
-        if (session.IsCancellationRequested || dictation is { Current: false }) return;
-        var ct = dictation?.Token ?? session;
-        long serial = Interlocked.Increment(ref id);
-        string trace = $"msg={serial} source={source}";
-        trace += source == Source.Chat ? $" scan={scan}" : $" input={(own ? "microphone" : "cable")}";
-        int depth = Interlocked.Increment(ref pending);
-        if (depth > 16)
+        readonly SessionDiagnostics.Timing timing;
+        readonly CancellationTokenRegistration registration;
+        long canceledAt;
+
+        internal CancellationWatch(SessionDiagnostics.Timing timing, CancellationToken token)
         {
-            Log.Warn("message.dropped", $"{trace} reason=queue_full pending={depth - 1}");
-            Interlocked.Decrement(ref pending);
-            Interlocked.Increment(ref overflow);
-            error("请求积压，已跳过一条消息");
+            this.timing = timing;
+            registration = token.UnsafeRegister(static state =>
+                Volatile.Write(ref ((CancellationWatch)state!).canceledAt, Stopwatch.GetTimestamp()), this);
+        }
+
+        public void Dispose()
+        {
+            bool canceled = registration.Token.IsCancellationRequested;
+            registration.Dispose();
+            if (!canceled) return;
+            long at = Volatile.Read(ref canceledAt);
+            timing.Add(at == 0 ? 0 : (long)Stopwatch.GetElapsedTime(at).TotalMilliseconds);
+        }
+    }
+
+    CancellationWatch? TrackCancellation(Source source, CancellationToken token) =>
+        Diagnostics != null && token.CanBeCanceled ? new(Diagnostics[source].CancelExit, token) : null;
+
+    public Task ChatAsync(ChatLine line, long at, int scan = 0) => !line.Eligible ? Task.CompletedTask :
+        RunAsync(Source.Chat, line.Speaker, line.Body, null, at, scan, channel: line.Channel, teamColor: line.ColorTeam,
+            author: line.Author, displayBody: line.DisplayBody);
+
+    internal Task CorrectChatAsync(ChatAuthor author, ChatLine line, int scan, Action<ChatAuthor>? refresh)
+    {
+        if (!line.Eligible || session.IsCancellationRequested) return Task.CompletedTask;
+        CancellationTokenSource? wake = null;
+        lock (author)
+        {
+            if (author.Improved != null || author.Id == 0) return Task.CompletedTask;
+            author.Improved = line;
+            if (!author.Started)
+            {
+                wake = author.QueueWait;
+                if (wake == null) return Task.CompletedTask;
+                author.QueueWait = null;
+            }
+        }
+        // Interrupt only this occurrence's queue wait. The corrected body may
+        // already be cached, even when all model permits are occupied.
+        if (wake != null)
+        {
+            using (wake) wake.Cancel();
+            return Task.CompletedTask;
+        }
+        return RunAsync(Source.Chat, line.Speaker, line.Body, null, author.At, scan,
+            channel: line.Channel, teamColor: line.ColorTeam, author: author, displayBody: line.DisplayBody,
+            correction: true, refresh: refresh);
+    }
+
+    public Task VoiceAsync(Clip clip) =>
+        RunAsync(Source.Voice, "队友", "", clip, clip.Start);
+    internal Task DictateAsync(Clip clip, DictationRequest request, Action<long, string, bool>? outputReady = null) =>
+        RunAsync(Source.Dictation, "我", "", clip, clip.Start, dictation: request, outputReady: outputReady);
+
+    internal void CancelSegment(Clip clip, DictationRequest? request)
+    {
+        var source = request == null ? Source.Voice : Source.Dictation;
+        if (Diagnostics is { } stats)
+        {
+            Interlocked.Increment(ref stats[source].Messages);
+            Interlocked.Increment(ref stats[source].Canceled);
+            Interlocked.Increment(ref stats[source].BeforeQueue);
+        }
+        Log.Info("segment.canceled", $"source={source} input={(request == null ? "sar_rx" : "microphone")}{clip.TraceIds}" +
+            $" stage=queue reason={request?.CancelReason ?? (session.IsCancellationRequested ? "pause" : "canceled")}");
+    }
+
+    async Task RunAsync(Source source, string speaker, string body, Clip? clip, long at, int scan = 0,
+        DictationRequest? dictation = null, string? channel = null, bool teamColor = false, ChatAuthor? author = null,
+        string? displayBody = null, bool correction = false, Action<ChatAuthor>? refresh = null,
+        Action<long, string, bool>? outputReady = null)
+    {
+        using var work = Diagnostics?.Track();
+        if (session.IsCancellationRequested || dictation is { Current: false })
+        {
+            if (clip != null) CancelSegment(clip, dictation);
+            else Log.Info("message.canceled", $"source=Chat scan={scan} stage=queue reason=pause");
             return;
         }
-        bool held = false;
-        var queued = Stopwatch.StartNew();
+        var ct = dictation?.Token ?? session;
+        long serial = correction ? author!.Id : Interlocked.Increment(ref id);
+        if (author != null && !correction)
+        {
+            (author.Id, author.At) = (serial, at);
+            Log.ChatAccepted(serial, scan, author);
+        }
+        string capture = source == Source.Chat ? $" scan={scan}" :
+            $" input={(dictation != null ? "microphone" : "sar_rx")}{clip?.TraceIds}";
+        string trace = $"msg={serial} source={source}{capture}";
+        if (correction) trace += " revision=1";
+        var stats = Diagnostics?[source];
+        long prepareMs = Math.Max(0, Environment.TickCount64 - (clip?.LastSound ?? at));
+        if (stats != null)
+        {
+            if (correction) Interlocked.Increment(ref stats.Revisions);
+            else
+            {
+                Interlocked.Increment(ref stats.Messages);
+                stats.Preparation.Add(prepareMs);
+            }
+        }
+        Interlocked.Increment(ref pending);
+        bool held = false, admitted = true, speechJob = false, pendingShown = false;
+        CancellationWatch? exit = null;
+        long? soundEnd = clip?.LastSound;
+        Message? pendingMessage = null;
+        void ReleaseSlot()
+        {
+            if (!held) return;
+            held = false;
+            jobs.Scheduler.Release(jobs.Usage);
+            exit?.Dispose();
+        }
+        long queued = Stopwatch.GetTimestamp();
+        long Elapsed() => (long)Stopwatch.GetElapsedTime(queued).TotalMilliseconds;
+        long wait = 0, requestId = 0;
+        int requestSession = Log.Session;
         string stage = "queue";
+        string RequestField() => requestId == 0 ? "" : $" request={requestId}" +
+            (requestSession == Log.Session ? "" : $" requestSession={requestSession}");
+        void Overflow(string? limit = null, bool timedOut = false)
+        {
+            admitted = false;
+            string Full() => $"{trace} reason=queue_full pending={Pending - 1} limit={limit}" +
+                $" freeSlots={ModelScheduler.MaxParallel - jobs.Scheduler.Active}";
+            if (correction)
+            {
+                if (stats != null) Interlocked.Increment(ref stats.Deferred);
+                Log.Info("correction.deferred", Full());
+                return;
+            }
+            if (timedOut)
+            {
+                Log.Warn("message.dropped", $"{trace} stage=queue reason=timeout queueMs={wait}");
+                Interlocked.Exchange(ref queueMs, wait);
+                stats?.Queue.Add(wait);
+            }
+            else Log.Warn("message.dropped", Full());
+            Interlocked.Increment(ref overflow);
+            if (stats != null) Interlocked.Increment(ref stats.Overflow);
+            error(timedOut ? "队友语音排队超时，已跳过一条" : "请求积压，已跳过一条消息");
+        }
         try
         {
+            // Completed chat hits and original-only messages never wait for a model
+            // and can finish inline even when all outstanding work is occupied.
+            if (source == Source.Voice && !(speechJob = jobs.TryReserveSpeech()))
+            {
+                Overflow("jobs");
+                return;
+            }
             if (Log.Detailed)
-                Log.Debug("message.queued", $"{trace} pending={depth} ageMs={Environment.TickCount64 - (clip?.LastSound ?? at)}");
-            await parallel.WaitAsync(ct);
-            held = true;
-            dictation?.CheckCurrent();
-            long wait = queued.ElapsedMilliseconds;
-            Interlocked.Exchange(ref queueMs, wait);
+                Log.Debug("message.queued", $"{trace} pending={Pending} ageMs={prepareMs}");
             if (clip != null)
             {
+                // Expire only queue time before team ASR. Capture timestamps
+                // include endpoint detection and may use a different time base.
+                try
+                {
+                    held = await jobs.Scheduler.WaitAsync(source, ct,
+                        dictation == null ? TeamAsrWaitMs : Timeout.Infinite, jobs.Usage);
+                }
+                finally
+                {
+                    wait = Elapsed();
+                    stats?.AsrQueue.Add(wait);
+                }
+                ct.ThrowIfCancellationRequested();
+                if (dictation != null && !held)
+                {
+                    Interlocked.Increment(ref replyDropped);
+                    Overflow("replies");
+                    return;
+                }
+                if (dictation == null && (!held || wait >= TeamAsrWaitMs)) { Overflow(timedOut: true); return; }
+                exit = TrackCancellation(source, ct);
                 stage = "asr";
-                Log.Info("asr.start", $"{trace} audioMs={clip.DurationMs} queueMs={wait}");
+                var asrRequest = NextRequest(trace);
+                requestId = asrRequest.Id;
+                Log.Info("asr.start", $"{asrRequest.Fields} audioMs={clip.DurationMs} queueMs={wait} prepareMs={prepareMs}");
                 var timer = Stopwatch.StartNew();
                 Interlocked.Increment(ref asrCalls);
+                if (stats != null) Interlocked.Increment(ref stats.Asr);
                 Interlocked.Add(ref audioMs, clip.DurationMs);
-                body = await (services.Speech ?? throw new HubException("请先配置语音识别。")).RecognizeAsync(clip.Wav, ct);
-                Interlocked.Exchange(ref asrMs, timer.ElapsedMilliseconds);
-                Log.Info("asr.ok", $"{trace} ms={timer.ElapsedMilliseconds}");
+                var speech = services.Speech ?? throw new HubException("请先配置语音识别。");
+                var hints = HintsFor(speech, dictation != null);
+                Log.Info("asr.hints", $"{asrRequest.Fields} model={speech.DiagnosticModel} words={hints?.Vocabulary?.Count ?? 0} contextChars={hints?.Context?.Length ?? 0} vocabulary={speech.UsesWeightedHotwords}");
+                body = await speech.RecognizeAsync(clip.Wav, ct, hints, asrRequest);
+                // Keep a press's slot through its own outgoing translation.
+                // Team translations can join an incoming job and must release first.
+                clip = null; // Do not keep audio while waiting for another speaker's translation.
+                if (dictation == null) ReleaseSlot();
+                ct.ThrowIfCancellationRequested();
+                long elapsed = timer.ElapsedMilliseconds;
+                Interlocked.Exchange(ref asrMs, elapsed);
+                stats?.AsrTime.Add(elapsed);
+                Log.Info("asr.ok", $"{asrRequest.Fields} ms={elapsed} sourceChars={body.Length}",
+                    body.Length <= 400 ? LogEntry.FormatContent(original: body) : "");
                 dictation?.CheckCurrent();
+                requestId = 0;
             }
             stage = "language";
             if (body.Length is 0 or > 400)
             {
                 Interlocked.Increment(ref ignored);
-                Log.Info("message.ignored", $"{trace} reason={(body.Length == 0 ? "empty" : "too_long")}");
+                if (stats != null) Interlocked.Increment(ref stats.Ignored);
+                Log.Info("message.ignored", $"{trace} reason={(body.Length == 0 ? "empty" : "too_long")} sourceChars={body.Length}");
                 if (dictation != null) error("未识别到有效短句，未复制。");
                 return;
             }
-            var action = Language.Classify(body, source, out var reason);
-            if (action == ActionKind.Ignore)
+            // Commit a local hit only after checking for a better reading, just like a queued result.
+            Choice choice = default;
+            string? local = null, localOutput = null;
+            LocalKind localKind = LocalKind.None;
+            ActionKind action;
+            string reason;
+            int foreign, total;
+            long languageStart, languageMs;
+            var reading = correction ? null : author;
+            long asrWait = wait;
+            bool spoken = dictation is { VoiceOutput: true } && !dictation.VoiceOutputToken.IsCancellationRequested;
+            while (true)
+            {
+                stage = "language";
+                choice = default;
+                local = localOutput = null;
+                localKind = LocalKind.None;
+                languageStart = Stopwatch.GetTimestamp();
+                action = Language.ClassifyIncoming(body, source, Plan, out reason, out foreign, out total);
+                languageMs = (long)Stopwatch.GetElapsedTime(languageStart).TotalMilliseconds;
+                ChatLine? better;
+                bool canTranslate = action == ActionKind.Translate && services.Translation.Configured;
+                if (canTranslate && Plan.TryTranslateLocal(body, source, displayBody, out var hitText, out var hitFormatted, out var hitKind, spoken) &&
+                    services.Translation.IsLocalOutputAllowed(hitText, hitFormatted, Plan.Instruction(source)))
+                {
+                    local = hitText;
+                    localOutput = hitFormatted;
+                    localKind = hitKind;
+                    better = TranslationJobs.StartReading(reading);
+                }
+                else if (canTranslate && dictation == null)
+                {
+                    stage = "queue";
+                    var workItem = PrepareIncoming(body, source, ct);
+                    ct.ThrowIfCancellationRequested();
+                    bool transferSpeech = speechJob;
+                    speechJob = false;
+                    choice = await jobs.SelectAsync(workItem, trace, wait, correction, reading, transferSpeech, Log);
+                    wait = choice.Wait;
+                    better = choice.Replacement;
+                }
+                else better = TranslationJobs.StartReading(reading);
+                if (better == null) break;
+                reading = null;
+                (body, displayBody) = (better.Body, better.DisplayBody);
+                if (stats != null) Interlocked.Increment(ref stats.Corrected);
+                Log.Info("correction.applied", $"{trace} stage=queue queueMs={wait}");
+            }
+            if (speechJob)
+            {
+                jobs.ReleaseSpeech();
+                speechJob = false;
+            }
+            stats?.Language.Add(languageMs);
+            if (Log.Writer != null) Log.Info("language.decision", $"{trace} decision={action} reason={reason} foreign={foreign} total={total} ms={languageMs}");
+            bool filtered = action == ActionKind.ShowOriginal && total > 0 && Plan.FilterOriginal(source);
+            if (filtered || action == ActionKind.Ignore)
             {
                 Interlocked.Increment(ref ignored);
-                Log.Info("message.ignored", $"{trace} reason={reason}");
-                if (dictation != null) error("未识别到中文，未复制。");
+                if (stats != null) Interlocked.Increment(ref stats.Ignored);
+                if (filtered) Log.Info("message.ignored", $"{trace} reason=filtered");
+                else Log.Info("message.ignored", $"{trace} reason={reason}", LogEntry.FormatContent(original: body));
+                if (dictation != null) error("未识别到有效短句，未复制。");
                 return;
             }
-            string? translation;
+            string translation;
             string route;
-            if (dictation == null && Lexicon.Phrases.TryGetValue(Lexicon.Key(body), out translation))
+            void PublishPending()
             {
-                route = "lexicon";
-            }
-            else if (dictation == null && Lexicon.TryParseHeroDamage(body, out var damage))
-            {
-                route = "lexicon";
-                translation = damage;
-            }
-            else if (dictation != null && EnglishPrompt == null && Lexicon.TryDirectEnglish(body, out var directEnglish))
-            {
-                route = "lexicon";
-                translation = directEnglish;
-            }
-            else if (source == Source.Voice && VoiceCallouts.Restore(body) is { } clauses)
-            {
-                route = "callout";
-                if (!clauses[0].Tentative)
+                if (ShowPending == null || source == Source.Chat) return;
+                string presented = displayBody ?? body;
+                var srcLang = CaptionText.OriginalLanguage(presented, source, Plan.JapaneseFor(source));
+                var dstLang = dictation == null ? CaptionLanguage.Chinese :
+                    Plan.OutgoingJapanese ? CaptionLanguage.Japanese : CaptionLanguage.Neutral;
+                string formatted = CaptionText.Format(presented, srcLang);
+                pendingMessage = new Message(serial, at, source, speaker, formatted, "", soundEnd)
                 {
-                    string english = string.Join(", ", clauses.Select(c => c.English));
-                    body = char.ToUpperInvariant(english[0]) + english[1..];
+                    ReadyAt = Environment.TickCount64,
+                    CaptureTrace = capture,
+                    Author = author,
+                    Channel = channel,
+                    TeamColor = teamColor,
+                    JapaneseOutput = Plan.OutgoingJapanese && dictation != null,
+                    PendingTranslation = true,
+                    OriginalLanguage = srcLang,
+                    TranslationLanguage = dstLang
+                };
+                pendingShown = true;
+                ShowPending(pendingMessage);
+            }
+            if (action == ActionKind.ShowOriginal)
+            {
+                ReleaseSlot();
+                translation = body;
+                route = "original";
+            }
+            else if (!services.Translation.Configured)
+            {
+                stage = "missing_key";
+                throw new HubException("请在「模型配置」中设置翻译服务。", reason: "missing_key");
+            }
+            else if (local != null)
+            {
+                ct.ThrowIfCancellationRequested();
+                dictation?.CheckCurrent();
+                ReleaseSlot();
+                Interlocked.Increment(ref localHits);
+                if (stats != null)
+                {
+                    Interlocked.Increment(ref stats.Local);
+                    if (localKind == LocalKind.Callout) Interlocked.Increment(ref stats.Callouts);
+                    stats.TranslationQueue.Add(wait - asrWait);
                 }
-                translation = string.Join("，", clauses.Select(Lexicon.Translate));
+                if (Log.Detailed) Log.Debug("translation.local", $"{trace} kind={(localKind == LocalKind.Callout ? "callout" : "phrase")} queueMs={wait}");
+                translation = local;
+                route = "local";
+            }
+            else if (dictation == null)
+            {
+                if (choice.Limit != null) { Overflow(choice.Limit); return; }
+                stage = "translation";
+                if (choice.Hit != null || choice.Job != null) stats?.TranslationQueue.Add(wait - asrWait);
+                requestId = choice.Request;
+                requestSession = choice.Hit?.Session ?? Log.Session;
+                if (choice.Hit == null) PublishPending();
+                var text = await ResolveIncomingAsync(choice, source, trace);
+                if (text == null)
+                {
+                    if (stats != null) Interlocked.Increment(ref stats.Deferred);
+                    return;
+                }
+                translation = text;
+                route = choice.Route;
             }
             else
             {
-                route = "cache";
-                var translations = dictation != null ? englishCache : cache;
-                lock (translations) translations.TryGetValue(body, out translation);
-                if (translation == null)
+                dictation.CheckCurrent();
+                stats?.TranslationQueue.Add(0); // ASR and the outgoing translation use a single grant.
+                Entry? hit;
+                lock (Memory.Outgoing) hit = Memory.Outgoing.Get(new TranslationKey(body, spoken ? "tts" : ""));
+                if (hit != null)
                 {
-                    stage = "missing_key";
-                    if (!services.Translation.Configured) throw new HubException("请在「模型配置」中设置翻译服务。");
-                    stage = "translation";
-                    route = "cloud";
-                    Log.Info("translation.start", $"{trace} queueMs={wait}");
-                    var timer = Stopwatch.StartNew();
-                    Interlocked.Increment(ref mtCalls);
-                    translation = await services.Translation.TranslateAsync(body, ct, toEnglish: dictation != null, englishPrompt: EnglishPrompt);
-                    Interlocked.Exchange(ref mtMs, timer.ElapsedMilliseconds);
-                    Log.Info("translation.ok", $"{trace} ms={timer.ElapsedMilliseconds}");
-                    dictation?.CheckCurrent();
-                    lock (translations) { if (translations.Count >= 200) translations.Clear(); translations[body] = translation; }
+                    (requestId, requestSession) = (hit.Request, hit.Session);
+                    translation = Cached(hit, source, trace, wait);
+                    route = "cache";
                 }
+                else
+                {
+                    stage = "translation";
+                    PublishPending();
+                    ModelRequest NewRequest()
+                    {
+                        var request = NextRequest(trace);
+                        requestId = request.Id;
+                        return request;
+                    }
+                    translation = await TranslateReplyAsync(body, wait, dictation, NewRequest, spoken);
+                    route = "cloud";
+                }
+                ReleaseSlot();
             }
             session.ThrowIfCancellationRequested();
+            string presentedSource = displayBody ?? body;
+            var originalLanguage = CaptionText.OriginalLanguage(presentedSource, source, Plan.JapaneseFor(source));
+            var outputLanguage = action == ActionKind.ShowOriginal ? originalLanguage : dictation == null ?
+                CaptionLanguage.Chinese : Plan.OutgoingJapanese ? CaptionLanguage.Japanese : CaptionLanguage.Neutral;
+            string original = CaptionText.Format(presentedSource, originalLanguage);
+            string output = action == ActionKind.ShowOriginal ? original : localOutput ?? CaptionText.Format(translation, outputLanguage);
+            if (Log.Detailed)
+                Log.Debug("message.format", $"{trace} sourceChars={body.Length} outputChars={output.Length} cleaned={original != body || output != translation}");
             CopyResult? copy = null;
             if (dictation != null)
             {
                 stage = "clipboard";
-                copy = await dictation.CopyAsync(translation);
+                long copying = Environment.TickCount64;
+                copy = action == ActionKind.ShowOriginal && TranslationPlan.ContainsCommand(body.Normalize(System.Text.NormalizationForm.FormKC))
+                    ? CopyResult.Command : await dictation.CopyAsync(output);
                 dictation.CheckCurrent();
-                // Time the outgoing entry at delivery, so it is the latest bilingual row even
-                // when incoming messages arrived while we were dictating.
+                // Timestamp the temporary reply when the clipboard result is ready.
                 at = Environment.TickCount64;
-                if (copy == CopyResult.Copied) Log.Info("clipboard.copied", trace);
-                else Log.Warn("clipboard.skipped", $"{trace} copy={copy}");
+                stats?.Clipboard.Add(at - copying);
+                string copyTrace = $"{trace} attempts={dictation.CopyAttempts} ms={at - copying}";
+                if (copy == CopyResult.Copied)
+                {
+                    if (stats != null) Interlocked.Increment(ref stats.Copied);
+                    Log.Info("clipboard.copied", copyTrace);
+                }
+                else Log.Warn("clipboard.skipped", $"{copyTrace} copy={copy}");
             }
             stage = "dispatch";
+            var message = new Message(serial, at, source, speaker, original, output, soundEnd)
+            {
+                ReadyAt = Environment.TickCount64,
+                CaptureTrace = capture,
+                Author = author,
+                Channel = channel,
+                TeamColor = teamColor,
+                Copy = copy,
+                JapaneseOutput = Plan.OutgoingJapanese && dictation != null && action == ActionKind.Translate,
+                OriginalOnly = action == ActionKind.ShowOriginal,
+                OriginalLanguage = originalLanguage,
+                ExpectsVoiceOutput = dictation is { VoiceOutput: true } &&
+                    !dictation.VoiceOutputToken.IsCancellationRequested && copy != CopyResult.Command &&
+                    TtsTextNormalizer.Normalize(output, Plan.OutgoingJapanese).Length > 0,
+                TranslationLanguage = outputLanguage
+            };
+            bool repaint = false;
+            if (author != null)
+            {
+                bool superseded;
+                lock (author)
+                {
+                    superseded = author.Revision != null;
+                    if (!superseded)
+                    {
+                        if (correction) author.Revision = message;
+                        repaint = author.Delivered;
+                        author.Delivered = true;
+                    }
+                }
+                if (superseded)
+                {
+                    Log.Info("translation.superseded", $"{trace} stage={stage} route={route} totalMs={Elapsed()}{RequestField()}");
+                    return;
+                }
+            }
+            if (repaint)
+            {
+                if (stats != null) Interlocked.Increment(ref stats.Corrected);
+                Log.Info("caption.corrected", $"{trace} route={route} queueMs={wait} totalMs={Elapsed()} ageMs={Environment.TickCount64 - at}{RequestField()}",
+                    Log.Detailed ? LogEntry.FormatContent(original, message.OriginalOnly ? null : output) : "");
+                refresh?.Invoke(author!);
+                return;
+            }
             Interlocked.Increment(ref ready);
-            Log.Info("message.ready", $"{trace} route={route} queueMs={wait} totalMs={queued.ElapsedMilliseconds}");
-            display(new(serial, at, source, speaker, body, translation, clip?.LastSound) { Copy = copy });
+            if (stats != null)
+            {
+                Interlocked.Increment(ref stats.Ready);
+                if (correction) Interlocked.Increment(ref stats.Corrected);
+            }
+            if (Log.Writer != null)
+            {
+                string readyContent = action == ActionKind.ShowOriginal
+                    ? LogEntry.FormatContent(original: body)
+                    : LogEntry.FormatContent(original: body, translation: translation);
+                Log.Info("message.ready", $"{trace} route={route} queueMs={wait} totalMs={Elapsed()} prepareMs={prepareMs}{RequestField()}", readyContent);
+            }
+            display(message);
+            outputReady?.Invoke(message.Id, output, copy == CopyResult.Command);
         }
         catch (OperationCanceledException) when (session.IsCancellationRequested || dictation is { Current: false })
         {
             Interlocked.Increment(ref canceled);
-            Log.Info("message.canceled", $"{trace} stage={stage} totalMs={queued.ElapsedMilliseconds}");
+            if (stats != null) Interlocked.Increment(ref stats.Canceled);
+            string reason = dictation?.CancelReason ?? "pause";
+            Log.Info("message.canceled", $"{trace} stage={stage} totalMs={Elapsed()} reason={reason}{RequestField()}");
         }
         catch (Exception ex)
         {
-            Log.Error("message.failed", ex, $"{trace} stage={stage} totalMs={queued.ElapsedMilliseconds}");
+            if (stats != null)
+            {
+                if (stage == "asr") Interlocked.Increment(ref stats.AsrFailed);
+                if (stage == "translation") Interlocked.Increment(ref stats.MtFailed);
+                Interlocked.Increment(ref stats.Failed);
+            }
+            if (correction || author?.Revision != null)
+            {
+                Log.Error(correction ? "correction.failed" : "translation.superseded", ex,
+                    $"{trace} stage={stage} totalMs={Elapsed()}{RequestField()}");
+                return;
+            }
+            Log.Error("message.failed", ex, $"{trace} stage={stage} totalMs={Elapsed()}{RequestField()}");
             Interlocked.Increment(ref failed);
-            if (!session.IsCancellationRequested && dictation is not { Current: false }) error(ModelClient.Explain(ex));
+            if (source == Source.Voice && pendingShown && pendingMessage != null && !session.IsCancellationRequested)
+            {
+                ShowPending?.Invoke(pendingMessage with
+                {
+                    Translation = pendingMessage.Original,
+                    OriginalOnly = true,
+                    PendingTranslation = false,
+                    TranslationLanguage = pendingMessage.OriginalLanguage
+                });
+            }
+            if (!session.IsCancellationRequested && dictation is not { Current: false })
+            {
+                bool transient = ex is OperationCanceledException or
+                    HubException { Status: 400, Reason: "data_inspection" or "invalid_audio" or "http_error" } or
+                    HubException { Status: >= 500 and < 600 };
+                var report = transient ? TransientWarning ?? error : error;
+                report(ModelClient.Explain(ex));
+            }
         }
         finally
         {
-            if (held) parallel.Release();
+            ReleaseSlot();
+            if (speechJob) jobs.ReleaseSpeech();
+            if (admitted && stage != "queue")
+            {
+                Interlocked.Exchange(ref queueMs, wait);
+                stats?.Queue.Add(wait);
+            }
             Interlocked.Decrement(ref pending);
         }
     }

@@ -53,7 +53,11 @@ public partial class VoiceTests
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var http = new HttpClient(new Fake(async (_, root, ct) =>
         {
-            if (!root.TryGetProperty("data_len", out var size)) return Translated("Private reply.");
+            if (!root.TryGetProperty("data_len", out var size))
+            {
+                var prompt = root.GetProperty("messages")[0].GetProperty("content").GetString();
+                return Translated(prompt == PhraseFixtures.CloudOnlyPlan().Compose("go B", Source.Chat).Prompt ? "模拟译文" : "Private reply.");
+            }
             await release.Task.WaitAsync(ct);
             return Transcript(size.GetInt32() == reply.Wav.Length ? "等我一下" : "go B");
         }));
@@ -64,37 +68,45 @@ public partial class VoiceTests
             using (var writer = new LogWriter(folder.FullName) { Detailed = detailed })
             {
                 var messages = new ConcurrentQueue<Message>();
-                var options = new Options { TextEnabled = true, TeamVoiceEnabled = true, SelfVoiceEnabled = true, DictationEnabled = true, PushToTalk = 'V' };
-                var live = new LiveSession(options, new("private-key", client: http), messages.Enqueue, _ => { }, Assert.Fail, default)
+                var chatReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var options = new Options { TextEnabled = true, TeamVoiceEnabled = true, DictationEnabled = true };
+                var live = new LiveSession(options, new("private-key", client: http), message =>
+                    {
+                        messages.Enqueue(message);
+                        if (message.Source == Source.Chat) chatReady.TrySetResult();
+                    }, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack)
                     { Log = writer.NewSession() };
                 // Audio requests can still be in flight after each key has been released.
                 var team = live.Translator.VoiceAsync(voice);
-                var self = live.Translator.VoiceAsync(voice, own: true);
                 var outgoing = live.Translator.DictateAsync(reply, presses.Begin());
                 live.AcceptScan(new(), 1, [new("Team", "PrivatePlayer", "go B")], Environment.TickCount64);
+                await chatReady.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.Equal(Source.Chat, Assert.Single(messages).Source);
                 if (clipboardChanged) clipboard.Sequence++;
                 release.SetResult();
-                await Task.WhenAll(team, self, outgoing);
+                await Task.WhenAll(team, outgoing);
                 foreach (var message in messages) live.CaptionRendered(message, 0, true);
                 writer.Mark();
                 entries = writer.Recent();
             }
             var disk = File.ReadAllLines(Path.Combine(folder.FullName, "wayu.log"));
             Assert.Equal(entries.Select(e => e.ToString()), disk);
-            Assert.DoesNotContain(disk, line => line.Contains("private", StringComparison.OrdinalIgnoreCase) ||
-                line.Contains("等我") || line.Contains("go B") || line.Contains("去 B 点") || line.Contains("event=log.invalid"));
-            Assert.Equal(clipboardChanged ? 0 : 1, clipboard.Writes.Count);
+            Assert.DoesNotContain(disk, line => line.Contains("private-key", StringComparison.OrdinalIgnoreCase) ||
+                line.Contains("PrivatePlayer", StringComparison.OrdinalIgnoreCase) || line.Contains("event=log.invalid"));
+            Assert.Contains(disk, line => line.Contains("original=\"等我一下\"") && line.Contains("translation=\"Private reply.\""));
+            Assert.Contains(disk, line => line.Contains("original=\"go B\"") && line.Contains("translation=\"模拟译文\""));
+            if (clipboardChanged) Assert.Empty(clipboard.Writes);
+            else Assert.Equal("Private reply", Assert.Single(clipboard.Writes));
             var session = entries.Where(e => e.Session == 1).ToArray();
             Assert.Equal("log.marker", session[^1].Code);
             Assert.Single(session, e => e.Code == "ocr.scan" && e.Matches("new=1"));
             var ready = session.Where(e => e.Code == "message.ready").ToArray();
-            Assert.Equal(4, ready.Length);
+            Assert.Equal(3, ready.Length);
             Assert.Single(ready, e => e.Matches("source=Chat") && e.Matches("scan=1"));
-            Assert.Single(ready, e => e.Matches("source=Voice") && e.Matches("input=cable"));
-            Assert.Single(ready, e => e.Matches("source=Voice") && e.Matches("input=microphone"));
+            Assert.Single(ready, e => e.Matches("source=Voice") && e.Matches("input=sar_rx"));
+            Assert.DoesNotContain(ready, e => e.Matches("source=Voice") && e.Matches("input=microphone"));
             Assert.Single(ready, e => e.Matches("source=Dictation") && e.Matches("input=microphone"));
-            for (int id = 1; id <= 4; id++)
+            for (int id = 1; id <= 3; id++)
             {
                 var trace = session.Where(e => e.Matches($"msg={id}")).ToArray();
                 var result = Assert.Single(trace, e => e.Code == "message.ready");
@@ -121,60 +133,41 @@ public partial class VoiceTests
         Assert.False(settings.DictationEnabled);
         Assert.Equal(0x05, settings.DictationKey);
         var mic = new AudioChoice("mic", "test");
-        var cable = new AudioChoice("cable", "test", true);
+        const string cableId = "cable";
         var solo = settings with { TextEnabled = false, TeamVoiceEnabled = false, DictationEnabled = true, Microphone = mic.Id };
-        Assert.Contains("快捷键", AudioChoice.Validate(solo, [mic]));
-        solo.PushToTalk = 0;
-        Assert.Null(AudioChoice.Validate(solo, [mic]));
-        Assert.NotNull(AudioChoice.Validate(solo, []));
-        Assert.NotNull(AudioChoice.Validate(solo with { Microphone = cable.Id }, [mic, cable]));
-        Assert.NotNull(AudioChoice.Validate(solo with { Microphone = "" }, [mic]));
-        Assert.NotNull(AudioChoice.Validate(solo with { DictationKey = 0 }, [mic]));
-        Assert.NotNull(AudioChoice.Validate(solo with { DictationKey = 999 }, [mic]));
-        Assert.NotNull(AudioChoice.Validate(solo with { TeamVoiceEnabled = true }, [mic]));
-        var combined = solo with { TeamVoiceEnabled = true, SelfVoiceEnabled = true, PushToTalk = 'V', TeamInput = cable.Id, DictationKey = 6 };
-        Assert.Null(AudioChoice.Validate(combined, [mic, cable]));
+        var combined = solo with { TeamVoiceEnabled = true, TeamInput = cableId, DictationKey = 6 };
         Assert.Equal(combined, JsonSerializer.Deserialize<Options>(JsonSerializer.Serialize(combined)));
 
         LiveSession Session(Options options) =>
-            new(options, new(""), _ => Assert.Fail(), _ => { }, Assert.Fail, default);
+            new(options, new(""), _ => Assert.Fail(), _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack);
         var live = Session(solo);
         Assert.True(live.ReadsMicrophone);
         Assert.False(live.ReadsChat);
-        Assert.False(live.ReadsCable);
-        Assert.True(Session(combined).ReadsCable);
-        Assert.False(Session(solo with { DictationEnabled = false, PushToTalk = 'V' }).ReadsVoice);
+        Assert.False(live.ReadsTeam);
+        Assert.True(Session(combined).ReadsTeam);
+        Assert.False(Session(solo with { DictationEnabled = false }).ReadsVoice);
     }
 
     [Fact]
-    public void DictationNeedsFreshPressAndCannotTurnIntoPushToTalk()
+    public void DictationNeedsFreshPressAndIgnoresLegacyTalkKey()
     {
         HashSet<int> held = [5];
-        var settings = new Options { SelfVoiceEnabled = true, PushToTalk = 'V', DictationEnabled = true };
-        long now = 0;
-        var keys = new MicrophoneKeys(settings, held.Contains, clock: () => now);
+        var settings = new Options { DictationEnabled = true };
+        var keys = new MicrophoneKeys(settings, held.Contains);
         Assert.Null(keys.Next()); // Already held at session start.
         held.Clear();
         Assert.Null(keys.Next());
         held.Add(5);
         Assert.Equal(Source.Dictation, keys.Next());
         Assert.Null(keys.Next());
-        Assert.Equal(Permit.Capture, keys.Check(Source.Dictation));
+        Assert.Equal(Permit.Capture, keys.Check());
         held.Add('V');
-        Assert.Equal(Permit.Invalid, keys.Check(Source.Dictation));
+        Assert.Equal(Permit.Capture, keys.Check());
         held.Remove(5);
+        Assert.Equal(Permit.Released, keys.Check());
         Assert.Null(keys.Next());
-        held.Clear();
-        Assert.Null(keys.Next());
-        held.Add('V');
-        Assert.Equal(Source.Voice, keys.Next());
-        Assert.Equal(Permit.Buffering, keys.Check(Source.Voice));
-        now += MicrophoneKeys.MinTalkMs;
-        Assert.Equal(Permit.Capture, keys.Check(Source.Voice));
-        held.Clear();
-        Assert.Equal(Permit.Released, keys.Check(Source.Voice));
-        Assert.Null(keys.Next());
-        held.UnionWith([5, 'V']);
+        held.Add(5);
+        Assert.Equal(Source.Dictation, keys.Next());
         Assert.Null(keys.Next());
         held.Clear();
         Assert.Null(keys.Next());
@@ -243,63 +236,42 @@ public partial class VoiceTests
             return Task.FromResult(Translated(prompts.Count == 1 ? english : chinese));
         }));
         var hub = new ModelServices("demo", client: http);
-        Assert.Equal(english, await hub.Translation.TranslateAsync(chinese, default, toEnglish: true));
-        Assert.Equal(chinese, await hub.Translation.TranslateAsync(english, default));
+        Assert.Equal(english, await hub.Translation.TranslateAsync(chinese, default, source: Source.Dictation));
+        Assert.Equal(chinese, await hub.Translation.TranslateAsync(english, default, source: Source.Voice));
 
-        var outgoing = prompts[0];
-        Assert.Contains("VALORANT 国际服", outgoing);
-        Assert.Contains("尽可能简短", outgoing);
-        Assert.Contains("常见英文缩写", outgoing);
-        Assert.Contains("阿拉伯数字", outgoing);
-        Assert.Contains("否定和不确定性", outgoing);
-        Assert.Contains("只输出一行英文", outgoing);
-        Assert.Contains("句末句号", outgoing);
-        Assert.EndsWith("\n" + chinese, outgoing);
-        Assert.Equal(Lexicon.Prompt(english), prompts[1]);
-        Assert.DoesNotContain("常见英文缩写", prompts[1]);
-        Assert.DoesNotContain("【风格示例】", prompts[1]);
+        var plan = PhraseFixtures.CloudOnlyPlan();
+        Assert.Equal(plan.Compose(chinese, Source.Dictation).Prompt, prompts[0]);
+        Assert.Equal(plan.Compose(english, Source.Voice).Prompt, prompts[1]);
     }
 
     [Fact]
-    public void DictationExamplesKeepTacticalDetailsInTheSourceOnly()
+    public void LegacyInstructionsAreIgnoredAndNotWrittenBack()
     {
-        const string body = "高台好像有两个，先别回防";
-        string prompt = Lexicon.EnglishPrompt(body);
-        var parts = prompt.Split(["【风格示例】\n", "【示例结束】"], StringSplitOptions.None);
-        Assert.Equal(3, parts.Length);
-        Assert.Contains("高台 翻译成 heaven", parts[0]);
-        Assert.Contains("回防 翻译成 retake", parts[0]);
-        Assert.Equal("这次我的锅 → my bad\n我在赶来的路上 → omw\n这波打得漂亮 → nice play\n", parts[1]);
-        Assert.StartsWith("只模仿写法，所有信息以最后的原话为准。", parts[2]);
-        Assert.EndsWith("\n" + body, parts[2]);
-    }
-
-    [Fact]
-    public void OnlyCustomEnglishInstructionsAreSaved()
-    {
-        var options = JsonSerializer.Deserialize<Options>("{}")!;
-        Assert.Null(options.EnglishPrompt);
-        foreach (string? text in new[] { null, "  ", Lexicon.DefaultEnglishPrompt.ReplaceLineEndings("\r\n"),
-                     new string('x', Lexicon.MaxEnglishPromptLength + 1) })
+        var options = JsonSerializer.Deserialize<Options>("""
+            {
+              "DictationEnabled": true,
+              "EnglishPrompt": "private-style",
+              "JapanesePrompt": "private-ja",
+              "Rules": { "VoicePrompt": "private-voice", "UseTerms": false },
+              "PersonalTerms": [{ "Chinese": "中路", "English": "private-term" }]
+            }
+            """)!;
+        Assert.True(options.DictationEnabled);
+        var plan = PhraseFixtures.CloudOnlyPlan(options);
+        var defaults = PhraseFixtures.CloudOnlyPlan();
+        foreach (var source in new[] { Source.Chat, Source.Voice, Source.Dictation })
         {
-            options.EnglishPrompt = text;
-            Assert.Null(options.EnglishPrompt);
-            Assert.DoesNotContain("EnglishPrompt", JsonSerializer.Serialize(options));
+            var text = source == Source.Dictation ? "中路有人" : "Two mid";
+            Assert.Equal(defaults.Compose(text, source).Prompt, plan.Compose(text, source).Prompt);
         }
-        options.EnglishPrompt = "  译为英语\r\n简短自然  ";
-        var saved = JsonSerializer.Deserialize<Options>(JsonSerializer.Serialize(options))!;
-        Assert.Equal("译为英语\n简短自然", saved.EnglishPrompt);
-        Assert.Equal("hy-mt3-lite", saved.Model);
-        Assert.Equal("译为英语\n简短自然\n等我一下", Lexicon.EnglishPrompt("等我一下", saved.EnglishPrompt));
-        var withExamples = "使用短句\n【风格示例】\n漂亮 → nice\n译为英文";
-        Assert.Equal("使用短句\n中路 翻译成 mid\n【风格示例】\n漂亮 → nice\n译为英文\n中路有人",
-            Lexicon.EnglishPrompt("中路有人", withExamples));
+        var saved = JsonSerializer.SerializeToElement(options);
+        foreach (var key in new[] { "EnglishPrompt", "JapanesePrompt", "Rules", "PersonalTerms" })
+            Assert.False(saved.TryGetProperty(key, out _));
     }
 
     [Fact]
-    public async Task EnglishPromptIsScopedToDictationAndItsSessionCache()
+    public async Task DictationIgnoresLegacyPromptAndCachesOnlyWithinItsSession()
     {
-        const string custom = "private-style {test}\n翻译成一句英文";
         const string chinese = "等我去中路";
         const string incoming = "let me check mid first";
         var clipboard = new MemoryClipboard();
@@ -314,28 +286,32 @@ public partial class VoiceTests
             }
             var prompt = root.GetProperty("messages")[0].GetProperty("content").GetString()!;
             prompts.Add(prompt);
+            Assert.DoesNotContain("private-style", prompt);
             return Task.FromResult(Translated(prompt.EndsWith(incoming) ? "我先看看中路" :
-                prompt.Contains(custom) ? "wait for me mid" : "wait for me at mid"));
+                prompts.Count == 1 ? "wait for me mid" : "wait for me at mid"));
         }));
-        var settings = new Options { EnglishPrompt = custom, DictationEnabled = true };
+        var settings = JsonSerializer.Deserialize<Options>(
+            """{"DictationEnabled":true,"EnglishPrompt":"private-style"}""")!;
         var hub = new ModelServices("demo", client: http);
-        Translator Session() => new LiveSession(settings, hub, _ => { }, _ => { }, Assert.Fail, default).Translator;
+        Translator Session() => new LiveSession(settings, hub, _ => { }, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack).Translator;
         var first = Session();
-        settings.EnglishPrompt = null;
         await first.DictateAsync(Spoken(), presses.Begin());
         await first.DictateAsync(Spoken(), presses.Begin());
         await first.ChatAsync(new("team", "tester", incoming), 1);
         await Session().DictateAsync(Spoken(), presses.Begin());
-        Assert.Equal(new[] { $"中路 翻译成 mid\n{custom}\n{chinese}", Lexicon.Prompt(incoming),
-            Lexicon.EnglishPrompt(chinese) }, prompts);
+        var plan = PhraseFixtures.CloudOnlyPlan();
+        var outgoing = plan.Compose(chinese, Source.Dictation).Prompt;
+        Assert.Equal(new[] { outgoing, plan.Compose(incoming, Source.Chat).Prompt, outgoing }, prompts);
         Assert.Equal(new[] { "wait for me mid", "wait for me mid", "wait for me at mid" }, clipboard.Writes);
     }
 
     [Fact]
     public async Task DictationCopiesOnlyEnglishOncePerPressAndKeepsNormalVoiceRules()
     {
-        const string chinese = "中路兩個，先別 peek，等我去 B。";
-        const string english = "Two mid. Don't peek yet. Wait for me to go B.";
+        const string mixed = "Two mid，先別 peek，wait for me to go B。";
+        const string original = "Two mid，先别 peek，wait for me to go B";
+        const string subtitle = "中路两个，先别拉，等我去 B。";
+        const string english = "Two mid. Don't peek yet. Wait for me to go B";
         var clipboard = new MemoryClipboard { Busy = 1 };
         using var presses = new DictationPresses(clipboard, default);
         var clip = Spoken();
@@ -346,29 +322,37 @@ public partial class VoiceTests
             if (req.RequestUri!.AbsolutePath.EndsWith("sentence_recognition"))
             {
                 Assert.Equal(clip.Wav, root.GetProperty("data").GetBytesFromBase64());
-                return Task.FromResult(Transcript(chinese));
+                return Task.FromResult(Transcript(mixed));
             }
             prompts.Add(root.GetProperty("messages")[0].GetProperty("content").GetString()!);
+            if (prompts.Count == 1) return Task.FromResult(Translated(subtitle));
             return Task.FromResult(Translated("  Two mid.\r\nDon't peek yet.   Wait for me to go B.  "));
         }));
         var temp = Directory.CreateTempSubdirectory("WayuDictationTests-");
         try
         {
             using var writer = new LogWriter(temp.FullName) { Detailed = true };
-            var t = new Translator(new("demo", client: http), messages.Add, Assert.Fail, default) { Log = writer.NewSession() };
-            await t.VoiceAsync(clip, true);
+            var t = new Translator(new("demo", client: http), messages.Add, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan(), Log = writer.NewSession() };
             await t.VoiceAsync(clip);
-            Assert.Empty(messages);
+            await t.VoiceAsync(clip);
+            Assert.Equal(new[] { "队友", "队友" }, messages.Select(m => m.Speaker));
+            Assert.All(messages, m =>
+            {
+                Assert.Equal(Source.Voice, m.Source);
+                Assert.False(m.OriginalOnly);
+                Assert.Equal(original, m.Original);
+                Assert.Equal("中路两个，先别拉，等我去 B", m.Chinese);
+            });
             Assert.Empty(clipboard.Writes);
+            messages.Clear();
             var timeline = new Timeline();
             timeline.Add(new(-1, Environment.TickCount64 - 1, Source.Chat, "队友", "wait", "等等"));
             await t.DictateAsync(clip, presses.Begin());
             await t.DictateAsync(clip, presses.Begin());
-            Assert.Equal(5, t.Stats.Calls); // Four ASR calls, one MT and one cache hit.
-            var prompt = Assert.Single(prompts);
-            Assert.Contains("翻译为英语", prompt);
-            Assert.Contains("中路 翻译成 mid", prompt);
-            Assert.EndsWith(chinese, prompt);
+            Assert.Equal(6, t.Stats.Calls); // Four ASR calls, one MT and one cache hit per direction.
+            var plan = PhraseFixtures.CloudOnlyPlan();
+            Assert.Equal(new[] { plan.Compose(mixed, Source.Voice).Prompt,
+                plan.Compose(mixed, Source.Dictation).Prompt }, prompts);
             Assert.Equal(new[] { english, english }, clipboard.Writes);
             Assert.Equal(3, clipboard.Attempts);
             Assert.Equal(2, messages.Count);
@@ -380,17 +364,19 @@ public partial class VoiceTests
                 Assert.Equal(CopyResult.Copied, message.Copy);
                 var latest = timeline.Add(message)[^1];
                 Assert.Equal(english, latest.Primary);
-                Assert.Equal(chinese, latest.Secondary);
+                Assert.Equal(original, latest.Secondary);
             }
             var rows = timeline.Add(new(100, messages[^1].At + 1, Source.Chat, "我", "go B", "去 B 点"));
-            Assert.Equal(chinese, rows[1].Primary);
+            Assert.Equal(original, rows[1].Primary);
             Assert.Null(rows[1].Secondary);
             Assert.Equal("去 B 点", rows[2].Primary);
             Assert.Equal("go B", rows[2].Secondary);
             var logs = writer.Recent();
             Assert.Equal(2, logs.Count(entry => entry.Code == "clipboard.copied"));
-            Assert.DoesNotContain(logs, entry => entry.Code == "log.invalid" || entry.ToString().Contains("中路") ||
-                entry.ToString().Contains("peek") || entry.ToString().Contains("demo"));
+            Assert.DoesNotContain(logs, entry => entry.Code == "log.invalid" || entry.ToString().Contains("demo"));
+            Assert.Contains(logs, entry => entry.Code == "asr.ok" && entry.Matches(mixed));
+            Assert.Contains(logs, entry => entry.Code == "translation.ok" && entry.Matches(subtitle));
+            Assert.Contains(logs, entry => entry.Code == "translation.ok" && entry.Matches("Two mid. Don't peek yet. Wait for me to go B."));
         }
         finally
         {
@@ -400,16 +386,44 @@ public partial class VoiceTests
     }
 
     [Theory]
-    [InlineData("Go B", "Go B", 1)]
-    [InlineData("123", "one two three", 1)]
+    [InlineData(false, "Go B")]
+    [InlineData(false, "117")]
+    [InlineData(true, "117")]
+    [InlineData(true, "Go B 123")]
+    [InlineData(true, "待って！")]
+    public async Task DictationShowsAndCopiesOriginalWithoutTranslation(bool japan, string input)
+    {
+        var clipboard = new MemoryClipboard();
+        using var presses = new DictationPresses(clipboard, default);
+        using var http = new HttpClient(new Fake((_, root, _) =>
+        {
+            Assert.True(root.TryGetProperty("data", out _));
+            return Task.FromResult(Transcript(input));
+        }));
+        List<Message> messages = [];
+        var t = new LiveSession(new Options { JapanMode = japan, DictationEnabled = true },
+            new("demo", client: http), messages.Add, _ => { }, Assert.Fail, default, PhraseFixtures.CloudOnlyPack).Translator;
+        await t.DictateAsync(Spoken(), presses.Begin());
+        var reply = Assert.Single(messages);
+        Assert.True(reply.OriginalOnly);
+        Assert.Equal(input, reply.Original);
+        Assert.Equal(input, reply.Translation);
+        Assert.Equal(CopyResult.Copied, reply.Copy);
+        Assert.Equal(input, Assert.Single(clipboard.Writes));
+        Assert.Equal(1, t.Stats.Calls);
+    }
+
+    [Theory]
+    [InlineData("...", "Empty", 1)]
+    [InlineData("[SILENCE]", "Empty", 1)]
     [InlineData("", "Empty", 1)]
-    [InlineData("谢谢", "", 2)]
-    [InlineData("等等", "等一下", 2)]
-    [InlineData("等等", "Wait 等一下", 2)]
-    [InlineData("等等", "/all wait", 2)]
-    [InlineData("等等", "Wait\0please", 2)]
-    [InlineData("等等", "Wait", 2, "length")]
-    public async Task DictationRejectsNonChineseInputOrInvalidOutput(string input, string output, int calls,
+    [InlineData("谢谢", "", 3)]
+    [InlineData("等等", "等一下", 3)]
+    [InlineData("等等", "Wait 等一下", 3)]
+    [InlineData("等等", "/all wait", 3)]
+    [InlineData("等等", "Wait\0please", 3)]
+    [InlineData("等等", "Wait", 3, "length")]
+    public async Task DictationRejectsNonSpeechOrInvalidOutput(string input, string output, int calls,
         string finish = "stop")
     {
         var clipboard = new MemoryClipboard();
@@ -418,7 +432,7 @@ public partial class VoiceTests
             ? Transcript(input) : Json(new { choices = new[] { new { message = new { content = output }, finish_reason = finish } } }))));
         List<Message> messages = [];
         List<string> errors = [];
-        var t = new Translator(new("demo", client: http), messages.Add, errors.Add, default);
+        var t = new Translator(new("demo", client: http), messages.Add, errors.Add, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         await t.DictateAsync(Spoken(), presses.Begin());
         Assert.Equal(calls, t.Stats.Calls);
         Assert.Empty(messages);
@@ -438,10 +452,10 @@ public partial class VoiceTests
             return Task.FromResult(Translated("Wait for me."));
         }));
         List<Message> messages = [];
-        var t = new Translator(new("demo", client: http), messages.Add, Assert.Fail, default);
+        var t = new Translator(new("demo", client: http), messages.Add, Assert.Fail, default) { Plan = PhraseFixtures.CloudOnlyPlan() };
         await t.DictateAsync(Spoken(), presses.Begin());
         var message = Assert.Single(messages);
-        Assert.Equal("Wait for me.", message.Translation);
+        Assert.Equal("Wait for me", message.Translation);
         Assert.Equal(CopyResult.Changed, message.Copy);
         Assert.Empty(clipboard.Writes);
 
@@ -471,7 +485,7 @@ public partial class VoiceTests
             await release.Task;
             return Translated("Previous.");
         }));
-        var t = new Translator(new("demo", client: http), messages.Add, Assert.Fail, stop.Token);
+        var t = new Translator(new("demo", client: http), messages.Add, Assert.Fail, stop.Token) { Plan = PhraseFixtures.CloudOnlyPlan() };
         var old = t.DictateAsync(Spoken(), presses.Begin());
         Assert.False(old.IsCompleted);
         if (cancel == "new_press") await t.DictateAsync(Spoken(), presses.Begin());
@@ -480,8 +494,8 @@ public partial class VoiceTests
         await old;
         if (cancel == "new_press")
         {
-            Assert.Equal("Next.", Assert.Single(clipboard.Writes));
-            Assert.Equal("Next.", Assert.Single(messages).Translation);
+            Assert.Equal("Next", Assert.Single(clipboard.Writes));
+            Assert.Equal("Next", Assert.Single(messages).Translation);
         }
         else
         {
@@ -507,19 +521,19 @@ public partial class VoiceTests
         var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var clipboard = new MemoryClipboard();
         var session = new LiveSession(new Options { DictationEnabled = true, TextEnabled = false, Microphone = "test" },
-            new(""), _ => Assert.Fail(), _ => { }, Assert.Fail, stop.Token)
+            new(""), _ => Assert.Fail(), _ => { }, Assert.Fail, stop.Token, PhraseFixtures.CloudOnlyPack)
         {
             ReplyClipboard = clipboard,
             RunAudio = (_, token) => { waiting.TrySetResult(); return Task.Delay(Timeout.Infinite, token); },
             CreateOcr = () => throw new InvalidOperationException("OCR should stay off"),
-            DictationStarted = () => Assert.Fail("No shortcut pressed")
+            ReplyPhaseChanged = (_, _) => Assert.Fail("No shortcut pressed")
         };
         var run = session.RunAsync();
         try { await waiting.Task.WaitAsync(TimeSpan.FromSeconds(3)); }
         finally { stop.Cancel(); }
         try { await run; }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
-        Assert.False(session.ReadsCable);
+        Assert.False(session.ReadsTeam);
         Assert.False(session.ReadsChat);
         Assert.Equal(0, session.Scans);
         Assert.Equal(0, session.VoiceSegments);
@@ -537,8 +551,14 @@ public partial class VoiceTests
         var clipboard = new MemoryClipboard();
         using var presses = new DictationPresses(clipboard, default);
         List<string> warnings = [];
-        var t = new Translator(new("demo", client: http), _ => Assert.Fail(), warnings.Add, default);
-        await t.DictateAsync(Spoken(), presses.Begin());
+        List<ReplyPhase> phases = [];
+        var live = new LiveSession(new(), new("demo", client: http), _ => Assert.Fail(), _ => { }, warnings.Add, default, PhraseFixtures.CloudOnlyPack)
+        {
+            ReplyPhaseChanged = (_, phase) => phases.Add(phase)
+        };
+        await live.TranslateReplyAsync(Spoken(), presses.Begin());
+        Assert.Equal(new[] { ReplyPhase.Translating, ReplyPhase.Idle }, phases);
+        var t = live.Translator;
         Assert.Contains("限流", Assert.Single(warnings));
         Assert.Equal(0, clipboard.Attempts);
         Assert.Equal(beforeRecognition ? 1 : 2, t.Stats.Calls);

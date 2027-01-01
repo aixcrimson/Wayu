@@ -56,6 +56,8 @@ public partial class SupportWindow : Window
     internal SupportWindow(SupportFiles files, string? group, BitmapSource? weChat = null, BitmapSource? alipay = null)
     {
         InitializeComponent();
+        copyTimer.Tick += RestoreCopy;
+        Closed += (_, _) => copyTimer.Stop();
         this.files = files;
         this.group = group;
         WeChat.Content = weChat ?? files.ReadCode("wechat");
@@ -66,9 +68,24 @@ public partial class SupportWindow : Window
         CopyGroup.IsEnabled = true;
     }
 
+    readonly System.Windows.Threading.DispatcherTimer copyTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+
+    void RestoreCopy(object? sender, EventArgs e)
+    {
+        copyTimer.Stop();
+        CopyGroup.Tag = "\uE8C8";
+        CopyGroup.Content = "复制群号";
+    }
+
     void CopyClick(object sender, RoutedEventArgs e)
     {
-        if (group != null) CopyGroup.Content = files.TryCopy(group) ? "已复制" : "复制失败，重试";
+        if (group == null) return;
+        copyTimer.Stop();
+        CopyGroup.Tag = "\uE8C8";
+        if (!files.TryCopy(group)) { CopyGroup.Content = "复制失败，重试"; return; }
+        CopyGroup.Tag = "\uE73E";
+        CopyGroup.Content = "已复制";
+        copyTimer.Start();
     }
 
     void Enlarge(object sender, RoutedEventArgs e) => ShowCode((Button)sender);
@@ -81,6 +98,14 @@ public partial class SupportWindow : Window
         ZoomLabel.Text = System.Windows.Automation.AutomationProperties.GetName(button);
         Cards.Visibility = Visibility.Hidden;
         Zoom.Visibility = Visibility.Visible;
+        if (Motion.CanAnimate(this) && IsAncestorOf(button))
+        {
+            Zoom.UpdateLayout();
+            var center = button.TranslatePoint(new Point(button.ActualWidth / 2, button.ActualHeight / 2), ZoomCode);
+            double ratio = button.ActualWidth / Math.Max(1, ZoomCode.ActualWidth);
+            Motion.Enter(ZoomCard, .15, (center.Y - ZoomCode.ActualHeight / 2) * .35, 210,
+                Math.Clamp(ratio, .72, 1), (center.X - ZoomCode.ActualWidth / 2) * .35);
+        }
         BackButton.Focus();
     }
 
@@ -90,6 +115,7 @@ public partial class SupportWindow : Window
     {
         Zoom.Visibility = Visibility.Collapsed;
         Cards.Visibility = Visibility.Visible;
+        Motion.Enter(Cards, .3, 0, 175, .97);
         ZoomCode.Content = null;
         enlarged?.Focus();
         enlarged = null;
@@ -97,9 +123,9 @@ public partial class SupportWindow : Window
 
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
-        if (e.Key == Key.Escape && enlarged != null)
+        if (e.Key == Key.Escape)
         {
-            ShowAll();
+            if (enlarged == null) Close(); else ShowAll();
             e.Handled = true;
         }
         base.OnPreviewKeyDown(e);

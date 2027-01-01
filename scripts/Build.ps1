@@ -1,14 +1,24 @@
+param([string] $PackageDirectory)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\Package.ps1"
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location -LiteralPath $root
 try {
+    # The public source snapshot builds independently from the reviewed TSV.
+    $maintainer = Test-Path -LiteralPath (Join-Path $root 'public') -PathType Container
+    if ($maintainer) {
+        . "$PSScriptRoot\PublicGuard.ps1"
+        Assert-WayuReleaseLanguage -Source $root
+    }
     & "$PSScriptRoot\Get-Models.ps1"
     dotnet restore Wayu.slnx --locked-mode
     if ($LASTEXITCODE) { throw 'Package restore failed.' }
     dotnet test Wayu.slnx --no-restore --configuration Release --nologo
     if ($LASTEXITCODE) { throw 'Tests failed.' }
-    $artifacts = New-Item -ItemType Directory -Path (Join-Path $root 'artifacts') -Force
+    # An explicit empty candidate directory must never replace the common entry.
+    $baseArtifacts = Join-Path $root 'artifacts'
+    if ($PackageDirectory -and (Test-Path -LiteralPath $PackageDirectory) -and @(Get-ChildItem -LiteralPath $PackageDirectory -Force).Count) { throw 'Candidate directory must be empty.' }
+    $artifacts = New-Item -ItemType Directory -Path $(if ($PackageDirectory) { $PackageDirectory } else { $baseArtifacts }) -Force
     if ($artifacts.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected artifacts link.' }
     $out = Join-Path $artifacts.FullName 'Wayu'
     $props = ([xml](Get-Content -LiteralPath 'Directory.Build.props' -Raw)).Project.PropertyGroup
@@ -21,6 +31,9 @@ try {
     dotnet publish src\Wayu\Wayu.csproj --no-build --no-restore -c Release --self-contained false -p:CopyOutputSymbolsToPublishDirectory=false -o $staging
     if ($LASTEXITCODE) { throw 'Publish failed.' }
     & "$PSScriptRoot\Assert-WayuManifest.ps1" -Path "$staging\Wayu.exe" -ExpectedVersion $version
+    if ($maintainer) {
+        Assert-WayuEmbeddedLanguage ([IO.File]::ReadAllBytes((Join-Path $staging 'Wayu.dll'))) $root
+    }
     foreach ($name in 'Wayu.exe','Wayu.dll') {
         $file = Get-Item -LiteralPath (Join-Path $staging $name)
         if ($file.VersionInfo.FileVersion -cne "$version.0" -or $file.VersionInfo.ProductVersion.Split('+')[0] -cne $version) {
@@ -43,12 +56,20 @@ try {
         'system.numerics.tensors\9.0.0\THIRD-PARTY-NOTICES.TXT' = 'Numerics-Notices.txt'
         'skiasharp\3.119.1\LICENSE.txt' = 'SkiaSharp.txt'
         'skiasharp.nativeassets.win32\3.119.1\THIRD-PARTY-NOTICES.txt' = 'SkiaSharp-Notices.txt'
-        'clipper2\2.0.0\License.txt' = 'Clipper2.txt'
     }
     foreach ($entry in $files.GetEnumerator()) {
         Copy-Item -LiteralPath (Join-Path $nuget $entry.Key) -Destination (Join-Path $licenses.FullName $entry.Value)
     }
     Copy-Item -LiteralPath 'third_party\NAudio\LICENSE' -Destination (Join-Path $licenses.FullName 'NAudio.txt')
+
+    $graphicsLicenses = @{
+        'third_party\SharpGenTools\LICENSE' = 'SharpGenTools.txt'
+        'third_party\VorticeWindows\LICENSE' = 'Vortice.Windows.txt'
+        'third_party\VorticeMathematics\LICENSE' = 'Vortice.Mathematics.txt'
+    }
+    foreach ($entry in $graphicsLicenses.GetEnumerator()) {
+        Copy-Item -LiteralPath $entry.Key -Destination (Join-Path $licenses.FullName $entry.Value)
+    }
     $guideRoot = if (Test-Path -LiteralPath 'public' -PathType Container) { Join-Path $root 'public' } else { $root }
     foreach ($document in $WayuGuides) {
         $destination = Join-Path $staging $document
@@ -64,17 +85,19 @@ try {
             throw "Missing or invalid model file $model."
         }
     }
-    foreach ($component in 'Silero','RapidOcrNet','PaddleOCR') {
+    foreach ($component in 'Silero','PaddleOCR') {
         if ((Get-FileHash -LiteralPath "$staging\licenses\$component.txt").Hash -ne (Get-FileHash -LiteralPath "third_party\$component\LICENSE").Hash) {
             throw "Missing or invalid $component license."
         }
     }
-    Assert-WayuPackage -Folder $staging
     if ((Resolve-Path -LiteralPath $staging).Path -ne $staging -or
         (Get-Item -LiteralPath $staging).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected staging path.' }
+    $cache = Get-WayuSetupCache -Artifacts $baseArtifacts
+    Add-WayuSarPayload -Folder $staging -Cache $cache
     $candidate = "$staging.zip"
-    [IO.Compression.ZipFile]::CreateFromDirectory($staging, $candidate)
-    Assert-WayuPackage -Folder $staging -Zip $candidate
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    New-WayuZip -Folder $staging -Zip $candidate
+    Write-Host "ZIP compression and verification: $($timer.Elapsed)"
     Move-Item -LiteralPath $candidate -Destination $zip -Force
     $prior = $null
     if (Test-Path -LiteralPath $out) {

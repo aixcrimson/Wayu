@@ -4,8 +4,8 @@ using System.Windows.Threading;
 
 namespace Wayu;
 
-// Only one configured dictation button. Each down has its own lifetime, so a
-// second press cannot keep the first recording alive between two audio polls.
+// Separate state per bound button. Each down has its own lifetime, so a second
+// press cannot keep the first recording alive between two audio polls.
 internal sealed class SideButtonState(int key)
 {
     internal const int MaxLagMs = 250;
@@ -16,42 +16,55 @@ internal sealed class SideButtonState(int key)
         _ => throw new ArgumentOutOfRangeException(nameof(key))
     };
 
-    internal sealed class Press(int started)
+    internal sealed class Press
     {
         internal volatile Permit State = Permit.Capture;
-        internal volatile int LastPump = started;
+        internal volatile int LastPump;
+        internal volatile bool RawDown;
+        // A polling check can detect an expired pump before the window wakes up.
+        internal string InvalidReason = "expired";
 
         // A stalled window can have an unread button-up. Fail closed instead
         // of continuing to capture until the normal 15-second utterance limit.
-        internal Permit Check(int now) => State == Permit.Capture && unchecked(now - LastPump) > MaxLagMs
+        internal Permit Check(int now) => State == Permit.Capture && RawDown && unchecked(now - LastPump) > MaxLagMs
             ? Permit.Invalid : State;
     }
 
-    // The window thread is the only writer. The audio worker and WASAPI
-    // callback read the same press without ever waiting for the dispatcher.
-    volatile Press? current;
-    public Press? Current => current;
+    // Reserve the next press before its raw down arrives. Even a polling-first
+    // recording then sees the original up or cancellation between two polls.
+    // Only the window thread writes. Raw down starts the pump timeout.
+    volatile Press currentOrNext = new();
+    internal Press CurrentOrNext => currentOrNext;
+    public Press? Current => currentOrNext is { RawDown: true } press ? press : null;
     public bool Matches(ushort flags) => (flags & (down | down << 1)) != 0;
 
     public void Update(ushort flags, int now)
     {
         if ((flags & (down << 1)) != 0)
-            End(current?.Check(now) == Permit.Invalid ? Permit.Invalid : Permit.Released);
-        else if ((flags & down) != 0) current ??= new(now);
+            End(currentOrNext.Check(now) == Permit.Invalid ? Permit.Invalid : Permit.Released);
+        else if ((flags & down) != 0 && !currentOrNext.RawDown)
+        {
+            currentOrNext.LastPump = now;
+            currentOrNext.RawDown = true;
+        }
     }
 
     public void Pump(int now)
     {
-        if (current is not { } press) return;
-        if (press.Check(now) == Permit.Invalid) Cancel();
+        if (Current is not { } press) return;
+        if (press.Check(now) == Permit.Invalid) Cancel("expired");
         else press.LastPump = now;
     }
 
-    public void Cancel() => End(Permit.Invalid);
+    public void Cancel(string reason = "canceled")
+    {
+        currentOrNext.InvalidReason = reason;
+        End(Permit.Invalid);
+    }
     void End(Permit reason)
     {
-        if (current is { } press) press.State = reason;
-        current = null;
+        currentOrNext.State = reason;
+        currentOrNext = new();
     }
 }
 
@@ -93,53 +106,87 @@ internal sealed class SideButtonListener : IDisposable
     readonly LogScope log;
     readonly DispatcherTimer pump = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(50) };
     readonly int started = Environment.TickCount;
-    public SideButtonState Button { get; }
+    public SideButtonState? Mouse4 { get; }
+    public SideButtonState? Mouse5 { get; }
+    public SideButtonState? ForKey(int key) => key switch
+    {
+        TalkKey.Mouse4 => Mouse4,
+        TalkKey.Mouse5 => Mouse5,
+        _ => null
+    };
+    bool Holding => Mouse4?.Current != null || Mouse5?.Current != null;
 
-    SideButtonListener(HwndSource window, int key, LogScope log)
+    internal static (SideButtonState? Mouse4, SideButtonState? Mouse5) Slots(Options config)
+    {
+        bool Used(int key) => config.DictationKey == key ||
+            config.SupportsVoiceOutput && config.EffectiveVoiceOutputKey == key;
+        return (Used(TalkKey.Mouse4) ? new(TalkKey.Mouse4) : null, Used(TalkKey.Mouse5) ? new(TalkKey.Mouse5) : null);
+    }
+
+    SideButtonListener(HwndSource window, Options config, LogScope log)
     {
         this.window = window;
         this.log = log;
-        Button = new(key);
+        (Mouse4, Mouse5) = Slots(config);
         pump.Tick += CheckInput;
         window.AddHook(OnMessage);
     }
 
     void CheckInput(object? sender, EventArgs args)
     {
-        Button.Pump(Environment.TickCount);
-        if (Button.Current == null) pump.Stop();
+        int now = Environment.TickCount;
+        Mouse4?.Pump(now);
+        Mouse5?.Pump(now);
+        if (!Holding) pump.Stop();
+    }
+
+    void Cancel(string reason)
+    {
+        Mouse4?.Cancel(reason);
+        Mouse5?.Cancel(reason);
+        pump.Stop();
     }
 
     static bool Register(nint target, uint flags) => RegisterRawInputDevices(
         new Device { Page = 1, Usage = 2, Flags = flags, Target = target }, 1, (uint)Marshal.SizeOf<Device>());
 
-    public static SideButtonListener? Listen(HwndSource window, int key, LogScope log)
+    public static SideButtonListener? Listen(HwndSource window, Options config, LogScope log)
     {
         if (window.IsDisposed) return null;
-        if (Register(window.Handle, InputSink | DeviceNotify)) return new(window, key, log);
+        if (Register(window.Handle, InputSink | DeviceNotify)) return new(window, config, log);
         log.Warn("hotkey.register_failed", $"source=Dictation native={Marshal.GetLastWin32Error()}");
         return null; // Keep the original polling path available.
     }
 
     nint OnMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
-        if (message == DeviceChange && wParam == Removed) Button.Cancel();
+        if (message == DeviceChange && wParam == Removed) Cancel("removed");
         if (message != Input) return 0;
         uint size = PacketSize;
         if (GetRawInputData(lParam, ReadInput, out var packet, ref size, HeaderSize) != PacketSize ||
             packet.Header.Type != 0)
         {
-            Button.Cancel();
+            Cancel("read_failed");
             return 0;
         }
         ushort flags = packet.Mouse.ButtonFlags;
-        if (!Button.Matches(flags)) return 0;
+        bool four = Mouse4?.Matches(flags) == true;
+        bool five = Mouse5?.Matches(flags) == true;
+        if (!four && !five) return 0;
         int time = GetMessageTime();
         int now = Environment.TickCount;
         if (unchecked(time - started) < 0 || unchecked(now - time) > SideButtonState.MaxLagMs)
-            Button.Cancel();
-        else Button.Update(flags, now);
-        pump.IsEnabled = Button.Current != null;
+        {
+            if (four) Mouse4!.Cancel("stale");
+            if (five) Mouse5!.Cancel("stale");
+            log.Debug("hotkey.rejected", "source=Dictation via=stale");
+        }
+        else
+        {
+            Mouse4?.Update(flags, now);
+            Mouse5?.Update(flags, now);
+        }
+        pump.IsEnabled = Holding;
         return 0; // Leave handled false for normal window processing.
     }
 
@@ -147,8 +194,7 @@ internal sealed class SideButtonListener : IDisposable
     {
         window.Dispatcher.Invoke(() =>
         {
-            pump.Stop();
-            Button.Cancel();
+            Cancel("canceled");
             if (!window.IsDisposed) window.RemoveHook(OnMessage);
             if (!Register(0, Remove))
                 log.Warn("hotkey.unregister_failed", $"source=Dictation native={Marshal.GetLastWin32Error()}");

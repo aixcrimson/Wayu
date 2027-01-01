@@ -1,46 +1,22 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
+using System.IO;
 
 namespace Wayu;
 
 internal static class ConnectionTest
 {
-    // SAPI renders a fixed phrase straight to RAM, with no capture or playback device.
-    internal static byte[] VoiceSample()
+    static byte[] VoiceSample(bool japan)
     {
-        static dynamic Create(string name) => Activator.CreateInstance(Type.GetTypeFromProgID(name, true)!)!;
-        dynamic? voice = null, stream = null, format = null, voices = null, selected = null;
-        try
-        {
-            stream = Create("SAPI.SpMemoryStream");
-            format = Create("SAPI.SpAudioFormat");
-            format.Type = 18; // SAFT16kHz16BitMono
-            stream.Format = format;
-            voice = Create("SAPI.SpVoice");
-            voices = voice.GetVoices("Vendor=Microsoft", "Language=409");
-            if (voices.Count == 0) throw new InvalidOperationException();
-            selected = voices.Item(0);
-            voice.Voice = selected;
-            voice.AllowAudioOutputFormatChangesOnNextSet = false;
-            voice.AudioOutputStream = stream;
-            voice.Speak("Hello, welcome to the team.", 0);
-            byte[] pcm = stream.GetData();
-            if (pcm.Length is < 3200 or > 320000 || pcm.Length % 2 != 0 || !pcm.AsSpan().ContainsAnyExcept((byte)0))
-                throw new InvalidOperationException();
-            return Clip.EncodeWave(MemoryMarshal.Cast<byte, short>(pcm));
-        }
-        finally
-        {
-            if (voice != null) Marshal.ReleaseComObject((object)voice);
-            if (selected != null) Marshal.ReleaseComObject((object)selected);
-            if (voices != null) Marshal.ReleaseComObject((object)voices);
-            if (stream != null) Marshal.ReleaseComObject((object)stream);
-            if (format != null) Marshal.ReleaseComObject((object)format);
-        }
+        string name = japan ? "Wayu.TestJa.wav" : "Wayu.TestEn.wav";
+        using var sample = typeof(ConnectionTest).Assembly.GetManifestResourceStream(name)
+            ?? throw new InvalidDataException();
+        byte[] wav = new byte[sample.Length];
+        sample.ReadExactly(wav);
+        return wav;
     }
 
     internal static async Task<(string Text, long Ms)> RunAsync(ModelClient service, CancellationToken ct,
-        Func<byte[]>? synthesize = null)
+        Func<byte[]>? loadSample = null, bool japan = false)
     {
         if (!service.Configured) throw new HubException("请填写此服务的 API 密钥。");
         bool voice = service.Voice;
@@ -48,16 +24,152 @@ internal static class ConnectionTest
         byte[]? wav = null;
         if (voice)
         {
-            try { wav = await Task.Run(synthesize ?? VoiceSample, ct).WaitAsync(TimeSpan.FromSeconds(8), ct); }
+            try { wav = loadSample == null ? VoiceSample(japan) : loadSample(); }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                throw new HubException("无法合成测试音频，请检查 Windows 语音包。未发送语音。");
+                throw new HubException("无法读取内置测试音频，请重新安装瓦语。未发送语音。");
             }
         }
         ct.ThrowIfCancellationRequested();
         var timer = Stopwatch.StartNew();
-        string text = voice ? await service.RecognizeAsync(wav!, ct) : await service.TranslateAsync("Two mid, one B", ct, allowFallback: false);
+        string text = voice ? await service.RecognizeAsync(wav!, ct) :
+            japan ? await service.TranslateAsync("A main に二人", ct, plan: new(new Options { JapanMode = true }), allowFallback: false) :
+            await service.TranslateAsync("Two mid, one B", ct, allowFallback: false);
         if (string.IsNullOrWhiteSpace(text)) throw new HubException("语音接口未识别出测试短句。");
         return (text, timer.ElapsedMilliseconds);
+    }
+}
+
+// One window remembers at most the last successful check of each service.
+// Do not retain clients, test replies or user credentials between sessions.
+internal sealed class StartupConnections(TimeSpan? timeout = null)
+{
+    internal sealed record Failure(string? Translation, string? Speech, string? Tts = null)
+    {
+        internal bool Voice => Translation == null;
+        internal string Message => Tts ?? (Translation == null ? Speech! :
+            Speech == null ? Translation : Translation + "\n" + Speech);
+    }
+    sealed record Passed(bool Japan, ModelProfile Profile, string Stamp);
+    Passed? translation, speech, synthesis;
+    internal bool HasPassed { get; private set; }
+
+    internal Task<Failure?> CheckAsync(ModelServices services, bool japan,
+        Func<ModelClient, CancellationToken, Task<(string Text, long Ms)>> probe,
+        ModelScheduler scheduler, LogScope log, CancellationToken ct,
+        ICloudSpeechSynthesizer? tts = null, Options? config = null, VoiceSynthesisCache? cache = null) =>
+        CheckAsync(services, (japan, japan, japan), probe, scheduler, log, ct, tts, config, cache);
+
+    internal async Task<Failure?> CheckAsync(ModelServices services, (bool Speech, bool Translation, bool Tts) languages,
+        Func<ModelClient, CancellationToken, Task<(string Text, long Ms)>> probe,
+        ModelScheduler scheduler, LogScope log, CancellationToken ct,
+        ICloudSpeechSynthesizer? tts = null, Options? config = null, VoiceSynthesisCache? cache = null)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        TimeSpan effectiveTimeout = timeout ?? (services.Speech?.NeedsWhisperDownload == true
+            ? TimeSpan.FromSeconds(600)
+            : services.Translation.IsLocalWithoutKey || services.Speech?.IsLocalWithoutKey == true
+                ? TimeSpan.FromSeconds(45)
+                : TimeSpan.FromSeconds(21));
+        limit.CancelAfter(effectiveTimeout);
+        var token = limit.Token;
+        var results = await Task.WhenAll(CheckOne(services.Translation, translation), CheckOne(services.Speech, speech), CheckTts());
+        // A canceled start must never publish a late result. A failed sibling
+        // leaves the successful service ready for the user's next attempt.
+        ct.ThrowIfCancellationRequested();
+        (translation, var mt) = results[0];
+        (speech, var asr) = results[1];
+        (synthesis, var voiceError) = results[2];
+        if (mt != null || asr != null || voiceError != null) return new(mt, asr, voiceError);
+        HasPassed = true;
+        return null;
+
+        async Task<(Passed? Match, string? Error)> CheckTts()
+        {
+            if (config is not { CanVoiceOutput: true, UsesCloudVoiceOutput: true }) return (synthesis, null);
+            const string stage = "stage=tts";
+            try
+            {
+                if (tts == null) throw new HubException("未配置语音合成密钥。");
+                tts.ValidateCredential();
+                var (profile, stamp) = tts.ConnectionIdentity;
+                var current = new Passed(languages.Tts, profile, stamp);
+                if (current == synthesis)
+                {
+                    log.Info("connection.reused", stage);
+                    return (current, null);
+                }
+                var key = VoiceSynthesisCache.KeyFor(config, TtsTextNormalizer.Normalize(VoiceTtsCatalog.SampleText(languages.Tts), languages.Tts));
+                var timer = Stopwatch.StartNew();
+                log.Info("connection.test", stage);
+                var audio = await tts.SynthesizeAsync(key.NormalizedText, new(key.VoiceId, key.SpeedPercent, key.Japan), token)
+                    .AsTask().WaitAsync(token);
+                token.ThrowIfCancellationRequested();
+                if (audio.IsEmpty) throw new HubException("没有返回测试音频。");
+                cache?.Put(key, audio);
+                log.Info("connection.ok", $"{stage} ms={timer.ElapsedMilliseconds}{tts.LastUsage.Fields}{tts.LastPayload.Fields}");
+                return (current, null);
+            }
+            catch (Exception ex)
+            {
+                ct.ThrowIfCancellationRequested();
+                log.Error("connection.failed", ex, stage+tts?.LastPayload.Fields);
+                return (null, config.VoiceOutputBackend==VoiceTtsBackends.Tencent ?
+                    ExternalCloudTtsSynthesizer.TokenHubUserFailure(ex)??"语音合成检测失败，请检查模型配置和网络。" :
+                    "语音合成检测失败，请检查所选厂商、密钥、模型权限和网络。");
+            }
+        }
+
+        async Task<(Passed? Match, string? Error)> CheckOne(ModelClient? service, Passed? previous)
+        {
+            if (service == null) return (previous, null);
+            string stage = service.Voice ? "stage=asr" : "stage=translation";
+            try
+            {
+                service.ValidateCredential();
+                var (profile, stamp) = service.ConnectionIdentity;
+                var current = new Passed(service.Voice ? languages.Speech : languages.Translation, profile, stamp);
+                if (previous == current)
+                {
+                    log.Info("connection.reused", stage);
+                    return (previous, null);
+                }
+                var (ms, error) = await RunProbe(service, stage).WaitAsync(token);
+                token.ThrowIfCancellationRequested();
+                if (error != null) return Failed(error);
+                log.Info("connection.ok", $"{stage} ms={ms}");
+                return (current, null);
+            }
+            catch (Exception ex)
+            {
+                ct.ThrowIfCancellationRequested();
+                return Failed(ex);
+            }
+
+            (Passed?, string) Failed(Exception error)
+            {
+                log.Error("connection.failed", error, stage);
+                string kind = service.Voice ? "语音识别" : "翻译服务";
+                return (null, $"{kind}检测失败，{ModelClient.Explain(error)}");
+            }
+        }
+
+        // Bound the wait even for a slow cancellation. The real request owns
+        // its slot until it exits, and any late exception is observed here.
+        async Task<(long Ms, Exception? Error)> RunProbe(ModelClient service, string stage)
+        {
+            await scheduler.WaitAsync(service.Voice ? Source.Voice : Source.Chat, token);
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                log.Info("connection.test", stage);
+                var (text, ms) = await probe(service, token).ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(text)) throw new HubException("服务没有返回测试结果。", reason: "empty");
+                return (ms, null);
+            }
+            catch (Exception ex) { return (0, ex); }
+            finally { scheduler.Release(); }
+        }
     }
 }
