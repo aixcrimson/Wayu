@@ -1641,4 +1641,103 @@ public partial class ModelTests
         Assert.Empty(restored.Read(bailianMt));
         Assert.Equal("tencent-secret", restored.Read(tencentMt));
     }
+
+    [Fact]
+    public async Task LocalLlmPresetsCleanThinkingTagsAndFallbackToKeylessTranslator()
+    {
+        WebTranslator.ResetCache();
+        var ollama = ModelEndpoint.Resolve(Providers.Ollama.Preset(false) with { Address = "http://192.168.1.50:11434" }, false);
+        Assert.Equal("http://192.168.1.50:11434/v1/chat/completions", ollama.Request.AbsoluteUri);
+        Assert.True(ollama.Profile.LocalWithoutKey);
+
+        using var thinkHttp = new HttpClient(new CustomHttp(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""{"choices":[{"message":{"content":"<think>reasoning</think>\n\"中路两人\""},"finish_reason":"stop"}]}""")
+        })));
+        var localClient = new ModelClient(ollama, "", thinkHttp);
+        Assert.True(localClient.Configured);
+        Assert.Equal("中路两人", await localClient.TranslateAsync("two mid", default));
+
+        var withFallback = ModelEndpoint.Resolve(Providers.Ollama.Preset(false) with { FreeFallback = true }, false);
+        using var fallbackHttp = new HttpClient(new CustomHttp(req =>
+        {
+            string url = req.RequestUri!.AbsoluteUri;
+            if (url.Contains("127.0.0.1"))
+                throw new HttpRequestException("Ollama offline");
+            if (url.Contains("cn.bing.com/translator"))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""var params_AbusePreventionHelper = [12345,"tok"]; IG:"ig1"; data-iid="translator.5028" """)
+                });
+            Assert.Contains("ttranslatev3", url);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""[{"translations":[{"text":"他们正在推进"}]}]""")
+            });
+        }));
+        var fallbackClient = new ModelClient(withFallback, "", fallbackHttp);
+        await Assert.ThrowsAsync<HttpRequestException>(() => ConnectionTest.RunAsync(fallbackClient, default));
+        Assert.Equal("他们正在推进", await fallbackClient.TranslateAsync("they are pushing", default));
+    }
+
+    [Fact]
+    public async Task KeylessFreeTranslatorSupportsDegradationAndMultilingualTargets()
+    {
+        WebTranslator.ResetCache();
+        var freeEndpoint = ModelEndpoint.Resolve(Providers.Free.Preset(false), false);
+        using var http = new HttpClient(new CustomHttp(req =>
+        {
+            string url = req.RequestUri!.AbsoluteUri;
+            if (url.Contains("bing.com"))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+            Assert.Contains("translate.googleapis.com", url);
+            string body = url.Contains("tl=ja")
+                ? """[[["Bに行こう","去B点",null,null,10]],null,"zh-CN"]"""
+                : """[[["中路两人","two mid",null,null,10]],null,"en"]""";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) });
+        }));
+        var client = new ModelClient(freeEndpoint, "", http);
+        Assert.True(client.Configured);
+        Assert.Equal("中路两人", await client.TranslateAsync("two mid", default));
+        Assert.Equal("Bに行こう", await client.TranslateAsync("去B点", default, toEnglish: true,
+            plan: new TranslationPlan(new Options { JapanMode = true })));
+    }
+
+    [Fact]
+    public void LocalWhisperProviderAndUtilitiesWorkWithoutApiKey()
+    {
+        var preset = Providers.Whisper.Preset(true);
+        Assert.Equal("whisper", preset.Provider);
+        Assert.Equal("whisper", preset.Protocol);
+        Assert.True(preset.LocalWithoutKey);
+        Assert.Equal("base", preset.Model);
+
+        Assert.Null(Providers.Find("whisper", voice: false));
+        Assert.NotNull(Providers.Find("whisper", voice: true));
+
+        var endpoint = ModelEndpoint.Resolve(preset, voice: true);
+        Assert.True(endpoint.Voice);
+        Assert.Equal("local://whisper/", endpoint.Request.AbsoluteUri);
+        var client = new ModelClient(endpoint, "");
+        Assert.True(client.Configured);
+        client.ValidateCredential();
+
+        var store = new ModelStore(new Options(), new MemoryVault(), _ => { });
+        store.Save(endpoint, "", clear: false);
+        Assert.True(store.Configured(true));
+
+        Assert.Equal("ggml-base.bin", LocalWhisper.ModelFileName("base"));
+        Assert.Equal("ggml-large-v3-turbo.bin", LocalWhisper.ModelFileName("large-v3-turbo"));
+        byte[] wav = Clip.EncodeWave([0, 16384, -16384, 32767]);
+        float[] pcm = LocalWhisper.DecodePcm16Wav(wav);
+        Assert.Equal(4, pcm.Length);
+        Assert.Equal(0.5f, pcm[1], 3);
+        Assert.Equal("", LocalWhisper.CleanTranscript("[BLANK_AUDIO]"));
+        Assert.Equal("two mid", LocalWhisper.CleanTranscript(" [MUSIC]  two   mid "));
+    }
+
+    sealed class CustomHttp(Func<HttpRequestMessage, Task<HttpResponseMessage>> handler) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => handler(request);
+    }
 }

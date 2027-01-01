@@ -341,12 +341,14 @@ internal sealed class ModelStore
 
     public string Read(ModelEndpoint endpoint)
     {
+        if (endpoint.Profile.LocalWithoutKey) return "";
         var saved = FindSaved(endpoint);
         return saved == null ? "" : ReadSaved(saved);
     }
 
     public bool HasSavedKey(ModelEndpoint endpoint)
     {
+        if (endpoint.Profile.LocalWithoutKey) return true;
         var saved = FindSaved(endpoint);
         if (saved == null) return false;
         try { return ReadSaved(saved).Length > 0; }
@@ -357,6 +359,7 @@ internal sealed class ModelStore
     {
         var endpoint = TryResolve(Current.For(voice), voice);
         if (endpoint == null) return false;
+        if (endpoint.Profile.LocalWithoutKey) return true;
         try { return ReadSaved(endpoint).Length > 0; }
         catch (HubException) { return false; }
     }
@@ -405,7 +408,7 @@ internal sealed class ModelStore
         var profile = Current.For(voice);
         if (profile.IsUnconfiguredBailian) return ModelClient.Unconfigured(voice);
         var endpoint = ModelEndpoint.Resolve(profile, voice);
-        return new ModelClient(endpoint, ReadSaved(endpoint));
+        return new ModelClient(endpoint, endpoint.Profile.LocalWithoutKey ? "" : ReadSaved(endpoint));
     }
 
     public void Save(ModelEndpoint draft, string replacement, bool clear)
@@ -421,7 +424,7 @@ internal sealed class ModelStore
         if (clear && slotPrevious == null) throw new HubException("请先还原地址，再清除已保存的密钥。");
         try
         {
-            if (!clear)
+            if (!clear && !endpoint.Profile.LocalWithoutKey)
             {
                 if (replacement.Length > 0) next = Stage(endpoint, replacement, staged);
                 else

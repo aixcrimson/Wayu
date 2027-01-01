@@ -33,8 +33,8 @@ internal static class ConnectionTest
         ct.ThrowIfCancellationRequested();
         var timer = Stopwatch.StartNew();
         string text = voice ? await service.RecognizeAsync(wav!, ct) :
-            japan ? await service.TranslateAsync("A main に二人", ct, plan: new(new Options { JapanMode = true })) :
-            await service.TranslateAsync("Two mid, one B", ct);
+            japan ? await service.TranslateAsync("A main に二人", ct, plan: new(new Options { JapanMode = true }), allowFallback: false) :
+            await service.TranslateAsync("Two mid, one B", ct, allowFallback: false);
         if (string.IsNullOrWhiteSpace(text)) throw new HubException("语音接口未识别出测试短句。");
         return (text, timer.ElapsedMilliseconds);
     }
@@ -67,7 +67,12 @@ internal sealed class StartupConnections(TimeSpan? timeout = null)
     {
         ct.ThrowIfCancellationRequested();
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(timeout ?? TimeSpan.FromSeconds(21));
+        TimeSpan effectiveTimeout = timeout ?? (services.Speech?.NeedsWhisperDownload == true
+            ? TimeSpan.FromSeconds(600)
+            : services.Translation.IsLocalWithoutKey || services.Speech?.IsLocalWithoutKey == true
+                ? TimeSpan.FromSeconds(45)
+                : TimeSpan.FromSeconds(21));
+        limit.CancelAfter(effectiveTimeout);
         var token = limit.Token;
         var results = await Task.WhenAll(CheckOne(services.Translation, translation), CheckOne(services.Speech, speech), CheckTts());
         // A canceled start must never publish a late result. A failed sibling

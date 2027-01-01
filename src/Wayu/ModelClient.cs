@@ -74,12 +74,21 @@ internal sealed partial class ModelClient
         PooledConnectionLifetime = TimeSpan.FromMinutes(8), ConnectTimeout = TimeSpan.FromSeconds(4)
     }) { Timeout = TimeSpan.FromSeconds(12), MaxResponseContentBufferSize = 4 * 1024 * 1024 };
 
+    static readonly HttpClient Loopback = new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false, UseCookies = false, UseProxy = false,
+        PooledConnectionLifetime = TimeSpan.FromMinutes(8), ConnectTimeout = TimeSpan.FromSeconds(4)
+    }) { Timeout = TimeSpan.FromSeconds(45), MaxResponseContentBufferSize = 4 * 1024 * 1024 };
+
     ModelEndpoint Target => endpoint ?? throw new HubException($"请在「模型配置」中设置{(voice ? "语音识别" : "翻译")}服务。");
     internal bool UsesSpeechHints => endpoint?.Profile.Protocol == "qwen";
     internal bool UsesWeightedHotwords => endpoint?.IsBailianAudioAsr == true;
+    internal bool IsLocalWithoutKey => endpoint?.Profile.LocalWithoutKey == true;
+    internal bool UsesLocalWhisper => endpoint?.Profile.Protocol == "whisper";
+    internal bool NeedsWhisperDownload => UsesLocalWhisper && LocalWhisper.FindExistingModel(Profile.Model) == null;
     ModelProfile Profile => Target.Profile;
     public bool Voice => voice;
-    public bool Configured => endpoint != null && key.Length != 0;
+    public bool Configured => endpoint != null && (endpoint.Profile.LocalWithoutKey || key.Length != 0);
     internal void ValidateCredential() => Target.ValidateCredential(key);
     // The vault value can change without a new credential slot. This stamp is
     // only for in-memory equality, never for diagnostics or persistence.
@@ -97,9 +106,12 @@ internal sealed partial class ModelClient
         if (disableDashScopeSse)
             request.Headers.TryAddWithoutValidation("X-DashScope-SSE", "disable");
         ct.ThrowIfCancellationRequested();
-        active.ValidateCredential(key);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-        var transport = client ?? Shared;
+        if (!active.Profile.LocalWithoutKey)
+        {
+            active.ValidateCredential(key);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        }
+        var transport = client ?? (active.Profile.LocalWithoutKey ? Loopback : Shared);
         HttpResponseMessage response;
         diagnostics?.Start(voice);
         try { response = await transport.SendAsync(request, ct).ConfigureAwait(false); }
@@ -323,15 +335,45 @@ internal sealed partial class ModelClient
         !Voice && Configured && TranslationRequestFormat() is var format &&
         format is TranslationFormat.System or TranslationFormat.Inline ? format : null;
 
+    internal static string CleanModelOutput(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        string text = Regex.Replace(raw, @"<think>[\s\S]*?</think>", "", RegexOptions.IgnoreCase);
+        int close = text.LastIndexOf("</think>", StringComparison.OrdinalIgnoreCase);
+        if (close >= 0) text = text[(close + 8)..];
+        text = Regex.Replace(text.Trim(), @"\s+", " ");
+        if (text.Length >= 2 && ((text[0] == '"' && text[^1] == '"') || (text[0] == '“' && text[^1] == '”')))
+            text = text[1..^1].Trim();
+        return text;
+    }
+
     public async Task<string> TranslateAsync(string text, CancellationToken ct, bool toEnglish = false,
         TranslationPlan? plan = null, Source source = Source.Voice, Action<int, int, bool>? prepared = null,
-        ModelRequest? diagnostics = null, VoiceTerms? voiceTerms = null, bool spoken = false)
+        ModelRequest? diagnostics = null, VoiceTerms? voiceTerms = null, bool spoken = false, bool allowFallback = true)
     {
         if (Voice) throw new InvalidOperationException();
-        var format = TranslationRequestFormat();
         plan ??= new();
         if (toEnglish) source = Source.Dictation;
         bool outgoing = source == Source.Dictation;
+        string targetLang = !outgoing ? "zh-Hans" : plan.OutgoingJapanese ? "ja" : "en";
+
+        if (Profile.Protocol == "web")
+            return await WebTranslator.TranslateAsync(text, targetLang, Profile.Model, client, ct).ConfigureAwait(false);
+
+        try
+        {
+            return await TranslateLlmAsync(text, ct, plan, source, outgoing, prepared, diagnostics, voiceTerms, spoken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && allowFallback && Profile.FreeFallback)
+        {
+            return await WebTranslator.TranslateAsync(text, targetLang, "bing-auto", client, ct).ConfigureAwait(false);
+        }
+    }
+
+    async Task<string> TranslateLlmAsync(string text, CancellationToken ct, TranslationPlan plan, Source source,
+        bool outgoing, Action<int, int, bool>? prepared, ModelRequest? diagnostics, VoiceTerms? voiceTerms, bool spoken)
+    {
+        var format = TranslationRequestFormat();
         if (voiceTerms != null && (!ReferenceEquals(voiceTerms.Plan, plan) ||
             !string.Equals(voiceTerms.Body, text, StringComparison.Ordinal) ||
             source != Source.Voice || voiceTerms.Format != format ||
@@ -342,6 +384,8 @@ internal sealed partial class ModelClient
         bool qwenMt = format == TranslationFormat.QwenMt;
         prepared?.Invoke(hits.Count, prompt.Length + (separate ? text.Length : 0), qwenMt);
         Dictionary<string, object> body;
+        bool localPreset = Profile.Provider is "ollama" or "lmstudio";
+        object? chatMessages = null;
         if (qwenMt)
         {
             var options = new Dictionary<string, object>
@@ -361,12 +405,13 @@ internal sealed partial class ModelClient
         }
         else
         {
+            chatMessages = separate
+                ? new[] { new { role = "system", content = prompt }, new { role = "user", content = text } }
+                : new[] { new { role = "user", content = prompt } };
             body = new Dictionary<string, object>
             {
                 ["model"] = Profile.Model,
-                ["messages"] = separate
-                    ? new[] { new { role = "system", content = prompt }, new { role = "user", content = text } }
-                    : new[] { new { role = "user", content = prompt } }
+                ["messages"] = chatMessages
             };
             if (Profile.Provider == "deepseek" ||
                 Profile.Provider == "tencent" && Profile.Model.StartsWith("hy4", StringComparison.OrdinalIgnoreCase))
@@ -374,23 +419,43 @@ internal sealed partial class ModelClient
             if (Profile.Provider == "bailian" && Profile.Model.Contains("flash", StringComparison.OrdinalIgnoreCase) ||
                 Profile.Provider == Providers.SiliconId && Profile.Model == Providers.SiliconDeepSeek)
                 body["enable_thinking"] = false;
+            if (localPreset)
+            {
+                body["temperature"] = 0.1;
+                if (Profile.Model.Contains("qwen3", StringComparison.OrdinalIgnoreCase) ||
+                    Profile.Model.Contains("deepseek-r1", StringComparison.OrdinalIgnoreCase))
+                    body["enable_thinking"] = false;
+            }
         }
-        using var data = await SendAsync(Target.Request, JsonContent.Create(body), ct, diagnostics).ConfigureAwait(false);
-        string? content = ResponseText(data.RootElement);
-        if (EchoesKey(content)) throw new HubException("服务返回了敏感信息，已忽略。", reason: "sensitive_echo");
-        if (EchoesPrompt(content, plan.Instruction(source)) || EchoesVoiceHints(content, voiceTerms))
-            throw new HubException("翻译模型回显了提示词，未使用该结果。", reason: "instruction_echo");
-        if (string.IsNullOrWhiteSpace(content) || content.Length > 500)
-            throw new HubException("翻译结果为空或过长。", reason: content == null ? "missing_text" :
-                string.IsNullOrWhiteSpace(content) ? "empty" : "too_long");
-        // A spacing hint alone cannot authorize a kanji-only Japanese response.
-        var validationHits = outgoing && plan.OutgoingJapanese && text.Any(char.IsWhiteSpace)
-            ? plan.OutgoingTerms.Match(text, outgoing: true, allowSpaced: false, spoken: spoken) : hits;
-        if (outgoing && (!TranslationPlan.ValidateDictation(content, text, plan.OutgoingJapanese, validationHits, out var invalidDetail) ||
-                         !TranslationPlan.ValidateDictation(CaptionText.Format(content), text, plan.OutgoingJapanese, validationHits, out invalidDetail)))
-            throw new HubException(plan.OutgoingJapanese ? "没有得到完整的日文译文，未复制。" : "没有得到完整的英文译文，未复制。",
-                reason: "invalid_translation", detail: invalidDetail);
-        return Regex.Replace(content.Trim(), @"\s+", " ");
+        JsonDocument data;
+        try
+        {
+            data = await SendAsync(Target.Request, JsonContent.Create(body), ct, diagnostics).ConfigureAwait(false);
+        }
+        catch (HubException ex) when (localPreset && ex.Status is 400 or 422 && body.Count > 2 && chatMessages != null)
+        {
+            var minimal = new Dictionary<string, object> { ["model"] = Profile.Model, ["messages"] = chatMessages };
+            data = await SendAsync(Target.Request, JsonContent.Create(minimal), ct, diagnostics).ConfigureAwait(false);
+        }
+        using (data)
+        {
+            string? rawContent = ResponseText(data.RootElement);
+            string content = localPreset ? CleanModelOutput(rawContent) : (rawContent ?? "");
+            if (EchoesKey(content)) throw new HubException("服务返回了敏感信息，已忽略。", reason: "sensitive_echo");
+            if (EchoesPrompt(content, plan.Instruction(source)) || EchoesVoiceHints(content, voiceTerms))
+                throw new HubException("翻译模型回显了提示词，未使用该结果。", reason: "instruction_echo");
+            if (string.IsNullOrWhiteSpace(content) || content.Length > 500)
+                throw new HubException("翻译结果为空或过长。", reason: rawContent == null ? "missing_text" :
+                    string.IsNullOrWhiteSpace(content) ? "empty" : "too_long");
+            // A spacing hint alone cannot authorize a kanji-only Japanese response.
+            var validationHits = outgoing && plan.OutgoingJapanese && text.Any(char.IsWhiteSpace)
+                ? plan.OutgoingTerms.Match(text, outgoing: true, allowSpaced: false, spoken: spoken) : hits;
+            if (outgoing && (!TranslationPlan.ValidateDictation(content, text, plan.OutgoingJapanese, validationHits, out var invalidDetail) ||
+                             !TranslationPlan.ValidateDictation(CaptionText.Format(content), text, plan.OutgoingJapanese, validationHits, out invalidDetail)))
+                throw new HubException(plan.OutgoingJapanese ? "没有得到完整的日文译文，未复制。" : "没有得到完整的英文译文，未复制。",
+                    reason: "invalid_translation", detail: invalidDetail);
+            return Regex.Replace(content.Trim(), @"\s+", " ");
+        }
     }
 
     static string? BailianAudioText(JsonElement root)
@@ -497,6 +562,8 @@ internal sealed partial class ModelClient
         ModelRequest? diagnostics = null)
     {
         if (!Voice) throw new InvalidOperationException();
+        if (Profile.Protocol == "whisper")
+            return await LocalWhisper.RecognizeAsync(wav, Profile.Model, client, ct).ConfigureAwait(false);
         using var data = await SendAsync(Target.EffectiveRequest, AudioPayload(wav, hints), ct, diagnostics,
             disableDashScopeSse: Target.IsBailianAudioAsr).ConfigureAwait(false);
         string? text = ResponseText(data.RootElement);

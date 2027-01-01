@@ -11,6 +11,9 @@ public partial class ModelCard : UserControl
         public string Scenario => Id switch
         {
             Providers.SiliconHunyuan or Providers.SiliconSenseVoice => "免费试用",
+            "bing-auto" or "google-auto" => "免密钥免费",
+            "base" or "small" or "tiny" or "medium" or "large-v3-turbo" => "本地离线",
+            "qwen2.5:7b" or "qwen3:4b" or "qwen2.5:3b" or "gemma3:4b" or "qwen2.5-7b-instruct" or "qwen3-4b" => "本地大模型",
             Providers.QwenAsr or Providers.QwenAudioAsr or Providers.SiliconQwenAsr => "多语转写",
             Providers.HyAsr or Providers.DeepSeekAsr => "语音转写",
             "qwen-mt-flash" or "hy-mt3-pro" or "hy-mt3-lite" => "专用翻译",
@@ -50,8 +53,8 @@ public partial class ModelCard : UserControl
         japan = jp;
         Title.ToolTip = (voice ? "队友语音和" : jp ? "日英译中和" : "英语译中和") +
             (outgoingJapanese ? "中译日" : "中译英");
-        Test.ToolTip = voice ? $"发送内置{(jp ? "日文" : "英文")}测试音频，可能计费。不会打开麦克风或队友声道。" :
-            jp ? "发送固定日英混合短句，可能计费。" : "发送固定英文短句，可能计费。";
+        Test.ToolTip = voice ? $"发送内置{(jp ? "日文" : "英文")}测试音频。不会打开麦克风或队友声道。" :
+            jp ? "发送固定日英混合短句。" : "发送固定英文短句。";
     }
 
     internal void Attach(bool speech, ModelStore settings, Action onSaved, LogScope scope)
@@ -61,7 +64,7 @@ public partial class ModelCard : UserControl
         saved = onSaved;
         log = scope;
         loading = true;
-        vendors = Providers.All.Where(p => !voice || p.Audio != null).ToArray();
+        vendors = Providers.All.Where(p => p.Supports(voice)).ToArray();
         Vendor.ItemsSource = vendors.Select(p => p.Name).ToArray();
         Title.Text = voice ? "语音识别" : "翻译";
         Icon.Text = voice ? "\uE720" : "\uE8C1";
@@ -84,10 +87,14 @@ public partial class ModelCard : UserControl
     string TestLabel => voice ? "测试语音" : "测试翻译";
     Provider Selected => vendors[Vendor.SelectedIndex];
     ModelProfile Current => store.Current.For(voice);
+    bool IsDraftLocalWithoutKey => Selected.Id is "free" or "whisper" ||
+        Selected.Id is "ollama" or "lmstudio" && ModelEndpoint.IsLocal(Address.Text.Trim());
     ModelProfile Draft => new()
     {
         Provider = Selected.Id, Address = Address.Text.Trim(), Model = Model.Text.Trim(),
-        Protocol = protocol, Workspace = Providers.CleanBailianWorkspace(Workspace.Text)
+        Protocol = protocol, Workspace = Providers.CleanBailianWorkspace(Workspace.Text),
+        LocalWithoutKey = IsDraftLocalWithoutKey,
+        FreeFallback = !voice && Selected.Id is "ollama" or "lmstudio" && Fallback.IsChecked == true
     };
     internal bool Changed => !loading && store != null && (replacing || copyFrom != null ||
         HasInput || Draft != (Current with { Credential = Guid.Empty }));
@@ -123,14 +130,16 @@ public partial class ModelCard : UserControl
         Vendor.SelectedIndex = Array.FindIndex(vendors, p => p.Id == profile.Provider);
         Address.Text = profile.Address;
         Workspace.Text = profile.Workspace;
+        Fallback.IsChecked = profile.FreeFallback;
         protocol = profile.Protocol;
         Protocol.Text = Providers.Protocols[protocol];
-        More.Visibility = Show(Selected.Id is not ("bailian" or Providers.SiliconId));
+        bool isBuiltin = Selected.Id is "free" or "whisper";
         bool silicon = Selected.Id == Providers.SiliconId;
-        Address.IsReadOnly = Selected.Id == "bailian" || silicon;
+        More.Visibility = Show(Selected.Id is not ("bailian" or Providers.SiliconId or "free" or "whisper"));
+        Address.IsReadOnly = Selected.Id is "bailian" or Providers.SiliconId or "free" or "whisper";
         AddressLabel.Text = "API 地址";
         Address.ToolTip = Selected.Id == "bailian" ? "根据业务空间 ID 自动填写" : $"官方基址：{Selected.Address}";
-        Model.IsEditable = profile.Protocol != "deepseek-asr" && !silicon;
+        Model.IsEditable = profile.Protocol != "deepseek-asr" && !silicon && !isBuiltin;
         Motion.SetVisible(ModelNote, silicon);
         ModelNote.Text = !silicon ? "" : voice ? "SenseVoiceSmall 免费" :
             "Hunyuan-MT-7B 免费。免费项限流时不会自动切换到收费模型。";
@@ -221,21 +230,38 @@ public partial class ModelCard : UserControl
         bool expanded = Advanced.Visibility == Visibility.Visible;
         Motion.RotateGlyph(More, expanded);
         var endpoint = Preview(out var issue);
-        bool customAddress = Selected.Id != "bailian" && Address.Text.Trim() != Selected.Address;
-        Motion.SetVisible(Destination, expanded || customAddress || Selected.Id == "bailian" && Workspace.Text.Trim().Length > 0 && endpoint == null);
-        Target.Text = endpoint == null ? issue :
-            (customAddress ? "自定义地址  ·  " : "请求地址  ·  ") + endpoint.EffectiveRequest.AbsoluteUri;
+        bool isFree = Selected.Id == "free";
+        bool isWhisper = Selected.Id == "whisper";
+        bool isBuiltin = isFree || isWhisper;
+        bool isLocalPreset = Selected.Id is "ollama" or "lmstudio";
+        bool localWithoutKey = IsDraftLocalWithoutKey;
+        bool customAddress = Selected.Id != "bailian" && !isBuiltin && Address.Text.Trim() != Selected.Address;
+        Motion.SetVisible(Fallback, !voice && isLocalPreset);
+        Motion.SetVisible(Destination, expanded || customAddress || isBuiltin || isLocalPreset ||
+            Selected.Id == "bailian" && Workspace.Text.Trim().Length > 0 && endpoint == null);
+        string whisperTarget = LocalWhisper.FindExistingModel(Model.Text.Trim()) != null
+            ? "本地离线模型已就绪  ·  " + LocalWhisper.ModelFileName(Model.Text.Trim())
+            : "首次使用自动下载离线模型（推荐 base / small，完全免费）";
+        Target.Text = isFree && endpoint != null
+            ? "免密钥通道  ·  Bing / Google 自动降级，无需填写 API 密钥"
+            : isWhisper && endpoint != null ? whisperTarget
+            : endpoint == null ? issue
+            : (customAddress ? "自定义地址  ·  " : isLocalPreset ? "本地地址  ·  " : "请求地址  ·  ") + endpoint.EffectiveRequest.AbsoluteUri;
         Target.SetResourceReference(TextBlock.ForegroundProperty, endpoint == null || customAddress ? "WarningInk" : "Muted");
-        bool reuse = CanReuse(endpoint);
-        bool stored = copyFrom != null || reuse && !replacing;
+        bool reuse = !localWithoutKey && CanReuse(endpoint);
+        bool stored = localWithoutKey || copyFrom != null || reuse && !replacing;
         Motion.SetVisible(Stored, stored);
         KeyInput.Visibility = Show(!stored);
-        KeyStatus.Text = copyFrom != null ? voice ? "翻译密钥副本 · 未保存" : "语音密钥副本 · 未保存" : "已保存";
-        Replace.Visibility = Show(reuse && copyFrom == null);
+        GetKeyLink.Visibility = Show(!localWithoutKey && !isBuiltin);
+        KeyStatus.Text = isFree ? "免密钥 · 自动降级（Bing / Google）" :
+            isWhisper ? "本机离线运行 · 无需密钥" :
+            localWithoutKey ? "本机 / 内网直连 · 无密钥" :
+            copyFrom != null ? voice ? "翻译密钥副本 · 未保存" : "语音密钥副本 · 未保存" : "已保存";
+        Replace.Visibility = Show(reuse && !localWithoutKey && copyFrom == null);
         Copy.Content = Selected.Id == "bailian" && Workspace.Text.Trim().Length == 0
             ? (voice ? "使用翻译的百炼配置" : "使用语音的百炼配置")
             : (voice ? "使用翻译密钥" : "使用语音识别密钥");
-        Motion.SetVisible(Copy, !reuse && !stored && !HasInput && store.FindCopyableSibling(Draft, voice) != null, true);
+        Motion.SetVisible(Copy, !localWithoutKey && !reuse && !stored && !HasInput && store.FindCopyableSibling(Draft, voice) != null, true);
         Undo.Visibility = Show(Changed);
         Save.IsEnabled = Changed;
         RefreshSync();
@@ -292,6 +318,7 @@ public partial class ModelCard : UserControl
 
     string Input(ModelEndpoint endpoint)
     {
+        if (endpoint.Profile.LocalWithoutKey) return "";
         if (copyFrom != null)
         {
             return store.CopySiblingKey(voice, endpoint, copyFrom.Value);
@@ -369,7 +396,7 @@ public partial class ModelCard : UserControl
         Result.SetResourceReference(TextBlock.ForegroundProperty, error ? "ErrorInk" : "AccentInk");
         Result.Text = text;
         Result.Visibility = Visibility.Visible;
-        bool testing = text == "正在测试…";
+        bool testing = text.StartsWith("正在", StringComparison.Ordinal);
         if (!testing) Motion.SetOpacityPulse(ResultBanner, false);
         Motion.SetVisible(ResultBanner, true);
         if (testing) Motion.SetOpacityPulse(ResultBanner, true, .65, this);
@@ -380,17 +407,23 @@ public partial class ModelCard : UserControl
         bool cancel = request != null && Equals(Test.Content, "取消");
         Cancel();
         if (cancel) return;
-        using var current = request = new CancellationTokenSource(TimeSpan.FromSeconds(21));
+        bool downloadingWhisper = Draft.Provider == "whisper" && LocalWhisper.FindExistingModel(Draft.Model) == null;
+        int timeoutSec = downloadingWhisper ? 600 : Draft.Provider == "whisper" ? 60 : Draft.LocalWithoutKey ? 45 : 21;
+        using var current = request = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSec));
         string stage = voice ? "stage=asr" : "stage=translation";
         try
         {
             var endpoint = ModelEndpoint.Resolve(Draft, voice);
             var key = Input(endpoint);
-            if (key.Length == 0) key = store.Read(endpoint);
-            Providers.ValidateKey(key);
+            if (!endpoint.Profile.LocalWithoutKey)
+            {
+                if (key.Length == 0) key = store.Read(endpoint);
+                Providers.ValidateKey(key);
+            }
             var service = new ModelClient(endpoint, key);
             Test.Content = "取消";
-            Report("正在测试…");
+            Report(downloadingWhisper ? $"正在下载离线语音模型 {LocalWhisper.ModelFileName(Draft.Model)} 并测试（首次需几分钟）…" :
+                Draft.Provider == "whisper" ? "正在用本地离线模型测试…" : "正在测试…");
             log.Info("connection.test", stage);
             bool sampleJapanese = japan;
             var (text, ms) = await ProbeFor(sampleJapanese)(service, current.Token);
@@ -399,7 +432,7 @@ public partial class ModelCard : UserControl
             log.Info("connection.ok", $"{stage} ms={ms}");
             var locale = voice ? CaptionText.OriginalLanguage(text, Source.Voice, sampleJapanese) : CaptionLanguage.Chinese;
             var clean = CaptionText.Format(text, locale);
-            var sample = text.Contains(key, StringComparison.Ordinal) || clean.Contains(key, StringComparison.Ordinal) ? "" :
+            var sample = key.Length > 0 && (text.Contains(key, StringComparison.Ordinal) || clean.Contains(key, StringComparison.Ordinal)) ? "" :
                 "  ·  " + (clean.Length > 80 ? clean[..80] + "…" : clean);
             Motion.SetVisible(SaveTestedButton, Changed, true);
             Report($"正常{(Changed ? "（尚未保存，请点「保存」）" : "")}  ·  {ms} ms{sample}");

@@ -27,6 +27,8 @@
     <PackageReference Include="NAudio.Wasapi" Version="3.0.1" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
     <PackageReference Include="SkiaSharp" Version="3.119.1" />
+    <PackageReference Include="Whisper.net" Version="1.9.6" />
+    <PackageReference Include="Whisper.net.Runtime" Version="1.9.6" />
     <Content Include="../../third_party/Silero/LICENSE" Link="licenses/Silero.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../third_party/PaddleOCR/LICENSE" Link="licenses/PaddleOCR.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../third_party/PaddleOCR/NOTICE" Link="licenses/PaddleOCR-Notice.txt" CopyToOutputDirectory="PreserveNewest" />
